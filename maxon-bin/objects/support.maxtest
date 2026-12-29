@@ -92,3 +92,153 @@ test 'each old name stands for a function of the system, which has no name of it
 	Expect.equal(wrong.joined(separator: " "), expected: "")
 	Expect.equal(oldNames().count(), expected: 103)
 end 'each old name stands for a function of the system, which has no name of its own like it'
+
+// The checked-in support archives of Linux (runtime/foreign/linux-support), held against redirected.txt there: the names
+// that glibc's headers put in place of a program's and that its two C libraries do not both have.
+
+let linuxSupportPath = "../../runtime/foreign/linux-support"
+
+// The headings of redirected.txt, over the names that the archives supply and those that nothing stands for.
+let suppliedHeading = "[supplied]"
+
+let refusedHeading = "[refused]"
+
+type RedirectedNames
+	var supplied as ast.StringList
+	var refused as ast.StringList
+
+	static function make(consumes supplied ast.StringList, consumes refused ast.StringList) returns RedirectedNames
+		return RedirectedNames{supplied: supplied, refused: refused}
+	end 'make'
+end 'RedirectedNames'
+
+function redirectedNames() returns RedirectedNames
+	let path = "{linuxSupportPath}/redirected.txt"
+	let text = try File.readText(FilePath.init(path)) otherwise panic("objects test: {path} cannot be read")
+	let parts = text.split(refusedHeading)
+	if parts.count() != 2 then panic("objects test: {path} has not the two headings")
+	return RedirectedNames.make(namesUnder(table.itemAt(parts, at: 0), heading: suppliedHeading), refused: namesUnder(table.itemAt(parts, at: 1), heading: ""))
+end 'redirectedNames'
+
+function namesUnder(part String, heading String) returns ast.StringList
+	var names = ast.StringList.create(0)
+	for line in part.lines() 'lines'
+		if line != "" and line != heading then names.push(line.clone())
+	end 'lines'
+	return names
+end 'namesUnder'
+
+// ElfExternals are the global and weak symbols of an archive's objects: those that some object defines, and those that none
+// does.
+type ElfExternals
+	var defined as ast.StringList
+	var needed as ast.StringList
+
+	static function make(consumes defined ast.StringList, consumes needed ast.StringList) returns ElfExternals
+		return ElfExternals{defined: defined, needed: needed}
+	end 'make'
+
+	function addSymbols(mutates self, file ByteArray, symbols target.FileSpan, strings target.FileSpan, mutates budget NameBudget) throws target.FieldError
+		for i in 0 upto symbols.length / target.elfSymbolBytes 'symbols'
+			let symbol = try ElfSymbol.read(file, entry: try target.entryWithin(symbols, index: i, entryBytes: target.elfSymbolBytes, what: "a symbol"))
+			if symbol.binding != elfSymbolGlobal and symbol.binding != elfSymbolWeak then continue 'symbols'
+			let name = try stringTableName(file, strings: strings, at: symbol.nameAt, budget: budget)
+			if symbol.section == elfSectionUndefined 'needed'
+				needed.push(name.clone())
+			end 'needed' else 'defined'
+				defined.push(name.clone())
+			end 'defined'
+		end 'symbols'
+	end 'addSymbols'
+end 'ElfExternals'
+
+function linuxSupportExternals(cpu String) returns ElfExternals
+	let path = "../../runtime/foreign/{cpu}-linux-support.a"
+	let file = try File.readBinary(FilePath.init(path)) otherwise panic("objects test: {path} cannot be read")
+	return try elfExternalsOf(file) otherwise panic("objects test: {path} is not read")
+end 'linuxSupportExternals'
+
+function elfExternalsOf(file ByteArray) returns ElfExternals throws target.FieldError
+	var budget = NameBudget.forFile(file.count())
+	var externals = ElfExternals.make(ast.StringList.create(0), needed: ast.StringList.create(0))
+	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) 'members'
+		let sections = try elfSectionsOf(file, image: member.span)
+		for section in sections.sections 'sections'
+			if section.kind != elfSectionSymbols then continue 'sections'
+			let strings = try elfSectionBytes(file, image: member.span, table: sections, index: section.link, what: "the symbol names")
+			let symbols = try target.spanWithin(member.span, at: section.offset, length: section.size, what: "the symbol table")
+			try externals.addSymbols(file, symbols: symbols, strings: strings, budget: budget)
+		end 'sections'
+	end 'members'
+	externals.needed = without(externals.needed, others: externals.defined)
+	return externals
+end 'elfExternalsOf'
+
+function without(names ast.StringList, others ast.StringList) returns ast.StringList
+	var known = table.StringMap.new() as table.StringMap with bool
+	for name in others 'others'
+		known.insert(name.clone(), value: true)
+	end 'others'
+	var left = ast.StringList.create(0)
+	for name in names 'names'
+		if not known.has(name) then left.push(name.clone())
+	end 'names'
+	return left
+end 'without'
+
+// sortedWords are the words of texts that are lists of names, in the order of their bytes.
+function sortedWords(first String, second String) returns String
+	var names = ast.StringList.create(0)
+	for word in "{first} {second}".split(" ") 'words'
+		names.push(word.clone())
+	end 'words'
+	return sortedNames(names)
+end 'sortedWords'
+
+// outlineAtomics are the functions that gcc and clang call on arm64 for an atomic operation.
+function outlineAtomics() returns ast.StringList
+	var names = ast.StringList.create(0)
+	for order in ["relax", "acq", "rel", "acq_rel", "sync"] as ast.StringList 'orders'
+		names.push("__aarch64_cas16_{order}")
+		for size in ["1", "2", "4", "8"] as ast.StringList 'sizes'
+			for operation in ["cas", "swp", "ldadd", "ldclr", "ldeor", "ldset"] as ast.StringList 'operations'
+				names.push("__aarch64_{operation}{size}_{order}")
+			end 'operations'
+		end 'sizes'
+	end 'orders'
+	return names
+end 'outlineAtomics'
+
+// What both archives define beside the names of redirected.txt.
+let linuxSupportNames = "__clrsbdi2 __divdc3 __divmodti4 __divsc3 __divti3 __dso_handle __fixdfti __fixsfti __fixunsdfti __fixunssfti __floattidf __floattisf __floatuntidf __floatuntisf __maxon_part_start __maxon_past_end __maxon_without_mode __modti3 __muldc3 __mulsc3 __popcountdi2 __popcountti2 __powidf2 __powisf2 __udivmodti4 __udivti3 __umodti3 atexit fstat fstatat lstat mknod mknodat stat"
+
+let linuxSupportNamesOfX64 = "__divxc3 __fixunsxfti __fixxfti __floattixf __floatuntixf __mulxc3 __powixf2"
+
+let linuxSupportNamesOfArm64 = "__ashlti3 __ashrti3 __clear_cache __lshrti3 __muloti4"
+
+let linuxSupportNeeds = "__cxa_atexit __errno_location __fxstat __fxstatat __isoc99_fscanf __isoc99_fwscanf __isoc99_sscanf __isoc99_swscanf __isoc99_vfscanf __isoc99_vfwscanf __isoc99_vsscanf __isoc99_vswscanf __lxstat __xstat abort aio_cancel aio_error aio_fsync aio_read aio_return aio_suspend aio_write alphasort confstr creat environ explicit_bzero fallocate fcntl ferror fgetpos fgets fgets_unlocked fgetws fgetws_unlocked flockfile fopen fread fread_unlocked free freopen fseeko fsetpos fstatfs fstatvfs ftello ftruncate ftw funlockfile getc getcwd getdomainname getgroups gethostname getlogin_r getpagesize getrlimit getwc glob globfree inet_ntop inet_pton isspace iswspace lio_listio logb lseek malloc mbsnrtowcs mbsrtowcs mbstowcs memcpy memmove mempcpy memset mkostemp mkostemps mkstemp mkstemps mmap mq_open nftw open openat poll posix_fadvise posix_fallocate ppoll pread preadv preadv2 prlimit program_invocation_name ptsname_r pwrite pwritev pwritev2 read readdir readdir_r readlink readlinkat realpath recv recvfrom scalbn scandir sendfile setrlimit sigdelset sigprocmask sigsuspend statfs statvfs stdin stpcpy stpncpy strcat strcpy strlen strncat strncpy strnlen strtol strtoul syscall sysconf tmpfile truncate ttyname_r ungetc ungetwc uselocale vasprintf vdprintf versionsort vfprintf vfwprintf vprintf vsnprintf vsprintf vswprintf vsyslog vwprintf wcpcpy wcpncpy wcrtomb wcscat wcscpy wcslen wcsncat wcsncpy wcsnlen wcsnrtombs wcsrtombs wcstol wcstombs wcstoul wctomb wmemcpy wmemmove wmemset writev"
+
+let linuxSupportNeedsOfX64 = "logbl scalbnl"
+
+test 'the support archives of Linux define what is supplied and these names, none twice'
+	let redirected = redirectedNames()
+	let x64 = linuxSupportExternals("x64")
+	let arm64 = linuxSupportExternals("arm64")
+	try Expect.equal(sortedNames(without(x64.defined, others: redirected.supplied)), expected: sortedWords(linuxSupportNames, second: linuxSupportNamesOfX64))
+	try Expect.equal(sortedNames(without(arm64.defined, others: redirected.supplied)), expected: sortedWords("{linuxSupportNames} {linuxSupportNamesOfArm64}", second: outlineAtomics().joined(separator: " ")))
+	for externals in [x64, arm64] 'archives'
+		try Expect.equal(sortedNames(without(redirected.supplied, others: externals.defined)), expected: "")
+		try Expect.equal(sortedNames(externals.defined).split(" ").count(), expected: externals.defined.count())
+	end 'archives'
+end 'the support archives of Linux define what is supplied and these names, none twice'
+
+test 'the support archives of Linux need these names of C and no name that is refused or redirected'
+	let redirected = redirectedNames()
+	let x64 = linuxSupportExternals("x64")
+	let arm64 = linuxSupportExternals("arm64")
+	try Expect.equal(sortedNames(x64.needed), expected: sortedWords(linuxSupportNeeds, second: linuxSupportNeedsOfX64))
+	try Expect.equal(sortedNames(arm64.needed), expected: linuxSupportNeeds)
+	try Expect.equal(sortedNames(without(redirected.refused, others: arm64.defined)), expected: sortedNames(redirected.refused))
+	try Expect.equal(redirected.supplied.count(), expected: 191)
+	try Expect.equal(redirected.refused.count(), expected: 33)
+end 'the support archives of Linux need these names of C and no name that is refused or redirected'

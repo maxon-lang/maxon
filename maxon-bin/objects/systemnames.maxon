@@ -1,12 +1,30 @@
-// The list of the names that Windows' own DLLs export, which a link of a static library looks up what the library and the
-// support archive do not define in: a part for each DLL under its heading, its file's version and SHA-256, then a name a
-// line, sorted, a variable's marked. A name is in the part of the first DLL that has it, and no name of the support archive
-// is in any.
+// The lists of the names that a system's own libraries export, which a link of a static library looks up what the library
+// and the support archive do not define in: Windows', from its DLLs, and each Linux processor's, from glibc and musl. A part
+// for each library under its heading, which has a version and a SHA-256 for each file that its names are from, then a name a
+// line, sorted, a variable's marked. A name is in the part of the first library that has it, and no name of the support
+// archive is in any. A Linux list goes on, after a line of its own, with the other names of glibc's libraries and of
+// libcrypt, which bind nothing.
 
-// systemDllNames are the DLLs of the list, in the order that binds a name that more than one of them has.
+// systemDllNames are the DLLs of the Windows list, in the order that binds a name that more than one of them has.
 let systemDllNames = ["ucrtbase.dll", "kernel32.dll", "ntdll.dll"]
 
+// systemElfLibraryNames are glibc's libraries that a Linux list binds by, in the order that binds a name that more than one
+// of them has. musl takes each of these names for itself.
+let systemElfLibraryNames = ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libutil.so.1"]
+
+// systemElfNamedLibraryNames are glibc's other libraries, and libcrypt. musl takes none of these names for itself, so an
+// open there would not find such a library: they bind nothing, and are listed for the library to name.
+let systemElfNamedLibraryNames = ["libresolv.so.2", "libcrypt.so.1", "libanl.so.1", "libnsl.so.1", "libmvec.so.1", "libthread_db.so.1", "libnss_compat.so.2", "libnss_dns.so.2", "libnss_files.so.2", "libnss_hesiod.so.2", "libnss_nis.so.2", "libnss_nisplus.so.2"]
+
 let systemNamesHead = "# The names that Windows' system DLLs export, a part for each DLL: one name a line, a variable's followed by \" data\". A\n# name is in the part of the first DLL that has it. maxon-bin/objects/systemnames.manual.maxtest writes this file.\n"
+
+let systemElfNamesHead = "# The names that glibc and musl both export, a part for each of glibc's libraries: one name a line, a variable's followed\n# by \" data\". A heading has a version and a SHA-256 for each file that its names are from. What follows the line\n# \"[glibc only]\" binds nothing: it is what else glibc's libraries and libcrypt export.\n# maxon-bin/objects/systemnames.manual.maxtest writes this file.\n"
+
+// The line that ends the parts that bind.
+let systemGlibcOnlyLine = "[glibc only]"
+
+// How many words of a heading each file of its library takes: its version, the hash's name and the hash.
+let systemSourceFields = 3 as Count
 
 let systemHeadingStart = "["
 
@@ -98,19 +116,72 @@ end 'SystemName'
 
 typealias SystemNameEntries = Array with SystemName
 
-// SystemNamePart is the part of the list of one DLL.
-type SystemNamePart
-	var dll as String
+// SystemSource is what a heading says of one file that names are from.
+type SystemSource
 	var version as Option with String
 	var hash as String
+
+	static function make(consumes version Option with String, consumes hash String) returns SystemSource
+		return SystemSource{version: version, hash: hash}
+	end 'make'
+
+	static function of(consumes version Option with String, file ByteArray) returns SystemSource
+		return SystemSource.make(version, hash: Hex.encode(sha256(file)))
+	end 'of'
+end 'SystemSource'
+
+typealias SystemSources = Array with SystemSource
+
+// SystemNamePart is the part of the list of one library.
+type SystemNamePart
+	var library as String
+	var sources as SystemSources
 	var names as SystemNameEntries
 
-	static function make(consumes dll String, consumes version Option with String, consumes hash String) returns SystemNamePart
-		return SystemNamePart{dll: dll, version: version, hash: hash, names: SystemNameEntries.create(0)}
+	static function make(consumes library String, consumes sources SystemSources) returns SystemNamePart
+		return SystemNamePart{library: library, sources: sources, names: SystemNameEntries.create(0)}
 	end 'make'
 end 'SystemNamePart'
 
 typealias SystemNameParts = Array with SystemNamePart
+
+// SystemFile is a file of a Linux library that a list is written from, with the version that its heading states.
+type SystemFile
+	var version as String
+	var file as ByteArray
+
+	static function make(consumes version String, consumes file ByteArray) returns SystemFile
+		return SystemFile{version: version, file: file}
+	end 'make'
+end 'SystemFile'
+
+typealias SystemFiles = Array with SystemFile
+
+// GlibcLibrary is a library of glibc that a list has a part for: the name it is listed and loaded by, and the files whose
+// names a lookup in its handle gives, of the glibc that the list binds by and of a newer one.
+type GlibcLibrary
+	var name as String
+	var baseline as SystemFiles
+	var newer as SystemFiles
+
+	static function make(consumes name String, consumes baseline SystemFiles, consumes newer SystemFiles) returns GlibcLibrary
+		return GlibcLibrary{name: name, baseline: baseline, newer: newer}
+	end 'make'
+end 'GlibcLibrary'
+
+typealias GlibcLibraries = Array with GlibcLibrary
+
+// SystemExports is what the files of one library give a list: what their headings say, and their definitions.
+type SystemExports
+	var sources as SystemSources
+	var definitions as ElfDefinitions
+
+	static function make(consumes sources SystemSources, consumes definitions ElfDefinitions) returns SystemExports
+		return SystemExports{sources: sources, definitions: definitions}
+	end 'make'
+end 'SystemExports'
+
+typealias SystemExportsList = Array with SystemExports
 
 // archiveExternals are the external symbols of every object of an archive, what it defines and what it needs.
 function archiveExternals(file ByteArray) returns CoffSymbols throws target.FieldError
@@ -149,24 +220,138 @@ function systemNamesText(dlls SystemDlls, support ByteArray) returns String thro
 	end 'supplied'
 	var lines = ast.StringList.create(0)
 	for dll in listed 'parts'
-		let version = match dll.version 'versioned'
-			some(stated) gives stated.clone()
-			none gives noFileVersion.clone()
-		end 'versioned'
-		lines.push("{systemHeadingStart}{dll.name} {version} {systemHeadingHash} {dll.hash}{systemHeadingEnd}")
 		var names = ast.StringList.create(0)
+		var variables = table.StringMap.new() as table.StringMap with bool
 		for found in dll.exports 'names'
-			if not taken.has(found.name) then names.push(found.name.clone())
+			if taken.has(found.name) then continue 'names'
+			taken.insert(found.name.clone(), value: true)
+			names.push(found.name.clone())
+			let data = try isData(listed, dll: dll, name: found.name)
+			if data then variables.insert(found.name.clone(), value: true)
 		end 'names'
-		names.sort()
-		for name in names 'lines'
-			taken.insert(name.clone(), value: true)
-			if not isListable(name) then throw LibraryRefusal.damagedText("{dll.name} exports '{name}', which the list cannot hold", line: lines.count() + 1)
-			lines.push("{name} {systemDataMark}" if try isData(listed, dll: dll, name: name) else name.clone())
-		end 'lines'
+		var sources = SystemSources.create(0)
+		sources.push(SystemSource.make(dll.version.clone(), hash: dll.hash.clone()))
+		try pushSystemPart(lines, library: dll.name, sources: sources, names: names, variables: variables)
 	end 'parts'
 	return "{systemNamesHead}{lines.joined(separator: "\n")}\n"
 end 'systemNamesText'
+
+// linuxSystemNamesText is a processor's Linux list: what each binding library of the baseline glibc and musl both define,
+// and after it what else each library of either glibc defines, the named ones too, under the library of the baseline where
+// that has it. No thread variable is listed, and nothing that the support archive defines.
+function linuxSystemNamesText(arch ast.TargetArch, binding GlibcLibraries, named GlibcLibraries, musl SystemFile, support ByteArray) returns String throws LibraryRefusal
+	var shared = table.StringMap.new() as table.StringMap with ElfSymbolSort
+	for definition in try systemElfDefinitions(arch, file: musl.file) 'musl'
+		shared.insert(definition.name.clone(), value: definition.sort)
+	end 'musl'
+	var taken = table.StringMap.new() as table.StringMap with bool
+	let supplied = try elfArchiveDefinitions(support) otherwise (fault) 'unreadable'
+		throw LibraryRefusal.damaged(fault)
+	end 'unreadable'
+	for name in supplied 'supplied'
+		taken.insert(name.clone(), value: true)
+	end 'supplied'
+	var libraries = binding.clone()
+	libraries.append(named.clone())
+	var baselines = SystemExportsList.create(0)
+	var newers = SystemExportsList.create(0)
+	var inBaseline = table.StringMap.new() as table.StringMap with bool
+	for library in libraries 'read'
+		let baseline = try systemExportsOf(arch, files: library.baseline)
+		for definition in baseline.definitions 'definitions'
+			inBaseline.insert(definition.name.clone(), value: true)
+		end 'definitions'
+		baselines.push(baseline.clone())
+		newers.push(try systemExportsOf(arch, files: library.newer))
+	end 'read'
+	var variables = table.StringMap.new() as table.StringMap with bool
+	var lines = ast.StringList.create(0)
+	for i in 0 upto binding.count() 'binding'
+		let baseline = table.itemAt(baselines, at: i).clone()
+		var names = ast.StringList.create(0)
+		for definition in baseline.definitions 'definitions'
+			let other = shared.copied(definition.name)
+			if not other.isSome() then continue 'definitions'
+			if other.unwrap() != definition.sort and definition.sort != ElfSymbolSort.threadVariable then throw LibraryRefusal.notALibrary("a set of libraries in which '{definition.name}' is a function in one and a variable in another")
+			claimSystemName(definition, taken: taken, names: names, variables: variables)
+		end 'definitions'
+		var sources = baseline.sources.clone()
+		sources.push(SystemSource.of(Option.some(musl.version.clone()), file: musl.file))
+		try pushSystemPart(lines, library: table.itemAt(libraries, at: i).name, sources: sources, names: names, variables: variables)
+	end 'binding'
+	lines.push(systemGlibcOnlyLine.clone())
+	for i in 0 upto libraries.count() 'rest'
+		let baseline = table.itemAt(baselines, at: i).clone()
+		let newer = table.itemAt(newers, at: i).clone()
+		var names = ast.StringList.create(0)
+		for definition in baseline.definitions 'definitions'
+			claimSystemName(definition, taken: taken, names: names, variables: variables)
+		end 'definitions'
+		for definition in newer.definitions 'added'
+			if not inBaseline.has(definition.name) then claimSystemName(definition, taken: taken, names: names, variables: variables)
+		end 'added'
+		var sources = baseline.sources.clone()
+		sources.append(newer.sources)
+		try pushSystemPart(lines, library: table.itemAt(libraries, at: i).name, sources: sources, names: names, variables: variables)
+	end 'rest'
+	return "{systemElfNamesHead}{lines.joined(separator: "\n")}\n"
+end 'linuxSystemNamesText'
+
+// claimSystemName takes a definition for a part where no earlier part and not the support archive has its name. A thread's
+// variable is taken by none: a link refuses thread-local storage.
+function claimSystemName(definition ElfDefinition, mutates taken table.StringMap with bool, mutates names ast.StringList, mutates variables table.StringMap with bool)
+	if taken.has(definition.name) then return
+	match definition.sort 'sort'
+		code then break
+		variable then variables.insert(definition.name.clone(), value: true)
+		threadVariable then return
+	end 'sort'
+	taken.insert(definition.name.clone(), value: true)
+	names.push(definition.name.clone())
+end 'claimSystemName'
+
+// pushSystemPart adds a library's heading and its names, sorted.
+function pushSystemPart(mutates lines ast.StringList, library String, sources SystemSources, mutates names ast.StringList, variables table.StringMap with bool) throws LibraryRefusal
+	var heading = ast.StringList.create(0)
+	heading.push(library.clone())
+	for source in sources 'sources'
+		let version = match source.version 'versioned'
+			some(stated) gives stated.clone()
+			none gives noFileVersion.clone()
+		end 'versioned'
+		heading.push("{version} {systemHeadingHash} {source.hash}")
+	end 'sources'
+	lines.push("{systemHeadingStart}{heading.joined(separator: " ")}{systemHeadingEnd}")
+	names.sort()
+	for name in names 'lines'
+		if not isListable(name) then throw LibraryRefusal.damagedText("{library} exports '{name}', which the list cannot hold", line: lines.count() + 1)
+		lines.push("{name} {systemDataMark}" if variables.has(name) else name.clone())
+	end 'lines'
+end 'pushSystemPart'
+
+// systemExportsOf is what the files of one library give, in their order.
+function systemExportsOf(arch ast.TargetArch, files SystemFiles) returns SystemExports throws LibraryRefusal
+	var sources = SystemSources.create(0)
+	var definitions = ElfDefinitions.create(0)
+	for file in files 'files'
+		sources.push(SystemSource.of(Option.some(file.version.clone()), file: file.file))
+		definitions.append(try systemElfDefinitions(arch, file: file.file))
+	end 'files'
+	return SystemExports.make(sources, definitions: definitions)
+end 'systemExportsOf'
+
+// systemElfDefinitions are what a lookup finds in a shared object, which must be for the processor.
+function systemElfDefinitions(arch ast.TargetArch, file ByteArray) returns ElfDefinitions throws LibraryRefusal
+	let library = try readLibrary(file)
+	if library.format != LibraryFormat.elf then throw LibraryRefusal.notALibrary("no ELF shared object")
+	let processor = table.itemAt(library.processors, at: 0).name()
+	if processor != ast.archName(arch) then throw LibraryRefusal.notALibrary("a library for {processor}, in a list for {ast.archName(arch)}")
+	var budget = NameBudget.forFile(file.count())
+	let definitions = try elfExportsOf(file, budget: budget) otherwise (fault) 'damaged'
+		throw LibraryRefusal.damaged(fault)
+	end 'damaged'
+	return definitions
+end 'systemElfDefinitions'
 
 // isListable is whether a name can stand on a line of the list and be read back.
 function isListable(name String) returns bool
@@ -284,16 +469,18 @@ function resourceEntry(file ByteArray, root target.FileSpan, at Count, id Option
 	return Option.none
 end 'resourceEntry'
 
-// SystemNames is the list as it is read back: its parts, in its order.
+// SystemNames is a list as it is read back: the parts that bind, and apart from them those that bind nothing, which a
+// Windows list has none of. Each in its order.
 export type SystemNames
-	var parts as SystemNameParts
+	var binding as SystemNameParts
+	var glibcOnly as SystemNameParts
 
-	static function make(consumes parts SystemNameParts) returns SystemNames
-		return SystemNames{parts: parts}
+	static function make(consumes binding SystemNameParts, consumes glibcOnly SystemNameParts) returns SystemNames
+		return SystemNames{binding: binding, glibcOnly: glibcOnly}
 	end 'make'
 end 'SystemNames'
 
-// SystemPlace is where a name of the list is: its DLL's place among the parts, and whether it is a variable's.
+// SystemPlace is where a name that binds is: its library's place among the parts, and whether it is a variable's.
 type SystemPlace
 	var library as Count
 	var data as bool
@@ -303,21 +490,28 @@ type SystemPlace
 	end 'make'
 end 'SystemPlace'
 
-// SystemNameIndex is the list as a link asks it: by name.
+// SystemNameIndex is the list as a link asks it: by name. has and placeOf answer for what binds alone.
 export type SystemNameIndex
 	var libraries as ast.StringList
 	var places as table.StringMap with SystemPlace
+	var glibcLibraries as table.StringMap with String
 
 	export static function of(names SystemNames) returns SystemNameIndex
 		var libraries = ast.StringList.create(0)
 		var places = table.StringMap.new() as table.StringMap with SystemPlace
-		for part in names.parts 'parts'
+		for part in names.binding 'parts'
 			for listed in part.names 'names'
 				places.insert(listed.name.clone(), value: SystemPlace.make(libraries.count(), data: listed.data))
 			end 'names'
-			libraries.push(part.dll.clone())
+			libraries.push(part.library.clone())
 		end 'parts'
-		return SystemNameIndex{libraries: libraries, places: places}
+		var glibcLibraries = table.StringMap.new() as table.StringMap with String
+		for part in names.glibcOnly 'others'
+			for listed in part.names 'names'
+				glibcLibraries.insert(listed.name.clone(), value: part.library.clone())
+			end 'names'
+		end 'others'
+		return SystemNameIndex{libraries: libraries, places: places, glibcLibraries: glibcLibraries}
 	end 'of'
 
 	function has(name String) returns bool
@@ -327,24 +521,34 @@ export type SystemNameIndex
 	function placeOf(name String) returns Option with SystemPlace
 		return places.copied(name)
 	end 'placeOf'
+
+	// glibcLibraryOf is the library of glibc that has a name which binds nothing, none for any other name.
+	function glibcLibraryOf(name String) returns Option with String
+		return glibcLibraries.copied(name)
+	end 'glibcLibraryOf'
 end 'SystemNameIndex'
 
-// readSystemNames reads the list back. A line that is none of its forms is damage.
+// readSystemNames reads a list back. A line that is none of its forms is damage.
 export function readSystemNames(text String) returns SystemNames throws LibraryRefusal
 	var parts = SystemNameParts.create(0)
+	var binding = Option.none as Option with SystemNameParts
 	var lineNumber = 0 as Count
 	for written in text.lines() 'lines'
 		lineNumber = table.successor(lineNumber)
 		if written.isEmpty() or written.startsWith(systemCommentStart) then continue 'lines'
+		if written == systemGlibcOnlyLine 'only'
+			if binding.isSome() then throw LibraryRefusal.damagedText("a second line {systemGlibcOnlyLine}", line: lineNumber)
+			binding = Option.some(parts.clone())
+			parts = SystemNameParts.create(0)
+			continue 'lines'
+		end 'only'
 		let words = written.split(" ")
 		if written.startsWith(systemHeadingStart) 'heading'
 			let inside = try written.cutPrefix(systemHeadingStart) otherwise panic("objects: a heading without its start")
 			let closed = try inside.cutSuffix(systemHeadingEnd) otherwise throw LibraryRefusal.damagedText("a heading that does not end", line: lineNumber)
 			let fields = closed.split(" ")
-			if fields.count() != 4 or fields.get(2) != systemHeadingHash then throw LibraryRefusal.damagedText("a heading that is not a DLL, a version and a hash", line: lineNumber)
-			var version = Option.none as Option with String
-			if fields.get(1) != noFileVersion then version = Option.some(fields.get(1).clone())
-			parts.push(SystemNamePart.make(fields.get(0).clone(), version: version, hash: fields.get(3).clone()))
+			let sources = try systemSourcesOf(fields, line: lineNumber)
+			parts.push(SystemNamePart.make((try fields.get(0) otherwise panic("objects: a split with no part")).clone(), sources: sources))
 			continue 'lines'
 		end 'heading'
 		let data = words.count() == 2 and words.get(1) == systemDataMark
@@ -354,5 +558,24 @@ export function readSystemNames(text String) returns SystemNames throws LibraryR
 		holder.names.push(SystemName.make((try words.get(0) otherwise panic("objects: a split with no part")).clone(), data: data))
 		parts.push(holder)
 	end 'lines'
-	return SystemNames.make(parts.clone())
+	match consumes binding 'ended'
+		some(bound) then return SystemNames.make(bound, glibcOnly: parts)
+		none then return SystemNames.make(parts, glibcOnly: SystemNameParts.create(0))
+	end 'ended'
 end 'readSystemNames'
+
+// systemSourcesOf are what a heading's words say of the files, after its library's name.
+function systemSourcesOf(fields StringArray, line Count) returns SystemSources throws LibraryRefusal
+	let wrong = "a heading that is not a library and, for each of its files, a version and a hash"
+	var sources = SystemSources.create(0)
+	var at = 1 as Count
+	while at < fields.count() 'files'
+		if at + systemSourceFields > fields.count() or fields.get(at + 1) != systemHeadingHash then throw LibraryRefusal.damagedText(wrong, line: line)
+		var version = Option.none as Option with String
+		if fields.get(at) != noFileVersion then version = Option.some(fields.get(at).clone())
+		sources.push(SystemSource.make(version, hash: fields.get(at + 2).clone()))
+		at = at + systemSourceFields
+	end 'files'
+	if sources.isEmpty() then throw LibraryRefusal.damagedText(wrong, line: line)
+	return sources
+end 'systemSourcesOf'

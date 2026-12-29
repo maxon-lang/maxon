@@ -1,7 +1,10 @@
-// The list of the names of Windows' system DLLs: what the generator makes of DLLs, how it reads back, and what the
-// checked-in list holds.
+// The lists of the names of a system's libraries: what the writers make of DLLs and of glibc's and musl's files, how a
+// list reads back, and what the checked-in lists hold.
 
 let systemListPath = "../../runtime/foreign/x64-windows-system-names.txt"
+
+// An archive without a member, as a support archive that defines nothing is.
+let emptyArchive = "!<arch>\n"
 
 // The resource directory of versionedDll: the directories of its three levels, its data entry and the version resource,
 // each where it stands from the root.
@@ -82,7 +85,7 @@ function refusalOfList(text String) returns String
 	let read = try readSystemNames(text) otherwise (refusal) 'refused'
 		return refusal.describe()
 	end 'refused'
-	return "read: {read.parts.count()}"
+	return "read: {read.binding.count()}"
 end 'refusalOfList'
 
 // namesOf is a part's names as they are written.
@@ -134,36 +137,129 @@ test 'a version resource that reaches past the file is damage'
 	try Expect.equal(listOf([dllOf("versioned.dll", file: file)]).startsWith("it is damaged"), expected: true)
 end 'a version resource that reaches past the file is damage'
 
+// writtenParts are the parts of a list, each written as its library, its files and its names.
+function writtenParts(parts SystemNameParts) returns String
+	var written = ast.StringList.create(0)
+	for part in parts 'parts'
+		var files = ast.StringList.create(0)
+		for source in part.sources 'sources'
+			let version = match source.version 'versioned'
+				some(stated) gives stated.clone()
+				none gives "none"
+			end 'versioned'
+			files.push("{version} {source.hash}")
+		end 'sources'
+		written.push("{part.library} {files.joined(separator: ", ")}: {namesOf(part)}")
+	end 'parts'
+	return written.joined(separator: " | ")
+end 'writtenParts'
+
 test 'the list reads back, and a line that is none of its forms is refused'
 	let head = "{systemNamesHead}[a.dll 1.2.3.4 sha256 0f]\n"
 	let read = try readSystemNames("{head}kept\nvariable data\n[b.dll - sha256 1e]\nwork\n") otherwise panic("objects test: a list that is not read")
-	var written = ast.StringList.create(0)
-	for part in read.parts 'parts'
-		let version = match part.version 'versioned'
-			some(stated) gives stated.clone()
-			none gives "none"
-		end 'versioned'
-		written.push("{part.dll} {version} {part.hash}: {namesOf(part)}")
-	end 'parts'
-	try Expect.equal(written.joined(separator: " | "), expected: "a.dll 1.2.3.4 0f: kept variable! | b.dll none 1e: work")
-	for text in ["kept\n", "[a.dll 1 sha256 0f\n", "[a.dll 1 md5 0f]\n", "{head}two words\n", "{head}a data more\n"] 'damaged'
+	try Expect.equal(writtenParts(read.binding), expected: "a.dll 1.2.3.4 0f: kept variable! | b.dll none 1e: work")
+	try Expect.equal(read.glibcOnly.count(), expected: 0)
+	let linux = "{systemElfNamesHead}[libc.so.6 2.31 sha256 0f musl-1 sha256 1e]\nkept\n{systemGlibcOnlyLine}\n[libm.so.6 2.31 sha256 2d 2.44 sha256 3c]\nonly data\n"
+	let split = try readSystemNames(linux) otherwise panic("objects test: a Linux list that is not read")
+	try Expect.equal(writtenParts(split.binding), expected: "libc.so.6 2.31 0f, musl-1 1e: kept")
+	try Expect.equal(writtenParts(split.glibcOnly), expected: "libm.so.6 2.31 2d, 2.44 3c: only!")
+	for text in ["kept\n", "[a.dll 1 sha256 0f\n", "[a.dll 1 md5 0f]\n", "[a.dll]\n", "[a.dll 1 sha256 0f 2]\n", "{head}two words\n", "{head}a data more\n", "{head}{systemGlibcOnlyLine}\nkept\n", "{head}{systemGlibcOnlyLine}\n{systemGlibcOnlyLine}\n"] 'damaged'
 		Expect.equal(refusalOfList(text).startsWith("it is damaged"), expected: true)
 	end 'damaged'
 end 'the list reads back, and a line that is none of its forms is refused'
 
-test 'the checked-in list has its DLLs in order, each sorted, no name twice and none of the support archive'
-	let text = try File.readText(FilePath.init(systemListPath)) otherwise panic("objects test: {systemListPath} cannot be read")
-	let read = try readSystemNames(text) otherwise panic("objects test: the checked-in list is not read")
-	var supplied = table.StringMap.new() as table.StringMap with bool
-	for symbol in try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read") 'supplied'
-		if symbol.definition.isSome() then supplied.insert(symbol.name.clone(), value: true)
-	end 'supplied'
-	var headings = ast.StringList.create(0)
-	var seen = table.StringMap.new() as table.StringMap with bool
-	var wrong = ast.StringList.create(0)
-	for part in read.parts 'parts'
-		headings.push(part.dll.clone())
-		if not part.version.isSome() or part.hash.byteLength() != 64 then wrong.push("{part.dll}: its heading")
+// namedLibrary is the library that the index gives for a name that binds nothing, as text.
+function namedLibrary(index SystemNameIndex, name String) returns String
+	let found = index.glibcLibraryOf(name)
+	if not found.isSome() then return "none"
+	return found.unwrap()
+end 'namedLibrary'
+
+test 'a name that binds nothing is answered for by the library of glibc to name, and by nothing else'
+	let text = "[libc.so.6 2 sha256 0f]\nbound\n{systemGlibcOnlyLine}\n[libm.so.6 2 sha256 1e]\nonly\n"
+	let index = SystemNameIndex.of(try readSystemNames(text) otherwise panic("objects test: a list that is not read"))
+	try Expect.equal(index.has("only"), expected: false)
+	try Expect.equal(index.placeOf("only").isSome(), expected: false)
+	try Expect.equal(namedLibrary(index, name: "only"), expected: "libm.so.6")
+	try Expect.equal(namedLibrary(index, name: "bound"), expected: "none")
+end 'a name that binds nothing is answered for by the library of glibc to name, and by nothing else'
+
+function systemFile(version String, name String) returns SystemFile
+	return SystemFile.make(version.clone(), file: fixture(name))
+end 'systemFile'
+
+function glibcOf(name String, baseline SystemFiles, newer SystemFiles) returns GlibcLibrary
+	return GlibcLibrary.make(name.clone(), baseline: baseline.clone(), newer: newer.clone())
+end 'glibcOf'
+
+// linuxListOf is the list made for arm64 of libraries, without its head, or why it is not made.
+function linuxListOf(binding GlibcLibraries, musl SystemFile, support ByteArray, named GlibcLibraries = GlibcLibraries.create(0)) returns String
+	let text = try linuxSystemNamesText(ast.TargetArch.arm64, binding: binding, named: named, musl: musl, support: support) otherwise (refusal) 'refused'
+		return refusal.describe()
+	end 'refused'
+	return (try text.cutPrefix(systemElfNamesHead) otherwise panic("objects test: a list without its head")).clone()
+end 'linuxListOf'
+
+function linuxHeadingOf(library String, files SystemFiles) returns String
+	var words = ast.StringList.create(0)
+	words.push(library.clone())
+	for file in files 'files'
+		words.push("{file.version} sha256 {Hex.encode(sha256(file.file))}")
+	end 'files'
+	return "[{words.joined(separator: " ")}]\n"
+end 'linuxHeadingOf'
+
+test 'a Linux list binds what glibc and musl both define, and keeps glibc\'s other names under their baseline library'
+	// The versions fixture has a variable, a thread's variable, a constant and a name of a hidden version beside its
+	// functions. The other fixture's functions are libm's in the baseline and libc's in the newer glibc.
+	let versions = systemFile("2", name: elfVersions)
+	let newerVersions = systemFile("3", name: elfVersions)
+	let total = systemFile("2", name: elfArm64)
+	let newerTotal = systemFile("3", name: elfArm64)
+	let musl = systemFile("musl", name: elfVersions)
+	let glibc = [glibcOf("libc.so.6", baseline: [versions.clone()], newer: [newerVersions.clone(), newerTotal.clone()]), glibcOf("libm.so.6", baseline: [total.clone()], newer: SystemFiles.create(0))]
+	let bound = "{linuxHeadingOf("libc.so.6", files: [versions.clone(), musl.clone()])}total_both\ntotal_default\ntotal_table data\ntotal_untyped\n{linuxHeadingOf("libm.so.6", files: [total.clone(), musl.clone()])}"
+	let others = "{linuxHeadingOf("libc.so.6", files: [versions.clone(), newerVersions.clone(), newerTotal.clone()])}{linuxHeadingOf("libm.so.6", files: [total.clone()])}total\ntotal_of_every_row\ntotal_weak\n"
+	try Expect.equal(linuxListOf(glibc, musl: musl, support: emptyArchive.toByteArray()), expected: "{bound}{systemGlibcOnlyLine}\n{others}")
+	// A library's names are its functions alone.
+	try expectAnswer(elfVersions, expected: "elf for arm64 | arm64/Linux libtotal-elf-arm64-versions.so: total_both total_default total_untyped")
+end 'a Linux list binds what glibc and musl both define, and keeps glibc\'s other names under their baseline library'
+
+test 'a library that musl does not take binds nothing, though musl has its names, and keeps them from the others'
+	let versions = systemFile("2", name: elfVersions)
+	let total = systemFile("2", name: elfArm64)
+	let newerTotal = systemFile("3", name: elfArm64)
+	let musl = systemFile("musl", name: elfArm64)
+	let glibc = [glibcOf("libc.so.6", baseline: [versions.clone()], newer: [newerTotal.clone()])]
+	let named = [glibcOf("libresolv.so.2", baseline: [total.clone()], newer: SystemFiles.create(0))]
+	let bound = linuxHeadingOf("libc.so.6", files: [versions.clone(), musl.clone()])
+	let others = "{linuxHeadingOf("libc.so.6", files: [versions.clone(), newerTotal.clone()])}total_both\ntotal_default\ntotal_table data\ntotal_untyped\n{linuxHeadingOf("libresolv.so.2", files: [total.clone()])}total\ntotal_of_every_row\ntotal_weak\n"
+	try Expect.equal(linuxListOf(glibc, musl: musl, support: emptyArchive.toByteArray(), named: named), expected: "{bound}{systemGlibcOnlyLine}\n{others}")
+end 'a library that musl does not take binds nothing, though musl has its names, and keeps them from the others'
+
+test 'a Linux list has no name of the support archive, and a library of two files has the names of both'
+	let versions = systemFile("2", name: elfVersions)
+	let total = systemFile("2", name: elfArm64)
+	let musl = systemFile("musl", name: elfArm64)
+	let glibc = [glibcOf("libc.so.6", baseline: [versions.clone(), total.clone()], newer: SystemFiles.create(0))]
+	let bound = linuxHeadingOf("libc.so.6", files: [versions.clone(), total.clone(), musl.clone()])
+	let others = "{linuxHeadingOf("libc.so.6", files: [versions.clone(), total.clone()])}total_both\ntotal_default\ntotal_table data\ntotal_untyped\n"
+	try Expect.equal(linuxListOf(glibc, musl: musl, support: fixture(elfArchive)), expected: "{bound}{systemGlibcOnlyLine}\n{others}")
+end 'a Linux list has no name of the support archive, and a library of two files has the names of both'
+
+test 'a Linux list is made of shared objects of its own processor alone'
+	let glibc = [glibcOf("libc.so.6", baseline: [systemFile("2", name: elfX64)], newer: SystemFiles.create(0))]
+	try Expect.equal(linuxListOf(glibc, musl: systemFile("musl", name: elfArm64), support: emptyArchive.toByteArray()), expected: "it is a library for x64, in a list for arm64")
+	try Expect.equal(linuxListOf(glibc, musl: systemFile("musl", name: elfArchive), support: emptyArchive.toByteArray()), expected: "it is no ELF shared object")
+end 'a Linux list is made of shared objects of its own processor alone'
+
+// wrongInParts is what the parts of a checked-in list break: names out of order, one that the list or the support archive
+// has already, a heading without its versions and hashes.
+function wrongInParts(parts SystemNameParts, supplied table.StringMap with bool, mutates seen table.StringMap with bool, mutates wrong ast.StringList)
+	for part in parts 'parts'
+		for source in part.sources 'sources'
+			if not source.version.isSome() or source.hash.byteLength() != 64 then wrong.push("{part.library}: its heading")
+		end 'sources'
 		var previous = ""
 		for name in part.names 'names'
 			if name.name <= previous then wrong.push("{name.name}: out of order")
@@ -173,10 +269,98 @@ test 'the checked-in list has its DLLs in order, each sorted, no name twice and 
 			if supplied.has(name.name) then wrong.push("{name.name}: the support archive's")
 		end 'names'
 	end 'parts'
-	try Expect.equal(headings.joined(separator: " "), expected: systemDllNames.joined(separator: " "))
+end 'wrongInParts'
+
+function headingsOf(parts SystemNameParts) returns String
+	var headings = ast.StringList.create(0)
+	for part in parts 'parts'
+		headings.push(part.library.clone())
+	end 'parts'
+	return headings.joined(separator: " ")
+end 'headingsOf'
+
+function checkedInList(path String) returns SystemNames
+	let text = try File.readText(FilePath.init(path)) otherwise panic("objects test: {path} cannot be read")
+	return try readSystemNames(text) otherwise panic("objects test: {path} is not read")
+end 'checkedInList'
+
+// expectListed holds a checked-in list to the libraries of its parts and to their form, and gives every name that it has.
+function expectListed(read SystemNames, bound String, others String, supplied ast.StringList) returns table.StringMap with bool throws TestFailure
+	var left = table.StringMap.new() as table.StringMap with bool
+	for name in supplied 'supplied'
+		left.insert(name.clone(), value: true)
+	end 'supplied'
+	var seen = table.StringMap.new() as table.StringMap with bool
+	var wrong = ast.StringList.create(0)
+	wrongInParts(read.binding, supplied: left, seen: seen, wrong: wrong)
+	wrongInParts(read.glibcOnly, supplied: left, seen: seen, wrong: wrong)
+	try Expect.equal(headingsOf(read.binding), expected: bound)
+	try Expect.equal(headingsOf(read.glibcOnly), expected: others)
 	try Expect.equal(wrong.joined(separator: "; "), expected: "")
+	return seen
+end 'expectListed'
+
+test 'the checked-in Windows list has its DLLs in order, each sorted, no name twice and none of the support archive'
+	var supplied = ast.StringList.create(0)
+	for symbol in try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read") 'supplied'
+		if symbol.definition.isSome() then supplied.push(symbol.name.clone())
+	end 'supplied'
+	let seen = try expectListed(checkedInList(systemListPath), bound: systemDllNames.joined(separator: " "), others: "", supplied: supplied)
 	// A name of each DLL, the second of them a forwarder of its file.
 	for name in ["memcpy", "HeapAlloc", "RtlAllocateHeap"] 'known'
 		Expect.equal(seen.has(name), expected: true)
 	end 'known'
-end 'the checked-in list has its DLLs in order, each sorted, no name twice and none of the support archive'
+end 'the checked-in Windows list has its DLLs in order, each sorted, no name twice and none of the support archive'
+
+// listedPlace is where a list binds a name, or the library that it gives for one that binds nothing.
+function listedPlace(index SystemNameIndex, name String) returns String
+	let found = index.placeOf(name)
+	if not found.isSome() 'unbound'
+		let other = index.glibcLibraryOf(name)
+		if not other.isSome() then return "absent"
+		return "glibc only {other.unwrap()}"
+	end 'unbound'
+	let place = found.unwrap()
+	let library = table.itemAt(index.libraries, at: place.library).clone()
+	return "{library} data" if place.data else library.clone()
+end 'listedPlace'
+
+function linuxList(processor String) returns SystemNames
+	return checkedInList("../../runtime/foreign/{processor}-linux-system-names.txt")
+end 'linuxList'
+
+// checkLinuxList holds a processor's checked-in list to the form that a link reads, and to names that it must place.
+function checkLinuxList(arch ast.TargetArch, stackGuard String) throws TestFailure
+	let processor = ast.archName(arch)
+	let read = linuxList(processor)
+	let supportPath = "../../runtime/foreign/{processor}-linux-support.a"
+	let support = try File.readBinary(FilePath.init(supportPath)) otherwise panic("objects test: {supportPath} cannot be read")
+	let supplied = try elfArchiveDefinitions(support) otherwise panic("objects test: {supportPath} is not read")
+	let libraries = systemElfLibraryNames.joined(separator: " ")
+	_ = try expectListed(read, bound: libraries, others: "{libraries} {systemElfNamedLibraryNames.joined(separator: " ")}", supplied: supplied)
+	let index = SystemNameIndex.of(read)
+	var places = ast.StringList.create(0)
+	for name in ["printf", "stdout", "pthread_create", "dlopen", "cos", "openpty", "__printf_chk", "parse_printf_format", "crypt", "ns_get16", "ns_name_uncompress", "getaddrinfo_a", "__stack_chk_guard"] 'known'
+		places.push("{name}: {listedPlace(index, name: name)}")
+	end 'known'
+	try Expect.equal(places.joined(separator: "; "), expected: "printf: libc.so.6; stdout: libc.so.6 data; pthread_create: libpthread.so.0; dlopen: libdl.so.2; cos: libm.so.6; openpty: libutil.so.1; __printf_chk: absent; parse_printf_format: glibc only libc.so.6; crypt: glibc only libcrypt.so.1; ns_get16: glibc only libresolv.so.2; ns_name_uncompress: glibc only libresolv.so.2; getaddrinfo_a: glibc only libanl.so.1; __stack_chk_guard: {stackGuard}")
+end 'checkLinuxList'
+
+test 'the checked-in list of x64 Linux binds what both C libraries have, each under its library'
+	try checkLinuxList(ast.TargetArch.x64, stackGuard: "absent")
+end 'the checked-in list of x64 Linux binds what both C libraries have, each under its library'
+
+test 'the checked-in list of arm64 Linux binds what both C libraries have, each under its library'
+	try checkLinuxList(ast.TargetArch.arm64, stackGuard: "libc.so.6 data")
+end 'the checked-in list of arm64 Linux binds what both C libraries have, each under its library'
+
+test 'every name of C that the support archive of a processor needs is bound'
+	for processor in ["x64", "arm64"] as ast.StringList 'processors'
+		let index = SystemNameIndex.of(linuxList(processor))
+		var unbound = ast.StringList.create(0)
+		for name in linuxSupportExternals(processor).needed 'needed'
+			if not index.has(name) then unbound.push("{processor}: {name}")
+		end 'needed'
+		Expect.equal(unbound.joined(separator: "; "), expected: "")
+	end 'processors'
+end 'every name of C that the support archive of a processor needs is bound'

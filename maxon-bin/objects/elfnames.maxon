@@ -1,5 +1,24 @@
 // An ELF library's names, read as the loader does, by its dynamic table, so that a file without section headers answers too.
 
+// ElfSymbolSort is what a defined symbol stands for: code, a variable, or a variable that each thread has its own of.
+enum ElfSymbolSort
+	code
+	variable
+	threadVariable
+end 'ElfSymbolSort'
+
+// ElfDefinition is a symbol that a file defines for others, by its name.
+type ElfDefinition
+	var name as String
+	var sort as ElfSymbolSort
+
+	static function make(consumes name String, sort ElfSymbolSort) returns ElfDefinition
+		return ElfDefinition{name: name, sort: sort}
+	end 'make'
+end 'ElfDefinition'
+
+typealias ElfDefinitions = Array with ElfDefinition
+
 // The types of an ELF file.
 let elfTypeObject = 1 as Count
 
@@ -49,8 +68,8 @@ let elfVisibilityInternal = 1 as Count
 
 let elfVisibilityHidden = 2 as Count
 
-// The types of a symbol that can be called: one of no type, as assembly may leave a function, a function, and one whose
-// address a resolver gives. A variable's and a thread's are no functions, though dlsym gives their address.
+// The types of a symbol that are a definition's. One of no type is code, as assembly may leave a function, and so is one whose
+// address a resolver gives.
 let elfSymbolNoType = 0 as Count
 
 let elfSymbolFunction = 2 as Count
@@ -102,7 +121,7 @@ function elfLibrary(file ByteArray, mutates budget NameBudget) returns LibraryRe
 	if identity.kind != elfTypeShared then return LibraryRead.notALibrary("an ELF file of type {identity.kind}")
 	let segments = try elfSegmentsOf(file)
 	match consumes elfDynamicSegment(segments) 'found'
-		some(dynamic) then return try elfSharedLibrary(file, identity: identity, segments: segments, dynamic: dynamic, budget: budget)
+		some(dynamic) then return try elfSharedLibrary(file, identity: identity, segments: segments, segment: dynamic, budget: budget)
 		none then return LibraryRead.notALibrary("an ELF file without a dynamic table")
 	end 'found'
 end 'elfLibrary'
@@ -116,22 +135,38 @@ function elfDynamicSegment(segments target.ElfSegments) returns Option with targ
 	return found
 end 'elfDynamicSegment'
 
+// ElfDynamic is a shared object's dynamic table as it is read, with the string table that its entries name.
+type ElfDynamic
+	var segment as target.ElfSegment
+	var entries as ElfDynamicEntries
+	var strings as target.FileSpan
+	var needed as ElfDynamicList
+	var filtees as ElfDynamicList
+
+	static function of(file ByteArray, segments target.ElfSegments, consumes segment target.ElfSegment) returns ElfDynamic throws target.FieldError
+		var needed = ElfDynamicList.create(0)
+		var filtees = ElfDynamicList.create(0)
+		let entries = try elfDynamicOf(file, segment: segment, needed: needed, filtees: filtees)
+		let strings = try elfStringsOf(file, segments: segments, entries: entries, dynamic: segment)
+		return ElfDynamic{segment: segment, entries: entries, strings: strings, needed: needed, filtees: filtees}
+	end 'of'
+end 'ElfDynamic'
+
 // elfSharedLibrary is what a shared object says of itself by its dynamic table.
-function elfSharedLibrary(file ByteArray, identity ElfIdentity, segments target.ElfSegments, dynamic target.ElfSegment, mutates budget NameBudget) returns LibraryRead throws target.FieldError
-	var needed = ElfDynamicList.create(0)
-	var filtees = ElfDynamicList.create(0)
-	let entries = try elfDynamicOf(file, segment: dynamic, needed: needed, filtees: filtees)
-	if isPositionIndependentExecutable(entries) then return LibraryRead.notALibrary("a position-independent ELF executable")
-	let strings = try elfStringsOf(file, segments: segments, entries: entries, dynamic: dynamic)
+function elfSharedLibrary(file ByteArray, identity ElfIdentity, segments target.ElfSegments, consumes segment target.ElfSegment, mutates budget NameBudget) returns LibraryRead throws target.FieldError
+	let dynamic = try ElfDynamic.of(file, segments: segments, segment: segment)
+	if isPositionIndependentExecutable(dynamic.entries) then return LibraryRead.notALibrary("a position-independent ELF executable")
 	var names = NameList.new()
-	try elfSymbolNames(file, segments: segments, entries: entries, dynamic: dynamic, strings: strings, budget: budget, names: names)
+	for definition in try elfDynamicDefinitions(file, segments: segments, dynamic: dynamic, budget: budget) 'exports'
+		if definition.sort == ElfSymbolSort.code then names.add(definition.name)
+	end 'exports'
 	var ownName = Option.none as Option with String
-	if entries.has(elfTagOwnName) then ownName = Option.some(try stringTableName(file, strings: strings, at: entries.expect(elfTagOwnName, what: "the library's own name").value, budget: budget))
-	let needs = try elfNamesOf(file, entries: needed, strings: strings, budget: budget)
+	if dynamic.entries.has(elfTagOwnName) then ownName = Option.some(try stringTableName(file, strings: dynamic.strings, at: dynamic.entries.expect(elfTagOwnName, what: "the library's own name").value, budget: budget))
+	let needs = try elfNamesOf(file, entries: dynamic.needed, strings: dynamic.strings, budget: budget)
 	var loads = ImageLoads.none()
-	loads.filtees = try elfNamesOf(file, entries: filtees, strings: strings, budget: budget)
+	loads.filtees = try elfNamesOf(file, entries: dynamic.filtees, strings: dynamic.strings, budget: budget)
 	for tag in [target.elfDynamicRPath, target.elfDynamicRunPath] 'runPaths'
-		if entries.has(tag) then loads.runPaths.push(try stringTableName(file, strings: strings, at: entries.expect(tag, what: "a run path").value, budget: budget))
+		if dynamic.entries.has(tag) then loads.runPaths.push(try stringTableName(file, strings: dynamic.strings, at: dynamic.entries.expect(tag, what: "a run path").value, budget: budget))
 	end 'runPaths'
 	let image = LibraryImage.make(elfProcessorOf(identity.machine), system: elfSystemOf(identity.osAbi), ownName: ownName, names: names.sorted(), reexports: ast.StringList.create(0), needs: needs, loads: loads)
 	return LibraryRead.library(LibraryFile.thin(LibraryFormat.elf, image: image))
@@ -189,24 +224,42 @@ function elfStringsOf(file ByteArray, segments target.ElfSegments, entries ElfDy
 	return try target.spanWithin(target.wholeFile(file), at: offset, length: bytes.value, what: what)
 end 'elfStringsOf'
 
-// elfSymbolNames adds the names of the dynamic symbols that the file defines for others.
-function elfSymbolNames(file ByteArray, segments target.ElfSegments, entries ElfDynamicEntries, dynamic target.ElfSegment, strings target.FileSpan, mutates budget NameBudget, mutates names NameList) throws target.FieldError
+// elfExportsOf are the definitions that a lookup by a name alone, as dlsym's, finds in the file of a shared object itself.
+function elfExportsOf(file ByteArray, mutates budget NameBudget) returns ElfDefinitions throws target.FieldError
+	let segments = try elfSegmentsOf(file)
+	let found = elfDynamicSegment(segments)
+	if not found.isSome() then throw target.FieldError.impossible("an ELF file without a dynamic table", at: 0)
+	let dynamic = try ElfDynamic.of(file, segments: segments, segment: found.unwrap())
+	return try elfDynamicDefinitions(file, segments: segments, dynamic: dynamic, budget: budget)
+end 'elfExportsOf'
+
+// elfDynamicDefinitions are the dynamic symbols that the file defines for others, a symbol of a hidden version or of hidden
+// visibility passed over.
+function elfDynamicDefinitions(file ByteArray, segments target.ElfSegments, dynamic ElfDynamic, mutates budget NameBudget) returns ElfDefinitions throws target.FieldError
 	let what = "the symbol table"
-	if entries.has(target.elfDynamicSymbolBytes) then try holdElfSymbolSize(entries.expect(target.elfDynamicSymbolBytes, what: "the size of a symbol"))
-	let start = try elfRequiredEntry(entries, tag: target.elfDynamicSymbolTable, dynamic: dynamic, what: "a dynamic table without a symbol table")
-	let count = try elfSymbolCount(file, segments: segments, entries: entries, dynamic: dynamic)
+	if dynamic.entries.has(target.elfDynamicSymbolBytes) then try holdElfSymbolSize(dynamic.entries.expect(target.elfDynamicSymbolBytes, what: "the size of a symbol"))
+	let start = try elfRequiredEntry(dynamic.entries, tag: target.elfDynamicSymbolTable, dynamic: dynamic.segment, what: "a dynamic table without a symbol table")
+	let count = try elfSymbolCount(file, segments: segments, entries: dynamic.entries, dynamic: dynamic.segment)
 	let table = try target.tableWithin(target.wholeFile(file), at: try elfFileOffsetOf(segments, entry: start, what: what), count: count, entryBytes: target.elfSymbolBytes, what: what)
-	let versions = try elfSymbolVersions(file, segments: segments, entries: entries, count: count)
+	let versions = try elfSymbolVersions(file, segments: segments, entries: dynamic.entries, count: count)
+	var definitions = ElfDefinitions.create(0)
 	for i in 0 upto count 'symbols'
 		let hidden = try isHiddenVersion(file, versions: versions, index: i)
 		if hidden then continue 'symbols'
 		let symbol = try ElfSymbol.read(file, entry: try target.entryWithin(table, index: i, entryBytes: target.elfSymbolBytes, what: "a symbol"))
-		if not isExportedElfSymbol(symbol) then continue 'symbols'
-		// A symbol that has no name has the empty one at the start of the string table.
-		let name = try stringTableName(file, strings: strings, at: symbol.nameAt, budget: budget)
-		if name != "" then names.add(name)
+		if isInnerElfSymbol(symbol) then continue 'symbols'
+		try addElfDefinition(file, symbol: symbol, strings: dynamic.strings, budget: budget, definitions: definitions)
 	end 'symbols'
-end 'elfSymbolNames'
+	return definitions
+end 'elfDynamicDefinitions'
+
+// addElfDefinition adds the symbol where it is a definition with a name.
+function addElfDefinition(file ByteArray, symbol ElfSymbol, strings target.FileSpan, mutates budget NameBudget, mutates definitions ElfDefinitions) throws target.FieldError
+	let defined = elfDefinedSortOf(symbol)
+	if not defined.isSome() then return
+	let name = try stringTableName(file, strings: strings, at: symbol.nameAt, budget: budget)
+	if name != "" then definitions.push(ElfDefinition.make(name, sort: defined.unwrap()))
+end 'addElfDefinition'
 
 function elfSymbolVersions(file ByteArray, segments target.ElfSegments, entries ElfDynamicEntries, count Count) returns Option with target.FileSpan throws target.FieldError
 	if not entries.has(elfTagSymbolVersions) then return Option.none
@@ -234,22 +287,21 @@ function holdElfSymbolSize(size ElfDynamicEntry) throws target.FieldError
 	if size.value != target.elfSymbolBytes then throw target.FieldError.impossible("the size of a symbol", at: size.at)
 end 'holdElfSymbolSize'
 
-// isDefinedElfFunction is whether the symbol is a function that the file defines, global or weak.
-function isDefinedElfFunction(symbol ElfSymbol) returns bool
-	if symbol.kind != elfSymbolNoType and symbol.kind != elfSymbolFunction and symbol.kind != elfSymbolResolved then return false
-	if symbol.section == elfSectionUndefined or symbol.section == elfSectionAbsolute then return false
-	return symbol.binding == elfSymbolGlobal or symbol.binding == elfSymbolWeak or symbol.binding == elfSymbolUnique
-end 'isDefinedElfFunction'
+// elfDefinedSortOf is what a symbol is where the file defines it, global or weak, at a place of its own; none for one that
+// it needs, keeps to itself or gives a constant, and for a section's or a file's.
+function elfDefinedSortOf(symbol ElfSymbol) returns Option with ElfSymbolSort
+	if symbol.section == elfSectionUndefined or symbol.section == elfSectionAbsolute then return Option.none
+	if symbol.binding != elfSymbolGlobal and symbol.binding != elfSymbolWeak and symbol.binding != elfSymbolUnique then return Option.none
+	if symbol.kind == elfSymbolNoType or symbol.kind == elfSymbolFunction or symbol.kind == elfSymbolResolved then return Option.some(ElfSymbolSort.code)
+	if symbol.kind == elfSymbolObject or symbol.kind == elfSymbolCommon then return Option.some(ElfSymbolSort.variable)
+	if symbol.kind == elfSymbolThreadLocal then return Option.some(ElfSymbolSort.threadVariable)
+	return Option.none
+end 'elfDefinedSortOf'
 
 // isInnerElfSymbol is whether the symbol's name is for its own link only.
 function isInnerElfSymbol(symbol ElfSymbol) returns bool
 	return symbol.visibility == elfVisibilityHidden or symbol.visibility == elfVisibilityInternal
 end 'isInnerElfSymbol'
-
-// isExportedElfSymbol is whether a lookup from outside gives the function that the symbol is.
-function isExportedElfSymbol(symbol ElfSymbol) returns bool
-	return not isInnerElfSymbol(symbol) and isDefinedElfFunction(symbol)
-end 'isExportedElfSymbol'
 
 // elfMember adds the names that an object of an archive defines, the hidden ones too, which a link with the archive finds.
 function elfMember(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet) returns MemberRead throws target.FieldError
@@ -262,14 +314,32 @@ function elfMember(file ByteArray, image target.FileSpan, mutates budget NameBud
 	let ofLinkTime = try object.isForLinkTime(file)
 	if ofLinkTime then return MemberRead.notALibrary(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc).describe())
 	let at = set.draftAt(elfProcessorOf(identity.machine), system: elfSystemOf(identity.osAbi), ownName: Option.none as Option with String)
-	for i in 0 upto object.symbolCount() 'symbols'
-		let symbol = try object.symbolAt(file, index: i)
-		if not isDefinedElfFunction(symbol) then continue 'symbols'
-		let name = try object.symbolName(file, symbol: symbol, budget: budget)
-		if name != "" then set.addName(at, name: name)
-	end 'symbols'
+	for definition in try elfObjectDefinitions(file, object: object, budget: budget) 'definitions'
+		if definition.sort == ElfSymbolSort.code then set.addName(at, name: definition.name)
+	end 'definitions'
 	return MemberRead.read
 end 'elfMember'
+
+// elfObjectDefinitions are the definitions of an object's symbol table, the hidden ones too, which a link with it finds.
+function elfObjectDefinitions(file ByteArray, object ElfObject, mutates budget NameBudget) returns ElfDefinitions throws target.FieldError
+	var definitions = ElfDefinitions.create(0)
+	for i in 0 upto object.symbolCount() 'symbols'
+		try addElfDefinition(file, symbol: try object.symbolAt(file, index: i), strings: object.symbolTable().strings, budget: budget, definitions: definitions)
+	end 'symbols'
+	return definitions
+end 'elfObjectDefinitions'
+
+// elfArchiveDefinitions are the names that the objects of an ELF archive define, of every sort, each once.
+function elfArchiveDefinitions(file ByteArray) returns ast.StringList throws target.FieldError
+	var budget = NameBudget.forFile(file.count())
+	var names = NameList.new()
+	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) 'members'
+		for definition in try elfObjectDefinitions(file, object: try ElfObject.read(file, image: member.span), budget: budget) 'definitions'
+			names.add(definition.name)
+		end 'definitions'
+	end 'members'
+	return names.names.clone()
+end 'elfArchiveDefinitions'
 
 // unlinkedElfForm is what an ELF file is that is no object of the form that is read, none for one that is.
 function unlinkedElfForm(identity ElfIdentity) returns Option with String

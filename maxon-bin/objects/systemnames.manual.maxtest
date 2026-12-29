@@ -1,11 +1,25 @@
-// Makes the list of the names of Windows' system DLLs from this machine's own, and writes it to the file that the
-// variable SYSTEM_NAMES_FILE names, where it is set. The checked-in list is written anew from the repository's root by
+// Makes the checked-in lists of the names of the system's libraries, written anew from the repository's root by
 //
 //   maxon test maxon-bin/objects --filter=systemnames.manual.maxtest --manual
 //
-// with SYSTEM_NAMES_FILE=../../runtime/foreign/x64-windows-system-names.txt, a path from this directory.
+// Windows' from this machine's own DLLs, to the file that the variable SYSTEM_NAMES_FILE names, where it is set, with
+// SYSTEM_NAMES_FILE=../../runtime/foreign/x64-windows-system-names.txt, a path from this directory. Where the host is no
+// Windows it makes none. That is no `#if`, by which the whole module would differ by target.
 //
-// Where the host is no Windows it makes none. That is no `#if`, by which the whole module would differ by target.
+// Linux's two, to runtime/foreign, from the directory that SYSTEM_LIBRARIES_DIRECTORY names, where it is set: each package
+// below, unpacked by `dpkg-deb -x` into a directory of the package file's name without `.deb`. They leave out what the
+// support archives of runtime/foreign define, or those of the directory that SYSTEM_SUPPORT_DIRECTORY names.
+//
+// The packages, of Ubuntu's archives (20.04's glibc and libxcrypt, 26.10's glibc, 26.04's musl), with their SHA-256:
+//
+//   libc6_2.31-0ubuntu9.18_amd64.deb       1b2281aac4935dfea1f89dfc19e445fdbb45303202af60679ccb8bf035f081a0
+//   libc6_2.31-0ubuntu9.18_arm64.deb       4ff60d84ad78f3aa598297dc6966549fa6489f57599f197562ad91547f388da0
+//   libcrypt1_4.4.10-10ubuntu4_amd64.deb   231b4dbbe5865775f118cfa61394f1e16fa7102b6953a327e672499a20876d73
+//   libcrypt1_4.4.10-10ubuntu4_arm64.deb   89907b6c1b613c430a53ef10909934b9ce5854a396cd173360495f6f8e5e7ea4
+//   libc6_2.44-1ubuntu2.3_amd64.deb        f905e187f7958a04eb8ec9db020b6807473f9f50eb48273792c79187a536fbcc
+//   libc6_2.44-1ubuntu2.3_arm64.deb        268ec38e420e2d2cbd039908b36903d4fc35ee174e43885850c1b89c4aea7367
+//   musl_1.2.5-3build1_amd64.deb           ab4117a96375bd25db6be0be00fc1552d1747b7ed2401e96c48171a9e309c5b3
+//   musl_1.2.5-3build1_arm64.deb           5b253a7120571529885635ec6b0895839d8a73a6238aba3730dfa2339989f145
 
 let systemNamesFileVariable = "SYSTEM_NAMES_FILE"
 
@@ -24,8 +38,107 @@ test 'the list of this machine'
 		panic("the list is not made: {refusal.describe()}")
 	end 'refused'
 	let read = try readSystemNames(text) otherwise panic("the list is not read back")
-	try Expect.equal(read.parts.count(), expected: systemDllNames.count())
+	try Expect.equal(read.binding.count(), expected: systemDllNames.count())
 	let named = try Process.environmentVariable(systemNamesFileVariable) otherwise return
 	let written = try FilePath.from(named) otherwise panic("{systemNamesFileVariable} names no path: {named}")
 	try File.writeText(written, content: text) otherwise panic("{named} cannot be written")
 end 'the list of this machine'
+
+let systemLibrariesVariable = "SYSTEM_LIBRARIES_DIRECTORY"
+
+let systemSupportVariable = "SYSTEM_SUPPORT_DIRECTORY"
+
+let checkedInForeign = "../../runtime/foreign"
+
+let baselineGlibcVersion = "2.31"
+
+let baselineGlibcPackage = "libc6_2.31-0ubuntu9.18"
+
+let newerGlibcVersion = "2.44"
+
+let newerGlibcPackage = "libc6_2.44-1ubuntu2.3"
+
+let muslVersion = "musl-1.2.5"
+
+let muslPackage = "musl_1.2.5-3build1"
+
+// libcrypt is libxcrypt's in the baseline, and no part of the newer glibc.
+let cryptLibrary = "libcrypt.so.1"
+
+let cryptVersion = "libxcrypt-4.4.10"
+
+let cryptPackage = "libcrypt1_4.4.10-10ubuntu4"
+
+// The libraries that the newer glibc's package has no file of.
+let newerGlibcLacks = ["libcrypt.so.1", "libnss_nis.so.2", "libnss_nisplus.so.2"]
+
+// LinuxLibraries is what a processor's packages call it and hold for it, and the libraries that its baseline lacks.
+type LinuxLibraries
+	var arch as ast.TargetArch
+	var debian as String
+	var cpu as String
+	var loader as String
+	var baselineLacks as ast.StringList
+
+	static function make(arch ast.TargetArch, consumes debian String, consumes cpu String, consumes loader String, consumes baselineLacks ast.StringList) returns LinuxLibraries
+		return LinuxLibraries{arch: arch, debian: debian, cpu: cpu, loader: loader, baselineLacks: baselineLacks}
+	end 'make'
+end 'LinuxLibraries'
+
+function libraryFile(version String, path String) returns SystemFile
+	return SystemFile.make(version.clone(), file: try File.readBinary(FilePath.init(path)) otherwise panic("{path} cannot be read"))
+end 'libraryFile'
+
+// glibcFiles are the files whose names a lookup in a library's handle gives, of which the loader's are libc's.
+function glibcFiles(version String, directory String, name String, loader String) returns SystemFiles
+	var files = SystemFiles.create(0)
+	files.push(libraryFile(version, path: "{directory}/{name}"))
+	if name == table.itemAt(systemElfLibraryNames, at: 0) then files.push(libraryFile(version, path: "{directory}/{loader}"))
+	return files
+end 'glibcFiles'
+
+function glibcLibrariesOf(names ast.StringList, source LinuxLibraries, root String) returns GlibcLibraries
+	let baseline = "{root}/{baselineGlibcPackage}_{source.debian}/lib/{source.cpu}-linux-gnu"
+	let crypt = "{root}/{cryptPackage}_{source.debian}/lib/{source.cpu}-linux-gnu"
+	let newer = "{root}/{newerGlibcPackage}_{source.debian}/usr/lib/{source.cpu}-linux-gnu"
+	var libraries = GlibcLibraries.create(0)
+	for name in names 'libraries'
+		var old = SystemFiles.create(0)
+		if name == cryptLibrary 'crypt'
+			old = glibcFiles(cryptVersion, directory: crypt, name: name, loader: source.loader)
+		end 'crypt' else if not source.baselineLacks.contains(name) 'glibc'
+			old = glibcFiles(baselineGlibcVersion, directory: baseline, name: name, loader: source.loader)
+		end 'glibc'
+		var young = SystemFiles.create(0)
+		if not newerGlibcLacks.contains(name) then young = glibcFiles(newerGlibcVersion, directory: newer, name: name, loader: source.loader)
+		libraries.push(GlibcLibrary.make(name.clone(), baseline: old, newer: young))
+	end 'libraries'
+	return libraries
+end 'glibcLibrariesOf'
+
+// writeLinuxList makes a processor's list, reads it back, and writes it to the checked-in file.
+function writeLinuxList(source LinuxLibraries, root String, supportDirectory String) throws TestFailure
+	let processor = ast.archName(source.arch)
+	let binding = glibcLibrariesOf(systemElfLibraryNames, source: source, root: root)
+	let named = glibcLibrariesOf(systemElfNamedLibraryNames, source: source, root: root)
+	let musl = libraryFile(muslVersion, path: "{root}/{muslPackage}_{source.debian}/usr/lib/{source.cpu}-linux-musl/libc.so")
+	let supportPath = "{supportDirectory}/{processor}-linux-support.a"
+	let support = try File.readBinary(FilePath.init(supportPath)) otherwise panic("{supportPath} cannot be read")
+	let text = try linuxSystemNamesText(source.arch, binding: binding, named: named, musl: musl, support: support) otherwise (refusal) 'refused'
+		panic("the list of {processor} is not made: {refusal.describe()}")
+	end 'refused'
+	let read = try readSystemNames(text) otherwise panic("the list of {processor} is not read back")
+	try Expect.equal(read.binding.count(), expected: systemElfLibraryNames.count())
+	let path = "{checkedInForeign}/{processor}-linux-system-names.txt"
+	try File.writeText(FilePath.init(path), content: text) otherwise panic("{path} cannot be written")
+end 'writeLinuxList'
+
+test 'the lists of Linux'
+	let root = try Process.environmentVariable(systemLibrariesVariable) otherwise 'unnamed'
+		print("no list is made: {systemLibrariesVariable} names no directory of libraries\n")
+		return
+	end 'unnamed'
+	let supportDirectory = try Process.environmentVariable(systemSupportVariable) otherwise checkedInForeign.clone()
+	try writeLinuxList(LinuxLibraries.make(ast.TargetArch.x64, debian: "amd64", cpu: "x86_64", loader: "ld-linux-x86-64.so.2", baselineLacks: ast.StringList.create(0)), root: root, supportDirectory: supportDirectory)
+	try writeLinuxList(LinuxLibraries.make(ast.TargetArch.arm64, debian: "arm64", cpu: "aarch64", loader: "ld-linux-aarch64.so.1", baselineLacks: ["libmvec.so.1"] as ast.StringList), root: root, supportDirectory: supportDirectory)
+end 'the lists of Linux'
