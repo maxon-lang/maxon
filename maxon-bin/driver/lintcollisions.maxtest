@@ -18,11 +18,22 @@ type CollisionRows
 		if testless.count() != 1 then panic("the metrics hold {testless.count()} rows of the check without files of tests")
 		var collisions = ast.StringList.create(0)
 		for row in metricsRest(metrics, prefix: "{metricsTestlessCollisionRow}{metricsColumnSeparator}") 'rows'
-			collisions.push(row.split("{root}/").joined(separator: ""))
+			collisions.push(belowRoot(row, root: root))
 		end 'rows'
 		return CollisionRows{testless: testless.get(0).clone(), collisions: collisions}
 	end 'of'
 end 'CollisionRows'
+
+// slashed is a text with the separators of paths as slashes, on every host.
+function slashed(text String) returns String
+	return text.split("\\").joined(separator: "/")
+end 'slashed'
+
+// belowRoot is a row with the paths below root written from it. Lint names a file by its whole path where none leads there from the
+// working directory, as between two drives of Windows.
+function belowRoot(row String, root String) returns String
+	return slashed(row).split("{slashed(root)}/").joined(separator: "")
+end 'belowRoot'
 
 // lintedCollisions lints the program whose files are files, each a path below its root and its text, with its files of tests.
 function lintedCollisions(of String, files LaterFiles) returns CollisionRows
@@ -66,6 +77,12 @@ end 'collisionRow'
 function programOfBox(tests String) returns LaterFiles
 	return [LaterFile.of("main.maxon", text: collisionsMain), LaterFile.of("box/Box.maxon", text: collisionsBox), LaterFile.of("box/Box.maxtest", text: tests)]
 end 'programOfBox'
+
+test 'a place below the root is written from it whatever separates its path'
+	let root = "C:\\Temp\\lint-collisions-1\\program"
+	Expect.equal(belowRoot("C:\\Temp\\lint-collisions-1\\program\\box\\Box.maxtest:5 spare", root: root), expected: "box/Box.maxtest:5 spare")
+	Expect.equal(belowRoot("/tmp/program/box/Box.maxtest:5 spare", root: "/tmp/program"), expected: "box/Box.maxtest:5 spare")
+end 'a place below the root is written from it whatever separates its path'
 
 test 'a lint names an extension of a file of tests that has the whole program checked again'
 	requireCollisions("extension", files: programOfBox("{collisionsBoxTest}\nextension Box\n\tfunction twice() returns Count\n\t\treturn n\n\tend 'twice'\nend 'Box'\n"), collisions: [collisionRow("box/Box.maxtest:5", name: "extension Box", words: "an extension")])
