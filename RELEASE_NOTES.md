@@ -284,6 +284,17 @@ release's version as its heading when the release is cut.
 
 #### Ownership and borrowing
 
+- The value of a `lazy` parameter ends with the statement that reads the parameter, or with the branch, the arm or the side of
+  a `try` that does, so nothing that borrows it may outlive that: `E3927` for a name bound to what a call lends of it
+  (`let head = message.trim()`, `let name = try names.get(0) otherwise ""`), a value that holds a borrow of it, such as a view, a
+  cursor or a record of one, a closure that captured it and is bound or given to a coroutine that a later statement awaits, a
+  promise of a call that lends a place in it, and an error that borrows it where a handler names the error. It is so too
+  where every caller gives a variable, which the function cannot tell.
+  Fix: read the parameter in the statement where its value is needed, bind a copy,
+  `let head = message.trim().clone()`, or declare the parameter without `lazy`.
+- A call whose result holds a borrow, such as a view, is `E3927` where it gives a `lazy` parameter that the result may borrow a
+  value made in the call, a default among them, or the caller's own `lazy` parameter. 0.7.0 refused it only where the result was bound.
+  Fix: bind the value, or a copy of it, to a variable first and pass that.
 - A binding to what a `try` lends is refused where the value that its fallback makes borrows what ends with the statement,
   such as a cursor of an array made there: `let r = try same(w, no: true) otherwise lend(over(numbers()))`, and a `try`
   nested in the fallback that lends a cursor of such an array on a success, are `E3927`. 0.7.0 compiled them, and `r` read
@@ -1428,6 +1439,8 @@ release's version as its heading when the release is cut.
 ### Fixed
 
 - Assigning to a field with an invalid default could make the compiler panic. It reports the invalid default and any independent error in the assigned value.
+- 0.7.0 accepts a program that keeps a borrow of the value of a `lazy` parameter past the statement that reads the parameter,
+  and the program then reads freed memory where the caller's argument made that value. Such a program is `E3927`.
 - A `var` bound to what a call lends, of a type that holds a borrow, such as a record with an `ArrayView`, may be given again what the
   same call lends, or what a cursor's `current()` does after an `advance()`: each was `E3927`.
 - A streaming child that exited while its input was being queued could leave the payload marked as pending

@@ -5350,7 +5350,15 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   (`E3984`). Its temporaries are its own.
 - **In the callee** a read gives what the argument gives, lent as a `let` parameter's value is, so `log.info(message)` with a
   `String` local copies nothing: a place of the caller as it stands, or a value the argument made, which lives until the
-  statement that reads it ends (a lent value is bound by no `let`, `E3900`, so it cannot outlive the statement). A read is a
+  statement that reads it ends. The callee cannot tell which, so nothing that borrows what a read gives outlives that
+  statement (`check.endsWithRead`): the value itself is bound by no `let` (`E3900`), and what a call lends of it
+  (`let k = lend(v)`, `let k = try v.get(0) otherwise ...`), a value that holds a borrow of it (a view, a cursor, a record
+  or a tuple of one) and a closure that captured it are bound by none (`E3927`), nor does a handler name an error that borrows it.
+  A read in a branch of a conditional, an arm of a match, a side of a `try` that gives a value or the argument of another
+  lazy parameter ends there, so what those give borrows none of it. The message says to read the parameter where its value
+  is needed, or to copy it. The statement that reads it may borrow it however deep: a `for` over it or over a view of it, a
+  `match` of it with what its arms bind, a closure passed to a call. What borrows none of it is bound as any value is: a clone,
+  a number, a text made of it, and what is made of a view that it gives, which borrows only what that view does. A read is a
   move to the check of moves: at most one read on every path, and a second is `E3985`, whose fix reads it once into a copy,
   `let m = message.clone()`. Passing the parameter on to another lazy parameter is its read and runs nothing until that
   callee reads it. A parameter that the callee reads on several paths has the argument's code in each of its calls once for
@@ -5372,7 +5380,17 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   function() returns String` and a parameter `message Make`, and pass `message()`: the caller writes the closure, which is
   held to what a closure may capture. The call without `async` passes the parameter on as it is. Any
   other parameter may be given what a lazy parameter gives, `let p = async show(message)`: that value is made at the start,
-  is lent until the await as any place is, and ends with the block that the call stands in, not with the statement.
+  is lent until the await as any place is, and ends with the block that the call stands in, not with the statement. So what the
+  await gives may hold a borrow of it in that block (`let p = async cut(v)`, `let k = await p`), and an error of the call is
+  named only by a handler in it. That goes for the arguments of the call alone: the promise of a call that lends a place in it
+  (`let p = async lend(v)`), and a closure that captured the parameter and is given to a coroutine that the statement does not
+  await, are `E3927`.
+- **What a lazy argument gives.** A place that a lazy argument lends may lie in a value that the argument makes, which ends with the
+  statement that reads the parameter, as the place that a `try` lends on a success may lie in one that ends with its
+  statement. An argument that holds a borrow of what it makes is `E3927`, as the value of a branch is. A function may return, or store in
+  a `mutates` parameter, a value that holds a borrow of its lazy parameter, for a caller that gives it a place that lives on. A
+  call that gives it a value the argument makes, or its own lazy parameter, is `E3927` where its result holds a borrow that may be
+  of that value: the value has ended when the caller gets the result.
 - **Always copied.** A function with a lazy parameter is an expanded function (see "Expanded functions"): it is copied
   into each of its calls, across modules too, and has no code of its own in the image. No borrowed result is lent from a
   lazy parameter, nor does a precondition read one (`E3986`). Operators may take one. A generic one is copied as the

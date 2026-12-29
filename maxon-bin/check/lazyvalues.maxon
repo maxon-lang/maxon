@@ -1,0 +1,116 @@
+// How long what the read of a lazy parameter gives lasts (docs/SUBSET.md, "Lazy parameters"). It may be a value that the
+// caller's argument makes, which ends with the statement that reads the parameter, or with the branch, the arm or the side of
+// a try that does, as a value made there ends. The callee cannot tell one from a place of the caller, so nothing that
+// outlives the read borrows either.
+
+// endsWithRead is whether the value of a local ends with the statement that reads the local, as that of a lazy parameter does.
+function endsWithRead(o Ownership, local ast.LocalID) returns bool
+	return o.c.typing.localAt(local as Count).isLazy
+end 'endsWithRead'
+
+// readBorrowed is the lazy parameter whose value b borrows the place of and that ends with its read: none for one that a
+// block holds for a coroutine (OwnBorrows.kept).
+function readBorrowed(o Ownership, b OwnBorrows) returns Option with ast.LocalID
+	for root in b.roots 'roots'
+		if endsWithRead(o, local: root) and not b.kept.contains(root) then return Option.some(root)
+	end 'roots'
+	return Option.none
+end 'readBorrowed'
+
+// readEndedBefore is the lazy parameter whose value b borrows and that has ended when the handler of the try written at from
+// runs: with its read, or with the block inside the try that holds it for a coroutine.
+function readEndedBefore(o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, from diag.U32) returns Option with ast.LocalID
+	let read = readBorrowed(o, b: b)
+	if read.isSome() then return read
+	for slot in o.promised.inKeyOrder() 'promises'
+		let at = o.c.typing.localAt(o.promised.keyAt(slot)).definedAt
+		if offsetOfOwn(o, p: p, ms: ms, node: at) < from then continue 'promises'
+		for local in o.promised.valueAt(slot).kept 'kept'
+			if b.roots.contains(local) then return Option.some(local)
+		end 'kept'
+	end 'promises'
+	return Option.none
+end 'readEndedBefore'
+
+// readLending is the lazy parameter whose value the place e, which a call lends, lies in. What is given by its words
+// lies in none, and borrows what its words do.
+function readLending(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Option with ast.LocalID
+	if ast.givenByWords(ms.types, reads: p.types, t: ownType(o, node: e)) 'words'
+		let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
+		return readBorrowed(o, b: b)
+	end 'words'
+	let places = unrefusedLentPlaces(o, p: p, ms: ms, e: e)
+	return places.lazyRead.clone()
+end 'readLending'
+
+// readEnds is what a refusal says of the value of the lazy parameter local.
+function readEnds(o Ownership, local ast.LocalID) returns String
+	return "the value of the lazy parameter '{o.c.typing.localAt(local as Count).name}', which ends with the statement that reads the parameter"
+end 'readEnds'
+
+// readAdvice is what to do in place of keeping a borrow of the value of the lazy parameter local.
+function readAdvice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns String
+	let entry = o.c.typing.localAt(local as Count).clone()
+	return adviceOrCopy(o, p: p, ms: ms, t: entry.ty, advice: "read '{entry.name}' where its value is needed", copy: "bind a copy first, 'let m = {entry.name}.clone()', and use 'm'")
+end 'readAdvice'
+
+// refuseReadLender refuses binding name to the place e that lies in the value of a lazy parameter, which the binding would
+// outlive.
+function refuseReadLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, name String, e ast.NodeID)
+	let read = readLending(o, p: p, ms: ms, e: e)
+	if not read.isSome() then return
+	let local = read.unwrap()
+	let lead = "'{name}' is bound to a place in {readEnds(o, local: local)}, so '{name}' would outlive it"
+	let advice = readAdvice(o, p: p, ms: ms, local: local)
+	failApartAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowEscapes, lead: lead, e: e, t: ownType(o, node: e), root: local, ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: advice)
+end 'refuseReadLender'
+
+// refuseReadBorrowed refuses, at the node at, what what names where it holds the borrows b, one of the value of a lazy
+// parameter among them, which it would outlive, and says whether it did. fix is the change that the refusal offers.
+function refuseReadBorrowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, b OwnBorrows, what String, consumes fix diag.Fix = diag.Fix.none()) returns bool
+	let read = readBorrowed(o, b: b)
+	if not read.isSome() then return false
+	let local = read.unwrap()
+	failReadEnds(o, p: p, ms: ms, at: at, local: local, lead: "{what} borrows {readEnds(o, local: local)}, and would outlive it", fix: fix)
+	return true
+end 'refuseReadBorrowed'
+
+// failReadEnds refuses, at the node at, what lead says outlives the value of the lazy parameter local.
+function failReadEnds(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, local ast.LocalID, lead String, consumes fix diag.Fix)
+	let advice = readAdvice(o, p: p, ms: ms, local: local)
+	failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, msg: "{lead}; {advice}", fix: fix)
+end 'failReadEnds'
+
+// keepReads records that the block holds the value of each lazy parameter that b borrows: for the coroutine that is given it,
+// or since a refusal has said that it ends.
+function keepReads(o Ownership, mutates b OwnBorrows)
+	for root in b.roots 'roots'
+		if endsWithRead(o, local: root) and not b.kept.contains(root) then b.kept.push(root)
+	end 'roots'
+end 'keepReads'
+
+// requireReadOutlivesResult refuses the call e where its result may hold a borrow of what the argument of a lazy parameter
+// makes, or of the value of a lazy parameter of this function: the callee ends either where it reads its parameter, before
+// anything here has the result.
+function requireReadOutlivesResult(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID)
+	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then return
+	for lender in resultLenders(o, p: p, ms: ms, e: e, call: call, receiver: receiver) 'lenders'
+		if not takesRead(call, lender: lender) then continue 'lenders'
+		var given = OwnBorrows.new()
+		addLenderBorrows(o, p: p, ms: ms, from: lender, fallback: false, out: given)
+		if not given.untracked and not readBorrowed(o, b: given).isSome() then continue 'lenders'
+		let at = match lender.lender 'lender'
+			written(value) gives value
+			omitted(site, _) gives site
+		end 'lender'
+		let callee = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.signature()).name.clone()
+		let param = passedAs(call, position: lender.position)
+		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, msg: "the result of '{callee}' may borrow what its lazy parameter '{param}' is given, and this value ends with the statement of '{callee}' that reads the parameter; bind the value, or a copy of it, to a variable first and pass that")
+		return
+	end 'lenders'
+end 'requireReadOutlivesResult'
+
+// takesRead is whether the call passes lender to a lazy parameter.
+function takesRead(call ast.CallInfo, lender CallLender) returns bool
+	return lender.position > 0 and call.paramSpecAt(table.predecessor(lender.position)).has(ast.ParamFlag.lazy)
+end 'takesRead'

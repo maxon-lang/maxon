@@ -357,7 +357,8 @@ parameter for an optional argument.
 
 **Lazy parameters:** `lazy` in place of a convention runs the argument only where the callee reads the parameter. It is
 read at most once on each path (E3985), and the argument holds no `try`, `await` or closure (E3984) and moves nothing of
-the caller's (E3983). See [Lazy Parameters](LANGUAGE_REFERENCE.md#lazy-parameters).
+the caller's (E3983). Its value ends with the statement that reads the parameter: bind a `.clone()` of it to keep it
+(E3927). See [Lazy Parameters](LANGUAGE_REFERENCE.md#lazy-parameters).
 
 ```maxon
 function report(verbose bool, lazy message String)

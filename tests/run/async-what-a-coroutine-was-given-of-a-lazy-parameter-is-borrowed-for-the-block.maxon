@@ -1,0 +1,92 @@
+// The block that an async call stands in holds what the read of a lazy parameter gave the coroutine, so what the await gives may
+// borrow it for that block, and so may an error that a handler in the block names.
+// unsupported-targets: wasm32-wasi
+//> text 1 of a row
+//> text 2 of a row
+//> text 3 of a row
+//> text 4 of a row
+typealias Num = int(0 to 1000000)
+
+typealias Texts = Array with String
+
+typealias View = ArrayView with String
+
+typealias Walk = ArrayIterator with String
+
+union Bad implements Error
+	held(walk Walk)
+end 'Bad'
+
+function made(n Num) returns Texts
+	return ["text {n} of a row", "text {n} after it"]
+end 'made'
+
+function cut(texts Texts) returns View
+	return texts.slice(0, endIndex: texts.count())
+end 'cut'
+
+function same(view View) returns View
+	return view
+end 'same'
+
+function shown(text String)
+	print("{text}\n")
+end 'shown'
+
+function failing(texts Texts) returns Num throws Bad
+	throw Bad.held(try texts.createIterator() otherwise panic("empty"))
+end 'failing'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function busy() returns Num
+	var n = 0 as Num
+	for i in 0 upto 8 'each'
+		n = try n + sized(made(i as Num)) otherwise 0
+	end 'each'
+	return n
+end 'busy'
+
+function given(lazy texts Texts, c bool)
+	let p = async cut(texts)
+	let view = await p
+	_ = busy()
+	if c 'inner'
+		let again = view.clone()
+		shown(try again.get(0) otherwise "none")
+	end 'inner'
+end 'given'
+
+function givenView(lazy texts Texts)
+	let p = async same(cut(texts))
+	_ = busy()
+	shown(try (await p).get(0) otherwise "none")
+end 'givenView'
+
+function givenElement(lazy texts Texts)
+	let p = async shown(try texts.get(0) otherwise "none")
+	_ = busy()
+	await p
+end 'givenElement'
+
+function givenError(lazy texts Texts)
+	let p = async failing(texts)
+	_ = busy()
+	_ = try await p otherwise (e) 'failed'
+		_ = busy()
+		match e 'e'
+			held(walk) then shown(walk.current())
+		end 'e'
+		return
+	end 'failed'
+end 'givenError'
+
+function main() returns ExitCode
+	given(made(1), c: true)
+	givenView(made(2))
+	givenElement(made(3))
+	givenError(made(4))
+	return 0
+end 'main'

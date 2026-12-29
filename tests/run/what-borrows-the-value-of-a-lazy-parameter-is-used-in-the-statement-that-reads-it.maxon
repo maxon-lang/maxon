@@ -1,0 +1,158 @@
+// What the read of a lazy parameter gives lasts for the statement that reads it, so what borrows it is used there, however deep:
+// in a call, a view, a loop, a match and its arms, an interpolation, a condition and a closure that is passed on. A value that
+// borrows none of it is bound: a clone, a number, a text made of it, and what a view that it gives borrows. A result may borrow
+// a place that the caller names.
+//> 2 2 2
+//> [text 1 of a row]
+//> [text 1 after it]
+//> [text 2 of a row]
+//> [text 2 after it]
+//> [text 3 of a row]
+//> 2
+//> long
+//> 2 text 5 of a row
+//> 2 text 5 of a row text 5 of a row
+//> text 6 of a row
+//> text 6 of a row 2
+//> 2 2
+//> text 9 of a row
+//> 3
+//> spare
+typealias Num = int(0 to 1000000)
+
+typealias Texts = Array with String
+
+typealias View = ArrayView with String
+
+typealias Reading = function() returns Num
+
+union Slot
+	full(texts Texts)
+	empty
+end 'Slot'
+
+type Keep
+	export var view as View
+
+	static function of(consumes view View) returns Self
+		return Self{view: view}
+	end 'of'
+end 'Keep'
+
+function made(n Num) returns Texts
+	return ["text {n} of a row", "text {n} after it"]
+end 'made'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function lent(texts Texts) returns borrowed Texts
+	return texts
+end 'lent'
+
+function cut(texts Texts) returns View
+	return texts.slice(0, endIndex: texts.count())
+end 'cut'
+
+function first(view View) returns String
+	return (try view.get(0) otherwise "none").clone()
+end 'first'
+
+function counted(view View) returns Num
+	return try view.count() as Num otherwise 0
+end 'counted'
+
+function asked(f Reading) returns Num
+	return f()
+end 'asked'
+
+function inOneStatement(lazy a Texts, lazy b Texts, lazy c Texts)
+	print("{sized(lent(lent(a)))} {cut(b).count()} {asked(function() gives sized(c))}\n")
+end 'inOneStatement'
+
+function walked(lazy a Texts, lazy b Texts)
+	for text in lent(a) 'places'
+		let kept = text.trim()
+		print("[{kept}]\n")
+	end 'places'
+	for text in cut(b) 'view'
+		print("[{text}]\n")
+	end 'view'
+end 'walked'
+
+function matched(lazy a Slot, lazy b Slot)
+	match a 'a'
+		full(texts) then print("[{try texts.get(0) otherwise "none"}]\n")
+		empty then print("empty\n")
+	end 'a'
+	let count = counted(match b 'b'
+		full(texts) gives cut(texts)
+		empty gives panic("empty")
+	end 'b')
+	print("{count}\n")
+end 'matched'
+
+function condition(lazy a String)
+	if a.trim().byteLength() > 3 then print("long\n")
+end 'condition'
+
+function owned(lazy a Texts, lazy b Texts)
+	let count = lent(a).count()
+	let text = "{try b.get(0) otherwise "none"}"
+	print("{count} {text}\n")
+end 'owned'
+
+function cloned(lazy a Texts, lazy b Texts, lazy c Texts)
+	let whole = a.clone()
+	let element = (try b.get(0) otherwise "none").clone()
+	let array = cut(c).toArray()
+	print("{whole.count()} {element} {try array.get(0) otherwise "none"}\n")
+end 'cloned'
+
+function viewed(lazy view View, lazy again View)
+	let kept = view
+	let element = try again.get(0) otherwise "none"
+	print("{first(kept)}\n{element} {kept.count()}\n")
+end 'viewed'
+
+function cutLater(lazy texts Texts) returns View
+	return cut(texts)
+end 'cutLater'
+
+function storeLater(mutates keep Keep, lazy texts Texts)
+	keep.view = cut(texts)
+end 'storeLater'
+
+function functionKept(lazy f Reading) returns Num
+	let kept = f
+	return kept()
+end 'functionKept'
+
+function counting(n Num) returns Reading
+	return function() gives n
+end 'counting'
+
+function shownElse(texts Texts, lazy spare String)
+	print("{try texts.get(9) otherwise spare}\n")
+end 'shownElse'
+
+function main() returns ExitCode
+	inOneStatement(made(1), b: made(1), c: made(1))
+	walked(made(1), b: made(2))
+	matched(Slot.full(made(3)), b: Slot.full(made(4)))
+	condition("a long text {1}")
+	owned(made(5), b: made(5))
+	cloned(made(5), b: made(5), c: made(5))
+	let named = made(6)
+	viewed(cut(named), again: cut(named))
+	let later = cutLater(named)
+	var keep = Keep.of(cut(named))
+	storeLater(keep, texts: named)
+	print("{later.count()} {keep.view.count()}\n")
+	let other = made(9)
+	print("{first(cutLater(other))}\n")
+	print("{functionKept(counting(3))}\n")
+	shownElse(named, spare: "{"spare"}")
+	return 0
+end 'main'

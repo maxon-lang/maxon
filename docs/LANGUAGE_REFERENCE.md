@@ -4198,13 +4198,19 @@ bad input
   most once on a path: a second read, one in a loop among them, is **E3985**, so read it once into a copy,
   `let m = message.clone()`. Passing the parameter on to another lazy parameter is its read, and runs nothing until
   that callee reads it. A default of a lazy parameter is lazy too.
-- **In the callee** the value is lent, as a `let` parameter's is.
+- **In the callee** the value is lent, as a `let` parameter's is, until the statement that reads the parameter ends: it may be
+  a value that the argument made. So that statement may use it however it likes, walk it with `for` or `match` on it, and
+  nothing that borrows it outlives the statement: a name bound to a part of it (`let head = message.trim()`), a view, a cursor
+  or a record that holds one, and a closure that captured it are **E3927**. Read the parameter where its value is needed, or
+  bind a copy, `let head = message.trim().clone()`.
+- **A result** that holds a borrow, such as a view, may borrow a lazy parameter where the caller gives it a variable. A call
+  that gives it a value made in the call is **E3927**: bind the value to a variable first.
 - **At the call** the argument only reads the caller's places. It moves and consumes none, passes none to a `mutates`
   or `sets` parameter and calls no function value of the caller's that `mutates captures`, and no other argument, nor
   the receiver, changes or takes what it reads (**E3983**). It holds no `try`, `await` or closure (**E3984**). Bind
   such a value with `let` before the call.
-- **The function** is copied into each of its calls. So it is no function value, message of a service or target of
-  `async` (**E3986**), and no requirement of an interface or method that meets one (**E3988**), and it does not call
+- **The function** is copied into each of its calls. So it is no function value and no message of a service
+  (**E3986**), and no requirement of an interface or method that meets one (**E3988**), and it does not call
   itself, directly or through other such functions (**E3987**). No `returns borrowed` result is lent from a lazy
   parameter, and no `requires` clause reads one (**E3986**).
 

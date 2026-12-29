@@ -211,6 +211,12 @@ end 'CallLender'
 
 typealias CallLenders = Array with CallLender
 
+// passedAs is the name of the parameter that the call passes at position, that of the receiver at 0 (CallLender.position).
+function passedAs(call ast.CallInfo, position Count) returns String
+	if position == 0 then return ast.receiverName.clone()
+	return call.paramSpecAt(table.predecessor(position)).name.clone()
+end 'passedAs'
+
 // callLenders are the lenders of the call e. Every rule that asks what a call may borrow asks it of these, so that none
 // leaves one out.
 function callLenders(ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID) returns CallLenders
@@ -464,8 +470,10 @@ end 'addSubjectBorrows'
 // own, the innermost open, which scope names, and borrows what is made and dropped there, a local of ended or one that the scope
 // ends among it, or what cannot be followed: the value is given on past the scope.
 function requireOutlivesScope(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, scope String, ended ast.LocalIDList = ast.LocalIDList.create(0))
+	let what = "this value, which is used after {scope},"
 	if holdsFunction(o, p: p, ms: ms, e: value) 'function'
 		let b = lentBorrows(o, p: p, ms: ms, e: value)
+		if refuseReadBorrowed(o, p: p, ms: ms, at: value, b: b, what: what) then return
 		if borrowsEnded(o, b: b, ended: ended) 'ends'
 			failBorrows(o, p: p, ms: ms, e: value, b: b, what: "given out of {scope}")
 			return
@@ -473,6 +481,7 @@ function requireOutlivesScope(mutates o Ownership, p ast.Project, mutates ms ast
 	end 'function'
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: value)) then return
 	let b = valueBorrows(o, p: p, ms: ms, e: value, fallback: false)
+	if refuseReadBorrowed(o, p: p, ms: ms, at: value, b: b, what: what) then return
 	if not borrowsEnded(o, b: b, ended: ended) then return
 	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, msg: "this value borrows what ends with {scope}, or what the compiler cannot follow there, and is used after it; bind what it borrows to a variable before {scope}, and make the value from that variable")
 end 'requireOutlivesScope'
@@ -493,20 +502,24 @@ function bindBorrowHolder(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	let ty = o.c.typing.localAt(local as Count).ty
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ty) then return
 	let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
-	bindBorrowSet(o, p: p, ms: ms, local: local, b: b, e: e)
+	bindBorrowSet(o, p: p, ms: ms, local: local, borrowed: b, e: e)
 end 'bindBorrowHolder'
 
-// bindBorrowSet is bindBorrowHolder of the borrows b, which the local takes from the node e.
-function bindBorrowSet(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, consumes b OwnBorrows, e ast.NodeID)
+// bindBorrowSet is bindBorrowHolder of the borrows borrowed, which the local takes from the node e.
+function bindBorrowSet(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, consumes borrowed OwnBorrows, e ast.NodeID)
+	var b = borrowed
 	let ty = o.c.typing.localAt(local as Count).ty
 	let name = o.c.typing.localAt(local as Count).name.clone()
-	if b.untracked 'untracked'
-		// A slice of a temporary array, which maxon's copy outlived: a fix keeps a copy of the view instead.
-		var fix = diag.Fix.none()
+	// A slice of a temporary array, which maxon's copy outlived: a fix keeps a copy of the view instead.
+	var fix = diag.Fix.none()
+	if b.untracked or readBorrowed(o, b: b).isSome() 'ends'
 		if copiesView(p, ms: ms, t: ty) then fix = toArrayFix(ms.tree(), e: e)
+	end 'ends'
+	if b.untracked 'untracked'
 		failFixed(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowEscapes, msg: "'{name}' holds a borrow of a value that ends with this statement, or of one the compiler cannot follow here; bind what it borrows to a variable first, and make the value from that variable", fix: fix)
 		return
 	end 'untracked'
+	if refuseReadBorrowed(o, p: p, ms: ms, at: e, b: b, what: "'{name}'", fix: fix) then keepReads(o, b: b)
 	// A fix copies the value the local is bound to, where it is a view of an array.
 	var held = OwnProjection.capture(AccessPath.none(), kind: OwnProjectionKind.projectBorrow, ty: ast.noType, holder: "'{name}'")
 	held.bound = e
@@ -727,9 +740,12 @@ function failCouldStore(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this call could store in '{name}' a borrow that the compiler cannot follow; pass it only values that borrow what '{name}' borrows already")
 		return
 	end 'value'
-	var param = ast.receiverName.clone()
-	if from.position > 0 then param = call.paramSpecAt(from.position - 1).name.clone()
+	let param = passedAs(call, position: from.position)
 	let callee = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.signature()).name.clone()
+	if takesRead(call, lender: from) 'lazy'
+		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "'{callee}' could store in '{name}' a borrow of what its lazy parameter '{param}' is given, which ends with the statement of '{callee}' that reads the parameter; bind the value to a variable first, and pass it only where '{name}' borrows that variable already")
+		return
+	end 'lazy'
 	if from.conv == ast.Convention.convLet and not holdsBorrowOf(o, p: p, ms: ms, t: lenderType(o, lender: from.lender)) 'owned'
 		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "'{callee}' could store in '{name}' a borrow of what '{param}' is given, which ends with the statement, or which the compiler cannot follow; declare '{param}' 'consumes', so that '{callee}' owns what it is given")
 		return
@@ -845,6 +861,14 @@ function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		failCaught(o, p: p, ms: ms, e: e, borrowed: ends, fix: "bind what it borrows to a variable before the 'try'")
 		return
 	end 'untracked'
+	let read = readEndedBefore(o, p: p, ms: ms, b: b, from: from)
+	if read.isSome() 'read'
+		let lazy = read.unwrap()
+		let borrowed = "the value of the lazy parameter '{o.c.typing.localAt(lazy as Count).name}'"
+		let fix = readAdvice(o, p: p, ms: ms, local: lazy)
+		failCaught(o, p: p, ms: ms, e: e, borrowed: borrowed, fix: fix)
+		return
+	end 'read'
 	var judged = b.roots.clone()
 	judged.append(b.inherits.clone())
 	for local in judged 'locals'

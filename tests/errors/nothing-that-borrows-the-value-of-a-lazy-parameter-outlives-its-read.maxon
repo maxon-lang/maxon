@@ -1,0 +1,268 @@
+// The value that the read of a lazy parameter gives ends with the statement that reads the parameter, or with the branch, the
+// arm or the side of a try that does. So no name is bound to a place in it, no value that borrows it is bound, no closure that
+// captured it is, no promise lends of it, and no handler reads an error that borrows it.
+typealias Num = int(0 to 1000000)
+
+typealias Texts = Array with String
+
+typealias Pair = (Texts, Texts)
+
+typealias View = ArrayView with String
+
+typealias Walk = ArrayIterator with String
+
+typealias Reading = function() returns Num
+
+typealias Named = Map with (String, String)
+
+union Slot
+	full(texts Texts)
+	empty
+end 'Slot'
+
+union Bad implements Error
+	held(walk Walk)
+end 'Bad'
+
+interface Peek
+	function peek() returns borrowed String
+end 'Peek'
+
+type Keep
+	export var view as View
+
+	static function of(consumes view View) returns Self
+		return Self{view: view}
+	end 'of'
+end 'Keep'
+
+type Gate
+	var floor as Num
+
+	function shown(lazy message String)
+		let text = message.trim()
+		if floor > 0 then print("{text}\n")
+	end 'shown'
+end 'Gate'
+
+extension Array
+	function whole() returns borrowed Self
+		return self
+	end 'whole'
+end 'Array'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function lent(texts Texts) returns borrowed Texts
+	return texts
+end 'lent'
+
+function lentText(text String) returns borrowed String
+	return text
+end 'lentText'
+
+function lentPair(pair Pair) returns borrowed Pair
+	return pair
+end 'lentPair'
+
+function lentReading(f Reading) returns borrowed Reading
+	return f
+end 'lentReading'
+
+function lentAny(value T) uses T returns borrowed T
+	return value
+end 'lentAny'
+
+function cut(texts Texts) returns View
+	return texts.slice(0, endIndex: texts.count())
+end 'cut'
+
+function head(view View) returns Num
+	return try view.count() as Num otherwise 0
+end 'head'
+
+function asked(f Reading) returns Num
+	return f()
+end 'asked'
+
+function failing(texts Texts) returns Num throws Bad
+	throw Bad.held(try texts.createIterator() otherwise panic("empty"))
+end 'failing'
+
+function place(lazy v Texts) returns Num
+	let k = lent(v)
+	return sized(k)
+end 'place'
+
+function variable(lazy v Texts) returns Num
+	var k = lent(v)
+	return sized(k)
+end 'variable'
+
+function element(lazy v Texts) returns Num
+	let k = try v.get(0) otherwise panic("empty")
+	print("{k}\n")
+	return 1
+end 'element'
+
+function fallback(texts Texts, lazy v String) returns Num
+	let k = try texts.get(9) otherwise v
+	print("{k}\n")
+	return 1
+end 'fallback'
+
+function entry(lazy v Named) returns Num
+	let k = try v.get("a") otherwise panic("no a")
+	print("{k}\n")
+	return 1
+end 'entry'
+
+function extended(lazy v Texts) returns Num
+	let k = v.whole()
+	return sized(k)
+end 'extended'
+
+function required(lazy v Peek) returns Num
+	let k = v.peek()
+	print("{k}\n")
+	return 1
+end 'required'
+
+function generic(lazy v T, w T) uses T returns Num
+	let k = lentAny(v)
+	let l = lentAny(w)
+	return 1
+end 'generic'
+
+function elements(lazy v Pair) returns Num
+	let (a, b) = lentPair(v)
+	return sized(a)
+end 'elements'
+
+function functionValue(lazy v Reading) returns Num
+	let k = lentReading(v)
+	return k()
+end 'functionValue'
+
+function view(lazy v Texts) returns Num
+	let k = cut(v)
+	return head(k)
+end 'view'
+
+function cursor(lazy v Texts) returns Num
+	var k = try v.createIterator() otherwise panic("empty")
+	print("{k.current()}\n")
+	return 1
+end 'cursor'
+
+function record(lazy v Texts) returns Num
+	let k = Keep.of(cut(v))
+	return head(k.view)
+end 'record'
+
+function payload(lazy v Slot, w Texts) returns Num
+	let k = match v 'v'
+		full(texts) gives cut(texts)
+		empty gives cut(w)
+	end 'v'
+	return head(k)
+end 'payload'
+
+function captured(lazy v Texts) returns Num
+	let k = (function() gives sized(v)) as Reading
+	return k()
+end 'captured'
+
+function branch(lazy v Texts, w Texts, c bool) returns Num
+	return head(cut(v) if c else cut(w))
+end 'branch'
+
+function arm(lazy v Texts, w Texts, c Slot) returns Num
+	return head(match c 'c'
+		full(_) gives cut(v)
+		empty gives cut(w)
+	end 'c')
+end 'arm'
+
+function branchCaptures(lazy v Texts, w Texts, c bool) returns Num
+	return asked((function() gives sized(v)) as Reading if c else (function() gives sized(w)) as Reading)
+end 'branchCaptures'
+
+function passedOn(lazy v Texts) returns Num
+	return readsView(cut(v))
+end 'passedOn'
+
+function readsView(lazy view View) returns Num
+	let k = view
+	return head(k)
+end 'readsView'
+
+function promised(lazy v String) returns Num
+	let p = async lentText(v)
+	print("{await p}\n")
+	return 1
+end 'promised'
+
+function awaited(lazy v Texts) returns Num
+	let k = await async cut(v)
+	return head(k)
+end 'awaited'
+
+function coroutineCaptures(lazy v Texts) returns Num
+	let p = async asked(function() gives sized(v))
+	return await p
+end 'coroutineCaptures'
+
+function handled(lazy v Texts) returns Num
+	return try failing(v) otherwise (e) 'failed'
+		match e 'e'
+			held(walk) then print("{walk.current()}\n")
+		end 'e'
+		return 0
+	end 'failed'
+end 'handled'
+
+function handledLater(lazy v Texts) returns Num
+	try 'all'
+		let p = async failing(v)
+		_ = try await p
+	end 'all' otherwise (e) 'failed'
+		match e 'e'
+			held(walk) then print("{walk.current()}\n")
+		end 'e'
+	end 'failed'
+	return 0
+end 'handledLater'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 43:22
+// expect-error: E3927 at 95:10
+// expect-error: E3927 at 100:10
+// expect-error: E3927 at 105:10
+// expect-error: E3927 at 111:10
+// expect-error: E3927 at 117:10
+// expect-error: E3927 at 123:12
+// expect-error: E3927 at 128:12
+// expect-error: E3927 at 134:10
+// expect-error: E3927 at 140:15
+// expect-error: E3927 at 145:10
+// expect-error: E3927 at 150:10
+// expect-error: E3927 at 155:10
+// expect-error: E3927 at 161:15
+// expect-error: E3927 at 166:10
+// expect-error: E3927 at 174:38
+// expect-error: E3927 at 179:14
+// expect-error: E3927 at 184:17
+// expect-error: E3927 at 190:43
+// expect-error: E3927 at 194:19
+// expect-error: E3927 at 203:16
+// expect-error: E3927 at 209:10
+// expect-error: E3927 at 214:22
+// expect-error: E3927 at 219:13
+// expect-error: E3927 at 230:11
+// unsupported-targets: wasm32-wasi

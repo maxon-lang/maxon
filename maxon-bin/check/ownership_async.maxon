@@ -446,7 +446,7 @@ function readsTemporary(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	if lies and temporaryIn(o, p: p, ms: ms, e: arg, fallback: false).isSome() then return true
 	if not borrows and not lies then return false
 	for path in lentPaths(o, p: p, ms: ms, e: arg) 'places'
-		if o.c.typing.localAt(path.root as Count).isLazy then return true
+		if endsWithRead(o, local: path.root) then return true
 	end 'places'
 	return false
 end 'readsTemporary'
@@ -466,7 +466,9 @@ end 'endsWithStatement'
 function bindPromised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, init ast.NodeID)
 	let call = startedBorrow(o.c, p: p, ms: ms, e: init)
 	if call == 0 then return
-	let b = startedBorrows(o, p: p, ms: ms, call: call)
+	var b = startedBorrows(o, p: p, ms: ms, call: call)
+	// The block holds what the read of a lazy parameter gave the coroutine (readsTemporary).
+	keepReads(o, b: b)
 	if b.untracked 'untracked'
 		let name = o.c.typing.localAt(local as Count).name.clone()
 		let gift = borrowingGift(o, p: p, ms: ms, local: local)
@@ -535,6 +537,7 @@ function lendFunctionPlaces(mutates o Ownership, p ast.Project, mutates ms ast.M
 		failUnfollowed(o, p: p, site: argSite)
 		return s
 	end 'unfollowed'
+	if refuseReadBorrowed(o, p: p, ms: ms, at: arg, b: b, what: "the coroutine of this `async` call reads a function value that") then return s
 	var out = s
 	if ast.isMutatingFunction(ms.types, reads: p.types, t: ownType(o, node: arg)) and not pathOf(o, p: p, ms: ms, e: arg).isPlace() 'state'
 		for local in named 'locals'
@@ -722,6 +725,7 @@ function refuseTemporaryPromised(mutates o Ownership, p ast.Project, mutates ms 
 	if call == 0 then return
 	let entry = o.c.typing.localAt(local as Count).clone()
 	let found = temporaryUnkept(o, p: p, ms: ms, e: call, binding: OwnBinding.make(local, at: entry.definedAt))
+	refuseReadPromised(o, p: p, ms: ms, name: entry.name, call: call)
 	if not found.isSome() then return
 	let ends = "ends with the statement, so an await of '{entry.name}' would read it after its end"
 	let lends = "'{entry.name}' is the promise of what '{projectionName(o, p: p, ms: ms, call: call)}' lends"
@@ -730,6 +734,14 @@ function refuseTemporaryPromised(mutates o Ownership, p ast.Project, mutates ms 
 		omitted(at, place) then fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, msg: "{lends}, and '{projectionName(o, p: p, ms: ms, call: at)}' may return a place in its parameter '{paramNameAt(o, site: at, place: place)}', which this call leaves out: its default {ends}; pass '{paramNameAt(o, site: at, place: place)}' a variable that holds the value")
 	end 'lender'
 end 'refuseTemporaryPromised'
+
+// refuseReadPromised refuses binding name to the lent promise of call where that lends a place in the value of a lazy parameter.
+function refuseReadPromised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, name String, call ast.NodeID)
+	match readLending(o, p: p, ms: ms, e: call) 'read'
+		some(local) then failReadEnds(o, p: p, ms: ms, at: call, local: local, lead: "'{name}' is the promise of a place in {readEnds(o, local: local)}, so an await of '{name}' would read it after its end", fix: diag.Fix.none())
+		none then return
+	end 'read'
+end 'refuseReadPromised'
 
 // refuseLentReassigned refuses at site giving another promise to the variable local of a lent promise, or of one whose result
 // or error holds a borrow: an await of the variable gives what is held to what the call it was declared with was given (boundLend,

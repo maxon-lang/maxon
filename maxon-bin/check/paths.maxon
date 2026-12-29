@@ -139,9 +139,11 @@ type LentPlaces
 	var paths as AccessPaths
 	var reads as Marks
 	var lost as bool
+	// lazyRead is the lazy parameter whose value one of them lies in, where that ends with its read (readBorrowed).
+	var lazyRead as Option with ast.LocalID
 
 	static function new() returns Self
-		return Self{paths: AccessPaths.create(0), reads: Marks.create(0), lost: false}
+		return Self{paths: AccessPaths.create(0), reads: Marks.create(0), lost: false, lazyRead: Option.none}
 	end 'new'
 
 	function add(mutates self, consumes path AccessPath, read bool)
@@ -702,6 +704,8 @@ function addBorrowedPaths(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		out.add(AccessPath.at(local), read: true)
 	end 'inherits'
 	if b.unfollowed == Unfollowed.anything then out.lost = true
+	let read = readBorrowed(o, b: b)
+	if read.isSome() then out.lazyRead = read
 end 'addBorrowedPaths'
 
 // lends is whether a parameter of a convention borrows its argument for the call, so that a place the callee returns may
@@ -806,6 +810,7 @@ end 'addWrittenPaths'
 function addValuePaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out LentPlaces)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if path.isPlace() 'named'
+		if endsWithRead(o, local: path.root) then out.lazyRead = Option.some(path.root)
 		out.add(path, read: false)
 		return
 	end 'named'
