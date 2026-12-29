@@ -2200,6 +2200,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 13:25:03 | 36070e53 | A return in a closure tells its errors and names where the closure's value has none to hold it to | 576593 | 10501 | 10448 | 10007 | 28226240 | 2153.0 | 2268.8 | eric-pc x64-windows | Lint +3.0% since 1860e96c, Instructions +4.31% since f885fe9b | 5371 | 125256 | 0.0 | 1.4 | 0.2 | 34303 | — | 285564910466 (index 98.252563, 201d02f6) |
 | 2026-12-29 13:27:24 | 3a8ea936 | fuzz --joins writes closures that return from inside what they give, and holds each to its twin | 576981 | 10421 | 10330 | 10152 | 28257280 | 2157.0 | 2270.7 | eric-pc x64-windows | Lint +2.8% since 1860e96c, Instructions +4.33% since f885fe9b | 5404 | 125256 | 3.2 | 1.4 | 0.3 | 34253 | — | 286110130614 (index 98.276291, 201d02f6) |
 | 2026-12-29 13:32:00 | 15f0035a | A refill of a heap's stack pops its slot itself, so a door keeps no entry check on arm64 | 576981 | 10493 | 10209 | 10060 | 28257920 | 2156.6 | 2270.5 | eric-pc x64-windows | Lint +2.1% since 1860e96c, Instructions +4.19% since f885fe9b | 5399 | 125258 | 2.2 | 1.1 | 0.3 | 34038 | — | 285506696526 (index 98.137350, 201d02f6) |
+| 2026-12-29 13:33:45 | c8359388 | --verify-ir holds every return of a function to one kind | 576997 | 10527 | 10347 | 10018 | 28259648 | 2153.9 | 2273.6 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +4.34% since f885fe9b | 5435 | 125258 | 2.6 | 1.6 | 0.4 | 34150 | — | 285924684044 (index 98.276554, 201d02f6) |
 
 ## Accepted rises
 
@@ -3565,6 +3566,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 13:25:03 | 36070e53 | eric-pc x64-windows | 6 | 51305985 | 11395.2 | 15640 | 1203.0 | 1.998 | 2.24 | 1.84 | — | 31707651 | 2.000 |
 | 2026-12-29 13:27:24 | 3a8ea936 | eric-pc x64-windows | 6 | 51305985 | 11395.2 | 15390 | 1200.7 | 1.998 | 2.21 | 1.82 | — | 31707651 | 2.000 |
 | 2026-12-29 13:32:00 | 15f0035a | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15281 | 1188.2 | 1.998 | 2.12 | 1.80 | — | 31707651 | 2.000 |
+| 2026-12-29 13:33:45 | c8359388 | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15437 | 1201.6 | 1.998 | 2.25 | 1.84 | — | 31707651 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
