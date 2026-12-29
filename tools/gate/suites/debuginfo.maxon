@@ -51,6 +51,8 @@ union Expect
 	placedGlobal(name String)
 	// pausedIn is a pause's stop whose first frame in the file is the owner's, or one that stood in no program code.
 	pausedIn(owner String, file String)
+	// pausedWithOneFrame is a pause's stop whose backtrace lists the function in one frame alone, which is no inlined body.
+	pausedWithOneFrame(named String)
 	// endsBefore is that, among the locals of export::owner, the local name has records and every one of them ends where or
 	// before the first record of the local later starts.
 	endsBefore(owner String, name String, later String)
@@ -79,7 +81,8 @@ union Expect
 			inRegister or
 			inSlot or
 			placedGlobal or
-			pausedIn gives anyLine(all, expect: self)
+			pausedIn or
+			pausedWithOneFrame gives anyLine(all, expect: self)
 			block(header, following) gives blockHeld(all, header: header, following: following)
 			endsBefore(owner, name, later) gives endsBeforeIn(all, owner: owner, name: name, later: later)
 			heldAt(owner, name, later) gives heldAtIn(all, owner: owner, name: name, later: later, byValue: false)
@@ -110,6 +113,7 @@ union Expect
 			inSlot(names) gives inSlotLine(text, names: names)
 			placedGlobal(name) gives placedGlobalLine(text, name: name)
 			pausedIn(owner, file) gives pausedInLine(text, owner: owner, file: file)
+			pausedWithOneFrame(named) gives oneFrameAtPause(text, named: named)
 		end 'expect'
 	end 'matchesLine'
 
@@ -127,6 +131,7 @@ union Expect
 			inSlot(names) gives "one of the locals {names} in a frame slot"
 			placedGlobal(name) gives "the global {name} at an image offset that is not 0, with its bytes"
 			pausedIn(owner, file) gives "a pause whose first frame in {file} is export::{owner}'s, or {pausedOutside}"
+			pausedWithOneFrame(named) gives "a pause whose backtrace lists {named} in one frame, and that no inlined body"
 			endsBefore(owner, name, later) gives "the records of {name} in export::{owner}, each ending before {later}'s first starts"
 			heldAt(owner, name, later) gives "a record of {name} in export::{owner} that holds where {later}'s first starts"
 			heldByValueAt(owner, name, later) gives "a record of {name} in export::{owner}, not by reference, that holds where {later}'s first starts"
@@ -177,6 +182,57 @@ end 'pausedInLine'
 
 // pausedOutside is the head of a pause's stop where no thread stood in the program's code.
 let pausedOutside = "\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\","
+
+// ListedFrame is a frame as a stop's backtrace or a `backtrace` event lists it.
+type ListedFrame
+	var number as Count
+	var name as String
+	var inlined as bool
+
+	static function make(number Count, name String, inlined bool) returns ListedFrame
+		return ListedFrame{number: number, name: name.clone(), inlined: inlined}
+	end 'make'
+end 'ListedFrame'
+
+typealias ListedFrames = Array with ListedFrame
+
+// stopFrames and walkedFrames are the keys under which a stop's event and a `backtrace` event list their frames.
+let stopFrames = "backtrace"
+
+let walkedFrames = "frames"
+
+// framesListed are the frames that an event's line lists under key, none where it lists none.
+function framesListed(line String, key String) returns Option with ListedFrames
+	let doc = try Json.parse(line) otherwise return Option.none
+	let list = try doc.getChild(doc.root, key: key) otherwise return Option.none
+	let count = try doc.arrayLength(list) otherwise return Option.none
+	var frames = ListedFrames.create(0)
+	for i in 0 upto count 'frames'
+		let frame = try doc.arrayAt(list, index: i) otherwise return Option.none
+		let number = try doc.getInt(frame, key: "frame") otherwise return Option.none
+		let name = try doc.getString(frame, key: "function") otherwise return Option.none
+		frames.push(ListedFrame.make(try number as Count otherwise return Option.none, name: name, inlined: doc.hasChild(frame, key: "inlined")))
+	end 'frames'
+	return Option.some(frames)
+end 'framesListed'
+
+// oneFrameAtPause is whether the line is a pause's stop whose backtrace lists the function in one frame alone, which is no
+// inlined body.
+function oneFrameAtPause(text String, named String) returns bool
+	if not text.startsWith(pauseStopHead) then return false
+	let listed = framesListed(text, key: stopFrames)
+	if not listed.isSome() then return false
+	var frames = 0 as Count
+	for frame in listed.unwrap() 'frames'
+		if frame.name != named then continue 'frames'
+		if frame.inlined then return false
+		frames = try frames + 1 otherwise panic("gate: a count of frames past Count")
+	end 'frames'
+	return frames == 1
+end 'oneFrameAtPause'
+
+// pauseStopHead is the head of the stop that answers a `pause`.
+let pauseStopHead = "\{\"event\":\"stop\",\"reason\":\"pause\","
 
 // partsMatch is whether the line starts with the first part and holds the others after it in order, the last ending it when
 // ends.
@@ -2012,12 +2068,16 @@ end 'shownLines'
 
 // commandsArgument is the argument that gives a batch session the commands of the steps.
 function commandsArgument(steps SessionSteps) returns String
+	return "--commands={commandsOf(steps).joined(separator: ";")}"
+end 'commandsArgument'
+
+function commandsOf(steps SessionSteps) returns StringArray
 	var commands = StringArray.create(0)
 	for s in steps 'steps'
 		commands.push(s.command.clone())
 	end 'steps'
-	return "--commands={commands.joined(separator: ";")}"
-end 'commandsArgument'
+	return commands
+end 'commandsOf'
 
 // batchEvents runs the batch session of the program at session with the commands of the steps, and holds each event of its
 // standard output to the one its command's step expects.
@@ -2131,8 +2191,8 @@ let detachedQuietMs = 500 as DurationMs
 // detachedPollMs is how often the case looks for the file the detached program makes once it has written its second line.
 let detachedPollMs = 10
 
-// detachedAnswerMs bounds each wait of the case for the session's answers, past which it fails.
-let detachedAnswerMs = 60000 as DurationMs
+// fedAnswerMs bounds each wait of the case for a fed session's answers, past which it fails.
+let fedAnswerMs = 60000 as DurationMs
 
 // ReadEnd is how a read of a session's standard output stopped: at the line it read up to, at the output's end, at its bound,
 // or at a broken read.
@@ -2144,7 +2204,8 @@ enum ReadEnd
 end 'ReadEnd'
 
 // FedSession is what a batch session fed its commands on standard input while it runs wrote: the lines of its standard
-// output, how many came up to the ready line of its detach, and the lines of its standard error and the reads that broke.
+// output, how many came up to the ready line of its detach (FeedRest.letGo), and the lines of its standard error and the
+// reads that broke.
 type FedSession
 	var said as StringArray
 	var detachedAt as Count
@@ -2154,37 +2215,22 @@ type FedSession
 		return FedSession{said: StringArray.create(0), detachedAt: 0, errors: StringArray.create(0)}
 	end 'new'
 
-	// problem feeds the session the feed's first commands and reads its output up to the line the feed awaits, lets the program
-	// write its second line, then holds the session's standard output quiet while it waits for the next command, feeds it the
-	// later commands, ends its input and reads it to its end; it is the first thing that went otherwise.
-	function problem(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, go String, written String, feed FeedPlan) returns Option with String
-		try child.writeStdin(feed.first) otherwise (e) 'unwritten'
-			return Option.some("its commands could not be written: {e.displayReason()}")
-		end 'unwritten'
-		let detached = self.readUntil(pump, until: Option.some(feed.awaited.clone()), waitMs: detachedAnswerMs)
-		if detached != ReadEnd.reached then return Option.some("it wrote no `{feed.awaited}`: its output {readEndText(detached)}")
-		detachedAt = said.count()
-		try sys.writeText(go, text: "") otherwise (e) 'ungone'
-			return Option.some("the case could not let the program go on: {e.text()}")
-		end 'ungone'
-		let writtenPath = try FilePath.from(written) otherwise return Option.some("{written} is not a path")
-		let started = Clock.nowMs()
-		while not File.exists(writtenPath) 'second'
-			if Clock.remainingMs(started, deadlineMs: detachedAnswerMs) == 0 then return Option.some("the detached program made no {written}, so it never wrote its second line")
-			sleep(detachedPollMs)
-		end 'second'
-		let quiet = self.readUntil(pump, until: Option.none, waitMs: detachedQuietMs)
-		if said.count() > detachedAt then return Option.some("it wrote `{said.get(detachedAt)}` after `{feed.awaited}`, while it waited for its next command")
-		if quiet != ReadEnd.timedOut then return Option.some("its output {readEndText(quiet)} while it waited for its next command after `{feed.awaited}`")
-		if feed.later != "" 'later'
-			try child.writeStdin(feed.later) otherwise (e) 'unwritten'
-				return Option.some("its later commands could not be written: {e.displayReason()}")
-			end 'unwritten'
-		end 'later'
+	// problem feeds the session the plan's first commands, reads its output up to the line the plan awaits, does what the plan
+	// does there, ends its input and reads it to its end; it is the first thing that went otherwise.
+	function problem(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, plan FeedPlan) returns Option with String
+		let unwritten = writeCommands(child, commands: plan.first)
+		if unwritten.isSome() then return unwritten
+		let awaited = self.readUntil(pump, until: Option.some(plan.awaited.clone()), waitMs: fedAnswerMs)
+		if awaited != ReadEnd.reached then return Option.some("it never wrote {plan.awaited.text()}: its output {readEndText(awaited)}")
+		let went = match plan.rest 'rest'
+			letGo(go, written, later) gives self.letGoProblem(child, pump: pump, go: go, written: written, later: later)
+			finishOfEntry gives self.finishProblem(child)
+		end 'rest'
+		if went.isSome() then return went
 		child.closeStdin()
-		let ending = self.readUntil(pump, until: Option.none, waitMs: detachedAnswerMs)
+		let ending = self.readUntil(pump, until: Option.none, waitMs: fedAnswerMs)
 		if ending != ReadEnd.ended then return Option.some("after the end of its input its output {readEndText(ending)}")
-		let limit = WaitDeadline.within(detachedAnswerMs as WaitDeadlineMs)
+		let limit = WaitDeadline.within(fedAnswerMs as WaitDeadlineMs)
 		let waited = try child.wait(limit) otherwise (e) 'unwaited'
 			return Option.some("its exit was not had: {e.displayReason()}")
 		end 'unwaited'
@@ -2197,8 +2243,45 @@ type FedSession
 		return Option.none
 	end 'problem'
 
+	// letGoProblem lets the detached program write its second line, holds the session's standard output quiet while it waits
+	// for its next command, and gives it the commands later.
+	function letGoProblem(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, go String, written String, later String) returns Option with String
+		detachedAt = said.count()
+		try sys.writeText(go, text: "") otherwise (e) 'ungone'
+			return Option.some("the case could not let the program go on: {e.text()}")
+		end 'ungone'
+		let writtenPath = try FilePath.from(written) otherwise return Option.some("{written} is not a path")
+		let started = Clock.nowMs()
+		while not File.exists(writtenPath) 'second'
+			if Clock.remainingMs(started, deadlineMs: fedAnswerMs) == 0 then return Option.some("the detached program made no {written}, so it never wrote its second line")
+			sleep(detachedPollMs)
+		end 'second'
+		let quiet = self.readUntil(pump, until: Option.none, waitMs: detachedQuietMs)
+		if said.count() > detachedAt then return Option.some("it wrote `{said.get(detachedAt)}` after its detach, while it waited for its next command")
+		if quiet != ReadEnd.timedOut then return Option.some("its output {readEndText(quiet)} while it waited for its next command after its detach")
+		if later == "" then return Option.none
+		return writeCommands(child, commands: later)
+	end 'letGoProblem'
+
+	// finishProblem gives the session the commands that finish out of the entry in whose frame its pause stands, and none where
+	// it stands in none.
+	function finishProblem(mutates child StreamingSubprocess) returns Option with String
+		let at = self.enteredAt()
+		if not at.isSome() then return Option.none
+		return writeCommands(child, commands: commandLines(finishSteps(at.unwrap())))
+	end 'finishProblem'
+
+	// enteredAt is the number of the entry's frame at the session's pause (entryFrame).
+	function enteredAt() returns Option with Count
+		let paused = pausedAnywhere().event.clone()
+		for line in said 'lines'
+			if paused.matchesLine(line) then return entryFrame(line)
+		end 'lines'
+		return Option.none
+	end 'enteredAt'
+
 	// readUntil reads the session's standard output into said up to the line until, or to its end for none, for at most waitMs.
-	function readUntil(mutates self, mutates pump ChildPump, until Option with String, waitMs DurationMs) returns ReadEnd
+	function readUntil(mutates self, mutates pump ChildPump, until Option with Expect, waitMs DurationMs) returns ReadEnd
 		let started = Clock.nowMs()
 		while true 'lines'
 			let event = pump.nextWithin(waitMs, started: started, deadlineMs: waitMs)
@@ -2208,7 +2291,7 @@ type FedSession
 		panic("gate: the read of a session's output ended")
 	end 'readUntil'
 
-	function took(mutates self, event PumpEvent, until Option with String) returns Option with ReadEnd
+	function took(mutates self, event PumpEvent, until Option with Expect) returns Option with ReadEnd
 		return match event 'event'
 			said(stream, text) gives self.heard(stream, text: text, until: until)
 			closed(stream) gives Option.some(ReadEnd.ended) if stream == StdioStream.stdout else Option.none
@@ -2219,14 +2302,14 @@ type FedSession
 		end 'event'
 	end 'took'
 
-	function heard(mutates self, stream StdioStream, text String, until Option with String) returns Option with ReadEnd
+	function heard(mutates self, stream StdioStream, text String, until Option with Expect) returns Option with ReadEnd
 		if stream != StdioStream.stdout 'error'
 			errors.push(text.clone())
 			return Option.none
 		end 'error'
 		said.push(text.clone())
 		let reached = match until 'until'
-			some(line) gives line == text
+			some(line) gives line.matchesLine(text)
 			none gives false
 		end 'until'
 		if reached then return Option.some(ReadEnd.reached)
@@ -2264,7 +2347,7 @@ end 'readEndText'
 // second line and ends meanwhile, and the end of its input brings that line, then the program's exit.
 function quietDetachedSession(suite Suite, root String, exe String) throws sys.Failure
 	let session = "the batch session of the detach program fed `break said`, `run` and `detach` on standard input"
-	let fed = try fedSession(suite, root: root, exe: exe, flags: StringArray.create(0), feed: FeedPlan.make(detachedCommands, awaited: detachedReady, later: ""), session: session)
+	let fed = try fedDetachProgram(suite, root: root, exe: exe, flags: StringArray.create(0), first: detachedCommands, awaited: detachedReady, later: "", label: "quiet", session: session)
 	let expected = outputEvents(lines(["before", "after"]))
 	let said = outputEventsOf(fed.said)
 	if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make("the output events of {session}, in order", expected: shownLines(expected), actual: shownLines(said)).failure(fed.shown())
@@ -2274,22 +2357,30 @@ function quietDetachedSession(suite Suite, root String, exe String) throws sys.F
 	try fed.requireLinesFrom(from, expected: lines([outputEvent("after"), exitEvent]), what: "the lines of {session} after the end of its input")
 end 'quietDetachedSession'
 
-// fedSession runs the batch session of the detach program with its commands on standard input as the feed plans them, and is
-// what it wrote.
-function fedSession(suite Suite, root String, exe String, flags Array with String, feed FeedPlan, session String) returns FedSession throws sys.Failure
-	let go = FilePath.joinedSpelling(root, name: "{feed.label()}-go.txt")
-	let written = FilePath.joinedSpelling(root, name: "{feed.label()}-written.txt")
-	var args = ["--batch", "--commands=-"]
+// fedDetachProgram runs a fed session of the detach program, which it gives the commands first and, once the session wrote
+// the line awaited, lets go on before the commands later (FeedRest.letGo); label names the files it gives the program.
+function fedDetachProgram(suite Suite, root String, exe String, flags Array with String, first String, awaited String, later String, label String, session String) returns FedSession throws sys.Failure
+	let go = FilePath.joinedSpelling(root, name: "{label}-go.txt")
+	let written = FilePath.joinedSpelling(root, name: "{label}-written.txt")
+	var args = StringArray.create(0)
 	args.append(flags.clone())
 	args.append([exe.clone(), "--", go.clone(), written.clone()])
-	var child = try sys.spawned(suite.root, env: suite.env, name: suite.compiler, args: debugArgs(args))
+	let plan = FeedPlan.make(first, awaited: wholeLine([awaited.clone()]), rest: FeedRest.letGo(go.clone(), written: written.clone(), later: later.clone()))
+	return try fedSession(suite, args: args, plan: plan, session: session)
+end 'fedDetachProgram'
+
+// fedSession runs the batch session of args with its commands on standard input as the plan gives them, and is what it wrote.
+function fedSession(suite Suite, args Array with String, plan FeedPlan, session String) returns FedSession throws sys.Failure
+	var words = ["--batch", "--commands=-"]
+	words.append(args.clone())
+	var child = try sys.spawned(suite.root, env: suite.env, name: suite.compiler, args: debugArgs(words))
 	var pump = try ChildPump.of(child) otherwise (e) 'untaken'
 		_ = child.endTree()
 		child.release()
 		throw sys.fail("debug info: the output of {session} cannot be read: {e.displayReason()}")
 	end 'untaken'
 	var fed = FedSession.new()
-	let problem = fed.problem(child, pump: pump, go: go, written: written, feed: feed)
+	let problem = fed.problem(child, pump: pump, plan: plan)
 	_ = child.endTree()
 	pump.release(child)
 	if problem.isSome() then throw sys.fail("debug info: {session}: {problem.unwrap()}\n{fed.shown()}")
@@ -2301,29 +2392,46 @@ end 'fedSession'
 // its next command, and the session writes nothing until that command comes, whose answer is headed by the line and the end.
 function heldSettlementSession(suite Suite, root String, exe String) throws sys.Failure
 	let session = "the batch session of the detach program fed `run`, then `backtrace` once the program ended"
-	let fed = try fedSession(suite, root: root, exe: exe, flags: [oneSecondStops], feed: FeedPlan.make("run\n", awaited: runningReady, later: "backtrace\n"), session: session)
+	let fed = try fedDetachProgram(suite, root: root, exe: exe, flags: [oneSecondStops], first: "run\n", awaited: runningReady, later: "backtrace\n", label: "held", session: session)
 	let expected = lines([outputEvent("after"), exitEvent, "\{\"event\":\"error\",\"message\":\"the program is no longer running\"\}", endedReady])
 	try fed.requireLinesFrom(fed.detachedAt, expected: expected, what: "the lines of {session} after the ready line of its timeout")
 end 'heldSettlementSession'
 
 let runningReady = "\{\"event\":\"ready\",\"state\":\"running\"\}"
 
-// FeedPlan is what a fed session is given on standard input: its first commands, the line it is read up to before the case
-// lets the program go on, and the commands after its quiet wait, before the input ends.
+// FeedPlan is what a fed session is given on standard input: its first commands, the line it is read up to, and what the
+// case does there before the input ends.
 type FeedPlan
 	var first as String
-	var awaited as String
-	var later as String
+	var awaited as Expect
+	var rest as FeedRest
 
-	static function make(first String, awaited String, later String) returns FeedPlan
-		return FeedPlan{first: first.clone(), awaited: awaited.clone(), later: later.clone()}
+	static function make(first String, consumes awaited Expect, consumes rest FeedRest) returns FeedPlan
+		return FeedPlan{first: first.clone(), awaited: awaited, rest: rest}
 	end 'make'
-
-	// label tells the files of one plan's session from another's.
-	function label() returns String
-		return "held" if later != "" else "quiet"
-	end 'label'
 end 'FeedPlan'
+
+// FeedRest is what the case does once a fed session wrote the line it awaits.
+union FeedRest
+	// letGo lets the detach program, which waits for the file go, go on until it made the file written, holds the session's
+	// standard output quiet while it waits for its next command, and gives it the commands later, none where that is empty.
+	letGo(go String, written String, later String)
+	// finishOfEntry gives the session the commands that finish out of the entry in which the awaited pause stands.
+	finishOfEntry
+end 'FeedRest'
+
+// writeCommands writes the commands on a fed session's standard input, and is why it could not.
+function writeCommands(mutates child StreamingSubprocess, commands String) returns Option with String
+	try child.writeStdin(commands) otherwise (e) 'unwritten'
+		return Option.some("its commands could not be written: {e.displayReason()}")
+	end 'unwritten'
+	return Option.none
+end 'writeCommands'
+
+// commandLines are the commands of the steps as a session reads them on standard input, one a line.
+function commandLines(steps SessionSteps) returns String
+	return "{commandsOf(steps).joined(separator: "\n")}\n"
+end 'commandLines'
 
 // outputEventsOf are the output events among the lines of a session's standard output, in order.
 function outputEventsOf(events StringArray) returns StringArray
@@ -2734,9 +2842,43 @@ let longEntryProgram = "function same(one String, other String) returns bool\n\t
 
 let longEntryName = "long-entry"
 
-// mostPausesOfLongEntry bounds the sessions run for one pause that stands on the entry's own frames: a pause meets a delivery
-// of the preemption signal about once in a few hundred (pausesOfPreemptedSpin), whose frames stand above the entry's and move
-// its number.
+// longEntry is the runtime's entry that the program's compare calls. How the runtime divides the compare decides the frames
+// above it, so the session selects it by the number that the pause's stop gives it.
+let longEntry = "runtime::streq"
+
+// entryStubPrefix begins the names of the entry stub's routines, the frames that a delivery of the preemption signal stands
+// above the code it stopped (pausedInLine).
+let entryStubPrefix = "rt."
+
+// entryFrame is the number that a pause's stop gives the entry's frame, none where it lists none or a delivery's frames stand
+// above it.
+function entryFrame(stopped String) returns Option with Count
+	let listed = framesListed(stopped, key: stopFrames)
+	if not listed.isSome() then return Option.none
+	for frame in listed.unwrap() 'frames'
+		if frame.name == longEntry then return Option.some(frame.number)
+		if frame.name.startsWith(entryStubPrefix) then return Option.none
+	end 'frames'
+	return Option.none
+end 'entryFrame'
+
+// finishSteps finish the entry from its frame, which stops in its caller at the compare, and then step over the next such
+// entry, around the loop.
+function finishSteps(entryAt Count) returns SessionSteps
+	var steps = SessionSteps.create(0)
+	steps.push(SessionStep.make("frame {entryAt}", event: Expect.lineStarts("\{\"event\":\"frame\",\"frame\":{entryAt},\"function\":\"{longEntry}\",")))
+	let comparing = lineOf(longEntryProgram, marker: "while same")
+	let counting = lineOf(longEntryProgram, marker: "matches = (try")
+	let file = "{longEntryName}.maxon"
+	steps.push(stopAt("finish", reason: "step", owner: "main", line: comparing, file: file))
+	for line in [counting, comparing, counting] 'around'
+		steps.push(stopAt("next", reason: "step", owner: "main", line: line, file: file))
+	end 'around'
+	return steps
+end 'finishSteps'
+
+// mostPausesOfLongEntry bounds the sessions run for one pause that finds the thread in the entry: a pause now and then meets a
+// delivery of the preemption signal, whose frames stand above the entry's.
 let mostPausesOfLongEntry = 5 as Count
 
 // finishOutOfLongEntry finishes the runtime's entry that a pause finds a preempted program's thread in, which stops in the
@@ -2745,26 +2887,24 @@ function finishOutOfLongEntry(suite Suite, root String) throws sys.Failure
 	var one = suite.clone()
 	one.env.upsert(maxProcsVariable.clone(), value: "1")
 	let exe = try debugBuilt(suite, root: root, name: longEntryName, source: longEntryProgram, flags: lines(["--fast-preemption"]))
-	let entry = Expect.lineStarts("\{\"event\":\"frame\",\"frame\":1,\"function\":\"runtime::streq\",")
 	var steps = SessionSteps.create(0)
 	steps.push(SessionStep.make("run", event: timedOutFor("a stop")))
 	steps.push(pausedAnywhere())
-	steps.push(SessionStep.make("frame 1", event: entry.clone()))
-	let comparing = lineOf(longEntryProgram, marker: "while same")
-	let counting = lineOf(longEntryProgram, marker: "matches = (try")
-	let file = "{longEntryName}.maxon"
-	steps.push(stopAt("finish", reason: "step", owner: "main", line: comparing, file: file))
-	for line in [counting, comparing, counting] 'around'
-		steps.push(stopAt("next", reason: "step", owner: "main", line: line, file: file))
-	end 'around'
-	let run = MotionRun.timed(StringArray.create(0), succeeds: true)
-	var out = try motionRan(one, exe: exe, steps: steps, run: run)
+	let session = "the batch session of {exe} fed `run` and `pause`, then, by the frame of {longEntry} at the pause, what finishes out of it"
+	let plan = FeedPlan.make(commandLines(steps), awaited: pausedAnywhere().event.clone(), rest: FeedRest.finishOfEntry)
+	var fed = try fedSession(one, args: [oneSecondStops, exe.clone()], plan: plan, session: session)
 	var pauses = 1 as Count
-	while pauses < mostPausesOfLongEntry and not anyLine(out.standardOutput.lines(), expect: entry) 'again'
-		out = try motionRan(one, exe: exe, steps: steps, run: run)
+	while pauses < mostPausesOfLongEntry and not fed.enteredAt().isSome() 'again'
+		fed = try fedSession(one, args: [oneSecondStops, exe.clone()], plan: plan, session: session)
 		pauses = pauses + 1
 	end 'again'
-	try motionHeld(out, exe: exe, steps: steps, run: run)
+	let at = fed.enteredAt()
+	if not at.isSome() then throw sys.fail("debug info: none of {pauses} pauses finds the thread in {longEntry}: {session}\n{fed.shown()}")
+	var held = SessionSteps.create(0)
+	held.push(steps.get(0).clone())
+	held.push(SessionStep.make("pause", event: Expect.pausedWithOneFrame(longEntry.clone())))
+	held.append(finishSteps(at.unwrap()))
+	try framedEvents(fed.said.joined(separator: "\n"), session: session, steps: held)
 end 'finishOutOfLongEntry'
 
 // oneSecondStops is the stop budget of a session that waits for a program that does not stop.
@@ -2836,7 +2976,7 @@ end 'timedOutFor'
 
 // pausedAnywhere is a pause that holds wherever it finds the program, in a function or in no program code (pausedOutside).
 function pausedAnywhere() returns SessionStep
-	return SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\","))
+	return SessionStep.make("pause", event: Expect.lineStarts(pauseStopHead))
 end 'pausedAnywhere'
 
 // pausedInSpin is a pause of spin's thread, in the program built from file (pausedInLine).
@@ -2926,9 +3066,18 @@ let preemptedFile = "preempted.maxon"
 
 let maxProcsVariable = "MAXON_MAX_PROCS"
 
-// workerFrame is the worker's own frame in its green thread's backtrace: past the runtime's frames of its sleep and the copy
-// of the library's sleep inlined into it.
-let workerFrame = 9 as Count
+// walkedFrameOf is the number that a session's backtrace of a green thread gives the function's frame.
+function walkedFrameOf(output String, listing Expect, named String) returns Count throws sys.Failure
+	for line in output.lines() 'lines'
+		if not listing.matchesLine(line) then continue 'lines'
+		let listed = framesListed(line, key: walkedFrames)
+		if not listed.isSome() then continue 'lines'
+		for frame in listed.unwrap() 'frames'
+			if frame.name == named then return frame.number
+		end 'frames'
+	end 'lines'
+	throw sys.fail("debug info: no backtrace of the session lists {named} ({listing.text()}): {output}")
+end 'walkedFrameOf'
 
 // threadSessions hold `threads` and the `gt` commands, with one processor so the green threads' ids and statuses are the
 // program's own: the workers program lists main running and both workers waiting; a worker's backtrace walks from its switch
@@ -2946,6 +3095,11 @@ function threadSessions(suite Suite, root String) throws sys.Failure
 	let awaitA = lineOf(workersProgram, marker: "let x = await a")
 	let workerAt = "\"function\":\"export::work\",\"file\":\"{workersFile}\",\"line\":{lineOf(workersProgram, marker: "sleep(300)")}"
 	let walked2 = startsLine(["\{\"event\":\"backtrace\",\"green\":2,\"frames\":[\{\"frame\":0,\"function\":\"runtime::switchNamed\"", workerAt])
+	// The worker's own frame is past the runtime's frames of its sleep, so `frame` takes the number a walk gives it.
+	var walking = brokenAt(mainPrint, owner: "main", cleared: false, file: workersFile)
+	walking.push(SessionStep.make("gt-backtrace 2", event: walked2.clone()))
+	let walked = try exitedSession(one, exe: workers, steps: walking)
+	let workerFrame = try walkedFrameOf(walked, listing: walked2, named: "export::work")
 	var listed = brokenAt(mainPrint, owner: "main", cleared: false, file: workersFile)
 	listed.push(SessionStep.make("threads", event: wholeLine(["\{\"event\":\"threads\",\"scheduler\":true,\"os\":[", "\"green\":1,\"stopped\":true,\"function\":\"export::main\",\"file\":\"{workersFile}\",\"line\":{mainPrint}\}", "\"green\":[\{\"id\":1,\"status\":\"running\",\"held\":false,\"os\":", "\{\"id\":2,\"status\":\"waiting\",\"held\":false,", "\{\"id\":3,\"status\":\"waiting\",\"held\":false,", "],\"truncated\":false\}"])))
 	listed.push(SessionStep.make("gt-backtrace 2", event: walked2.clone()))
@@ -3274,11 +3428,7 @@ end 'sessionDifference'
 // inputSession holds the batch session that reads its commands from standard input (--commands=-) to the events of the one
 // that lists them, and help to its event.
 function inputSession(suite Suite, session String, steps SessionSteps) throws sys.Failure
-	var input = ""
-	for s in steps 'steps'
-		input = "{input}{s.command}\n"
-	end 'steps'
-	let read = try debugRan(suite, rest: ["--batch", "--commands=-", session.clone()], input: input)
+	let read = try debugRan(suite, rest: ["--batch", "--commands=-", session.clone()], input: commandLines(steps))
 	if not read.succeeded then throw sys.fail("debug info: the batch session of standard input fails ({read.ending}): {read.output}")
 	try framedEvents(read.standardOutput, session: session, steps: steps)
 	let help = try debugRan(suite, rest: ["--batch", "--commands=-", session.clone()], input: "help\nquit\n")
