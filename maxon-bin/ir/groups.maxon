@@ -112,6 +112,26 @@ function lowerTrailingZeros(mutates l Lowerer, p ast.Project, ms ast.ModuleState
 	return d
 end 'lowerTrailingZeros'
 
+// everyBit is the word whose bits are all 1.
+let everyBit = -1 as Word
+
+// lowerLeadingZeros is __Builtins.leadingZeros: the highest 1 bit is copied to every place below it, so that the 0 bits of
+// the complement from place 0 up are as many as the places at and below the highest 1.
+function lowerLeadingZeros(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	var smeared = argAt(args, index: 0)
+	var shift = 1 as Word
+	while shift < wordBits 'smear'
+		let below = binConst(l, op: BinOp.binShr, a: smeared, value: shift, unsigned: true)
+		smeared = wrappingBin(l, op: BinOp.binOr, a: smeared, b: below, unsigned: true)
+		shift = try shift * 2 otherwise panic("ir: a shift of less than a word's bits")
+	end 'smear'
+	let above = binConst(l, op: BinOp.binXor, a: smeared, value: everyBit, unsigned: true)
+	let held = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newTrailingZeros(held, src: above))
+	let width = konst(l, value: wordBits)
+	return wrappingBin(l, op: BinOp.binSub, a: width, b: held, unsigned: true)
+end 'lowerLeadingZeros'
+
 // lowerGroupsCreate is a buffer of a count of groups, each the control word given and empty pairs: every word is filled
 // with 0, and then each group's first word with the control word.
 function lowerGroupsCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg

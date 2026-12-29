@@ -522,20 +522,36 @@
 		return streamTerminal if kind == modeKindCharacterDevice and isTerminal(stream) else streamOther
 	end 'standardStreamKind'
 
+	// statReported reads what the system holds of what a path names into stat, of the link itself where followLinks is false,
+	// sets the error word at errorAddress, and is whether the record was read.
+	function statReported(path String, stat Count, followLinks bool, errorAddress Count) returns bool
+		let osError = osErrorOf(statPath(path, stat: stat, followLinks: followLinks))
+		if osError != 0 'failed'
+			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
+			return false
+		end 'failed'
+		succeed(errorAddress)
+		return true
+	end 'statReported'
+
 	// osFileMode is the word of a file's kind and permission bits (posixModeWord), of the link itself where followLinks is
 	// false, as lstat reads it.
 	function osFileMode(path String, followLinks bool, errorAddress Count) returns Count
 		let stat = newStat()
-		let osError = osErrorOf(statPath(path, stat: stat, followLinks: followLinks))
+		let isRead = statReported(path, stat: stat, followLinks: followLinks, errorAddress: errorAddress)
 		let mode = statMode(stat)
 		freeUncounted(stat)
-		if osError != 0 'failed'
-			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
-			return 0
-		end 'failed'
-		succeed(errorAddress)
-		return posixModeWord(mode)
+		return posixModeWord(mode) if isRead else 0
 	end 'osFileMode'
+
+	// osFileDevice is the device number of the file system that holds what a path names, every link followed.
+	function osFileDevice(path String, errorAddress Count) returns Count
+		let stat = newStat()
+		let isRead = statReported(path, stat: stat, followLinks: true, errorAddress: errorAddress)
+		let device = statDevice(stat)
+		freeUncounted(stat)
+		return device if isRead else 0
+	end 'osFileDevice'
 
 	// osFileStat is the time a file was last written, in Unix seconds, a signed word that is negative before 1970 as the system
 	// keeps it, and stores its size, the times it was made and last read (each as its seconds and the nanoseconds past them),

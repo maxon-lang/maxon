@@ -41,11 +41,11 @@ end 'main'
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
 | [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, ByteSearch, Markdown |
-| [Collections](#array) | Array, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
+| [Collections](#array) | Array, ByteCopy, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, Link, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
-| [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
+| [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL, PercentEncoding |
 | [Data](#json) | Json, Base64, Hex, Compression, Archives, Pem, Der, Key material, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
-| [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, RandomSource, SeededRandom, Math, Primitive Extensions, Foreign |
+| [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, RandomSource, SeededRandom, Math, Bits, Primitive Extensions, Foreign |
 | [Testing](#testing) | Testing |
 | [Build](#build) | Build |
 
@@ -134,6 +134,10 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `SpecValues`, `SpecFields`, `SpecVectors` | `Array with SpecValue`, `Array with SpecField`, `Array with SpecVector` | Testing |
 | `SpecInteger` | `int(i64.min to i64.max)` — a whole number that a vector's argument holds | Testing |
 | `SpecTextRewrite` | `function(String) returns String` — a rewrite of the texts of a vector | Testing |
+| `SignedDecimal` | `int(i64.min to i64.max)` — an integer `Strconv.appendInt` writes | Strconv |
+| `FileDevice` | `int(0 to u64.max)` — what tells one file system from another | File |
+| `PercentKept` | `function(Byte) returns bool` — whether `PercentEncoding.encode` writes a byte as it is | PercentEncoding |
+| `WordBitCount` | `int(0 to 64)` | Bits |
 
 `Byte` and `BytePos` are declared once, in `String` (see the table above). `BytePos`, `GraphemeIndex`,
 `JsonNodeId` and `Count` implement `ElementIndex`; `EntryCount` implements `Count`; and `MemberCount` implements `EntryCount`. So each indexes an
@@ -665,13 +669,16 @@ true true
 ## Strconv
 
 `Strconv` writes text between quotes with Go's escapes, as Go's `strconv` package quotes a string or a rune: the form
-Go's `%q` prints and a Go program reads back. It is not the quoting of a Maxon literal, which `"{text:q}"` writes.
+Go's `%q` prints and a Go program reads back. It is not the quoting of a Maxon literal, which `"{text:q}"` writes. It
+also appends an integer in decimal to bytes.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Strconv.quote(text String)` | `String` | `text` between double quotes, as Go's `strconv.Quote` writes it. |
 | `Strconv.appendQuote(text String, mutates into ByteArray)` | — | The same, written after the bytes of `into` with no String made, as Go's `strconv.AppendQuote`. |
 | `Strconv.quoteRune(rune Codepoint)` | `String` | `rune` between single quotes, as Go's `strconv.QuoteRune` writes it. A surrogate is written as U+FFFD. |
+| `Strconv.appendInt(value SignedDecimal, mutates into ByteArray)` | — | The decimal digits of `value`, with `-` ahead of them where it is below 0, written after the bytes of `into` with no String made, as Go's `strconv.AppendInt`. |
+| `Strconv.appendUint(value Count, mutates into ByteArray)` | — | The same of a count, as Go's `strconv.AppendUint`. |
 
 What each codepoint is written as:
 
@@ -991,6 +998,35 @@ are indexes relative to the view.
 | `containsWhere(keep function(Element) returns bool)` | `bool` | — | Whether `keep` holds for an element of the view, as Go's `slices.ContainsFunc` tests. |
 | `binarySearch(target Element)` | `(ElementIndex, bool)` | — | Where `target` is in the view, which is sorted, or would go to keep it sorted, and whether it is there, as Go's `slices.BinarySearch` answers. Requires `Element implements Comparable`. |
 | `binarySearchBy(probe function(Element) returns Ordering)` | `(ElementIndex, bool)` | — | `binarySearch` for a view sorted by what `probe` compares, as Go's `slices.BinarySearchFunc`. |
+
+## ByteCopy
+
+`ByteCopy` copies runs of bytes into a byte array that already holds room for them, each in one call of the runtime's
+copy. To append a range of bytes, append a slice (`out.append(try bytes.slice(a, endIndex: b) otherwise ... .toArray())`),
+which the compiler makes one copy.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ByteCopy.within(mutates bytes ByteArray, from Count, to Count, count Count)` | — | `ArrayError` | Copies the `count` bytes from `from` over those from `to` on, as if through a copy, so the two runs may overlap. |
+| `ByteCopy.repeatBack(mutates bytes ByteArray, at Count, distance Count, count Count)` | — | `ArrayError` | Writes `count` bytes from `at` on, each the byte `distance` before it, so that a `distance` below `count` repeats the `distance` bytes before `at`: the match of an LZ77 decompressor. `distance` is 1 to `at`. |
+| `ByteCopy.copy(source ArrayView with Byte, mutates into ByteArray, at Count)` | — | `ArrayError` | Copies the bytes of `source`, a `ByteArray` or a slice of one, over those of `into` from `at` on. |
+
+Each throws `ArrayError.indexOutOfBounds` where a run does not lie inside the array, and then writes nothing.
+
+```maxon
+function main() returns ExitCode
+	var window = b"ab......"
+	try ByteCopy.repeatBack(window, at: 2, distance: 2, count: 4) otherwise return 1
+	try ByteCopy.copy(b"!", into: window, at: 6) otherwise return 2
+	try ByteCopy.within(window, from: 5, to: 7, count: 1) otherwise return 3
+	print("{String.from(window)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+ababab!b
+```
 
 ## List
 
@@ -1795,6 +1831,7 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
 | `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link or a junction names, as Go's `os.Stat` reads them. |
 | `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link or a junction itself, as Go's `os.Lstat` reads them. |
+| `File.device(path FilePath)` | `FileDevice` | `FileAccessError` | The device that holds the file, of what a symbolic link or a junction names: `st_dev` on Linux and macOS, and on Windows the serial number of the volume. Two files with different devices are on different file systems. |
 | `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileAccessError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
 ### Types
@@ -7702,6 +7739,37 @@ https example.com 8080 /a/b q=1 https://user@example.com:8080/a/b?q=1#top
 http://a/b/g no host
 ```
 
+## PercentEncoding
+
+`PercentEncoding` writes bytes as RFC 3986's percent-encoding, `%` and two uppercase hex digits, and reads it back.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `PercentEncoding.encodePath(path String)` | `String` | — | `path` as the path of a URL has it: the unreserved characters, the sub-delimiters, `:`, `@` and `/` as they are, and every other byte percent-encoded. |
+| `PercentEncoding.encode(bytes ArrayView with Byte, keeping PercentKept)` | `String` | — | `bytes` with each byte that `keeping` refuses percent-encoded. `keeping` is to refuse `%`, so that the text decodes to `bytes`. |
+| `PercentEncoding.appendEscape(byte Byte, mutates into ByteArray)` | — | — | Appends the escape of `byte` to `into`. |
+| `PercentEncoding.decode(bytes ArrayView with Byte)` | `ByteArray` | `PercentDecodeError` | The bytes that `bytes` spells: each escape as its byte and every other byte, `+` among them, as it is. |
+
+### PercentDecodeError
+
+| `PercentDecodeError` case | When |
+|---------------------------|------|
+| `invalidEscape(at Count)` | The `%` at `at` is not followed by two hex digits. |
+
+```maxon
+function main() returns ExitCode
+	let encoded = PercentEncoding.encodePath("/a b/50%/é")
+	let decoded = try PercentEncoding.decode(encoded.toByteArray()) otherwise return 1
+	print("{encoded}\n{String.from(decoded)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+/a%20b/50%25/%C3%A9
+/a b/50%/é
+```
+
 ## Json
 
 An RFC 8259 JSON parser and serializer. A `JsonDoc` owns a flat arena of `JsonNode`s; an array or object
@@ -7855,7 +7923,7 @@ end 'JsonAccessError'
 
 ### UTF-8 helpers
 
-The text scanners of the library are public so that a program scanning a `String` by byte steps by the same rule.
+The text scanners of the library are public so that a program scanning a `String`, or bytes, steps by the same rule.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
@@ -7863,6 +7931,10 @@ The text scanners of the library are public so that a program scanning a `String
 | `utf8ByteLengthAt(s String, pos BytePos)` | `ByteWidth`, 1 to 4 | The width `utf8SequenceWidth` gives, and 1 where it gives 0, so a scan that steps by it moves past a malformed byte alone. |
 | `utf8DecodeAt(s String, pos BytePos)` | `Codepoint` | The code point of the sequence that starts at `pos`, and U+FFFD for a byte that starts no well-formed sequence, for which `utf8SequenceWidth` is 0. |
 | `utf8AppendCodepoint(codepoint Codepoint, mutates out ByteArray)` | — | Appends the UTF-8 encoding of `codepoint` to `out`. A surrogate (U+D800 to U+DFFF) has no encoding and panics. |
+| `utf8DecodeBytes(bytes ArrayView with Byte, at Count)` | `(Codepoint, Utf8SequenceWidth)` | The code point of the sequence that starts at the byte `at` of `bytes`, and its width. Where no well-formed sequence starts there, at or past the end among those places, U+FFFD of width 0, which tells it from a U+FFFD that the bytes hold. |
+| `utf8SubpartWidth(bytes ArrayView with Byte, at Count)` | `Utf8SequenceWidth` | The bytes from `at` that one U+FFFD stands for where ill-formed text is repaired (Unicode's maximal subpart): those that begin a well-formed sequence which the next byte does not go on with, 1 for a byte that starts none, the whole width of a well-formed one, and 0 at or past the end. |
+| `utf8CharacterStart(bytes ArrayView with Byte, at Count)` | `Count` | The start of the well-formed sequence that the byte `at` lies in, and `at` where it lies in none, or at or past the end. |
+| `utf8IsWellFormed(bytes ArrayView with Byte)` | `bool` | Whether `bytes` is well-formed UTF-8. A run of ASCII is read a word at a time. |
 
 | Name | Definition |
 |------|------------|
@@ -11047,6 +11119,28 @@ end 'main'
 ```stdout
 0.0 1.0 3.0 1024.0
 0.7853981633974483 true
+```
+
+## Bits
+
+`Bits` counts the bits of a 64-bit word and rotates it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Bits.leadingZeros(word Word64)` | `WordBitCount` | The 0 bits above the highest 1 bit, and 64 for 0: 63 less it is the place of that bit. |
+| `Bits.trailingZeros(word Word64)` | `WordBitCount` | The 0 bits below the lowest 1 bit, which is the place of that bit, and 64 for 0. |
+| `Bits.ones(word Word64)` | `WordBitCount` | The 1 bits. |
+| `Bits.rotateLeft(word Word64, by Count)` | `Word64` | `word` with its bits moved `by` places toward the highest, those past it coming in at the lowest; `by` counts round the word. |
+
+```maxon
+function main() returns ExitCode
+	print("{Bits.leadingZeros(1)} {Bits.trailingZeros(8)} {Bits.ones(255)} {Bits.rotateLeft(0x8000000000000000, by: 1)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+63 3 8 1
 ```
 
 ## Primitive Extensions

@@ -151,7 +151,7 @@ export type ZstdReader uses Source where Source implements ByteSource
 			try self.needs(size)
 			let stop = plus(at, other: size)
 			if kind == 0 'raw'
-				copyBytes(window, to: from, bytes: raw, first: at, count: size)
+				placePart(window, at: from, bytes: raw, first: at, count: size)
 				written = plus(from, other: size)
 			end 'raw' else 'compressed'
 				var body = ByteArray.create(plus(size, other: padding), zeroed: false)
@@ -173,11 +173,11 @@ export type ZstdReader uses Source where Source implements ByteSource
 
 	// makeRoom makes the window hold one more block, and leaves out what no match reaches any more once that is as much as the rest.
 	function makeRoom(mutates self)
-		let wanted = plus(plus(written, other: mostBlock), other: spill)
+		let wanted = plus(written, other: mostBlock)
 		if wanted <= window.count() then return
 		if written > plus(windowSize, other: max(windowSize, mostBlock)) 'slide'
 			let from = try written - windowSize otherwise 0
-			copyBytes(window, to: 0, bytes: window.clone(), first: from, count: windowSize)
+			try ByteCopy.within(window, from: from, to: 0, count: windowSize) otherwise panic("ZstdReader.makeRoom: the window holds what it keeps")
 			written = windowSize
 			given = windowSize
 			return
@@ -193,21 +193,3 @@ end 'ZstdReader'
 
 extension ZstdReader implements ByteSource
 end 'ZstdReader'
-
-// spill is how many bytes a copy may write past its end.
-let spill = 32 as Count
-
-// copyBytes copies bytes a word at a time, and so may write some past the last.
-function copyBytes(mutates out ByteArray, to Count, bytes ByteArray, first Count, count Count)
-	var done = 0 as Count
-	while done < count 'words'
-		let from = plus(first, other: done)
-		if plus(from, other: 8) > bytes.count() or plus(plus(to, other: done), other: 8) > out.count() 'end'
-			try out.set(plus(to, other: done), value: try bytes.get(from) otherwise panic("copyBytes: a byte to copy")) otherwise panic("copyBytes: room for each byte")
-			done = plus(done, other: 1)
-			continue 'words'
-		end 'end'
-		try out.writeWord64(plus(to, other: done), value: wordAt(bytes, at: from)) otherwise panic("copyBytes: room for a word")
-		done = plus(done, other: 8)
-	end 'words'
-end 'copyBytes'

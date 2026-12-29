@@ -29,6 +29,7 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `File.info(path FilePath)` | `FileInfo` | `FileAccessError` | Size, timestamps and attributes, from one OS call. |
 | `File.mode(path FilePath)` | `FileMode` | `FileAccessError` | The kind (a `FileKind`) and the permission bits (`FilePermissions`) of the file, of what a symbolic link or a junction names, as Go's `os.Stat` reads them. |
 | `File.linkMode(path FilePath)` | `FileMode` | `FileAccessError` | The same, of a symbolic link or a junction itself, as Go's `os.Lstat` reads them. |
+| `File.device(path FilePath)` | `FileDevice` | `FileAccessError` | The device that holds the file, of what a symbolic link or a junction names: `st_dev` on Linux and macOS, and on Windows the serial number of the volume. Two files with different devices are on different file systems. |
 | `File.setTimes(path FilePath, accessedTime: Timestamp, modifiedTime: Timestamp)` | — | `FileAccessError` | Set the times the file was last read and last written, to the file system's resolution, as Go's `os.Chtimes`. |
 
 ### Types

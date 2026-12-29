@@ -1,0 +1,74 @@
+/// Percent-encoding (RFC 3986 §2.1): a byte written as `%` and two hex digits.
+/// @category Networking
+
+/// Why `PercentEncoding.decode` refused bytes: the `%` at `at` is not followed by two hex digits.
+public union PercentDecodeError implements Error
+	invalidEscape(at Count)
+end 'PercentDecodeError'
+
+/// Whether `PercentEncoding.encode` writes a byte as it is.
+public typealias PercentKept = function(Byte) returns bool
+
+let PercentHexDigits = "0123456789ABCDEF"
+
+let PercentHexBase = 16
+
+public type PercentEncoding
+	/// `path` as the path of a URL has it: the unreserved characters, the sub-delimiters, `:`, `@` and `/` as they are, and
+	/// every other byte percent-encoded, a `%` and each byte of a character that is not ASCII among them.
+	public static function encodePath(path String) returns String
+		return PercentEncoding.encode(path.toByteArray(), keeping: function(byte) gives urlIsComponentByte(byte, extra: PathExtraBytes))
+	end 'encodePath'
+
+	/// `bytes` with each byte that `keeping` refuses percent-encoded, for a part of an address whose rules are not a
+	/// path's. `keeping` is to refuse `%`, so that the text decodes to `bytes`.
+	public static function encode(bytes ArrayView with Byte, keeping PercentKept) returns String
+		var out = ByteArray.create(0)
+		for byte in bytes 'bytes'
+			if keeping(byte) 'kept'
+				out.push(byte)
+				continue 'bytes'
+			end 'kept'
+			PercentEncoding.appendEscape(byte, into: out)
+		end 'bytes'
+		return String.from(out)
+	end 'encode'
+
+	/// Append the escape of `byte`, `%` and two uppercase hex digits, to `into`.
+	public static function appendEscape(byte Byte, mutates into ByteArray)
+		into.push(UrlPercentByte)
+		into.push(PercentHexDigits.byteAt((byte as Count) / PercentHexBase))
+		into.push(PercentHexDigits.byteAt((byte as Count) mod PercentHexBase))
+	end 'appendEscape'
+
+	/// The bytes that `bytes` spells: each percent escape as its byte and every other byte, `+` among them, as it is. Throws
+	/// `invalidEscape` where a `%` is not followed by two hex digits.
+	public static function decode(bytes ArrayView with Byte) returns ByteArray throws PercentDecodeError
+		var out = ByteArray.create(0)
+		let count = bytes.count()
+		var at = 0 as Count
+		while at < count 'bytes'
+			let byte = bytes.get(at)
+			if byte != UrlPercentByte 'asItIs'
+				out.push(byte)
+				at = at + 1
+				continue 'bytes'
+			end 'asItIs'
+			let high = try escapedDigit(bytes, escape: at, place: 1)
+			let low = try escapedDigit(bytes, escape: at, place: 2)
+			out.push((high * PercentHexBase + low) as Byte)
+			at = at + UrlPercentTripletBytes
+		end 'bytes'
+		return out
+	end 'decode'
+end 'PercentEncoding'
+
+// escapedDigit is the value of the hex digit at a place of the escape that starts at `escape`.
+function escapedDigit(bytes ArrayView with Byte, escape Count, place Count) returns UrlHexDigitValue throws PercentDecodeError
+	let at = try escape + place otherwise panic("escapedDigit: a place in an escape")
+	let byte = try bytes.get(at) otherwise throw PercentDecodeError.invalidEscape(escape)
+	return match urlHexDigitOf(byte) 'reading'
+		value(digit) gives digit
+		notAHexDigit throws PercentDecodeError.invalidEscape(escape)
+	end 'reading'
+end 'escapedDigit'

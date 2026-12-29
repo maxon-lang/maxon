@@ -1,0 +1,105 @@
+// The UTF-8 of runs of bytes: decoding, the maximal subpart of ill-formed text, the start of a character and the check of a
+// whole run.
+
+function requireText(text String, expected String)
+	if text != expected then panic("'{text}' is not '{expected}'")
+end 'requireText'
+
+function decodedAt(bytes ByteArray, at Count) returns String
+	let (codepoint, width) = utf8DecodeBytes(bytes, at: at)
+	return "{codepoint as Count}:{width}"
+end 'decodedAt'
+
+function subpartAt(bytes ByteArray, at Count) returns String
+	return "{utf8SubpartWidth(bytes, at: at)}"
+end 'subpartAt'
+
+function startsOf(bytes ByteArray) returns String
+	var out = ""
+	for at in 0 upto bytes.count() + 2 'places'
+		out = "{out}{utf8CharacterStart(bytes, at: at)} "
+	end 'places'
+	return out
+end 'startsOf'
+
+test 'a well-formed sequence of each width decodes to its code point'
+	let bytes = "aé€😀".toByteArray()
+	requireText(decodedAt(bytes, at: 0), expected: "97:1")
+	requireText(decodedAt(bytes, at: 1), expected: "233:2")
+	requireText(decodedAt(bytes, at: 3), expected: "8364:3")
+	requireText(decodedAt(bytes, at: 6), expected: "128512:4")
+	requireText(decodedAt(bytes, at: 10), expected: "65533:0")
+	requireText(decodedAt(bytes, at: u64.max), expected: "65533:0")
+end 'a well-formed sequence of each width decodes to its code point'
+
+test 'a malformed byte is told from a U+FFFD that the bytes hold'
+	requireText(decodedAt(b"\xEF\xBF\xBD", at: 0), expected: "65533:3")
+	requireText(decodedAt(b"\xFF", at: 0), expected: "65533:0")
+	requireText(decodedAt(b"\x80", at: 0), expected: "65533:0")
+end 'a malformed byte is told from a U+FFFD that the bytes hold'
+
+test 'overlong forms, surrogates, values past the last and cut sequences are refused'
+	for bytes in [b"\xC0\xAF", b"\xC1\xBF", b"\xE0\x80\x80", b"\xF0\x80\x80\x80", b"\xED\xA0\x80", b"\xED\xBF\xBF", b"\xF4\x90\x80\x80", b"\xF5\x80\x80\x80", b"\xC2", b"\xE2\x82", b"\xF0\x9F\x98", b"\xC2\x41"] 'refused'
+		let (_, width) = utf8DecodeBytes(bytes, at: 0)
+		if width != 0 or utf8IsWellFormed(bytes) then panic("a sequence led by {try bytes.get(0) otherwise panic("a lead")} is taken")
+	end 'refused'
+	for bytes in [b"\xC2\x80", b"\xDF\xBF", b"\xE0\xA0\x80", b"\xED\x9F\xBF", b"\xEE\x80\x80", b"\xF0\x90\x80\x80", b"\xF4\x8F\xBF\xBF"] 'taken'
+		if not utf8IsWellFormed(bytes) then panic("a sequence led by {try bytes.get(0) otherwise panic("a lead")} is refused")
+	end 'taken'
+end 'overlong forms, surrogates, values past the last and cut sequences are refused'
+
+test 'the subpart of an ill-formed sequence is the bytes that begin one'
+	requireText(subpartAt(b"\xE2\x82", at: 0), expected: "2")
+	requireText(subpartAt(b"\xE2\x82A", at: 0), expected: "2")
+	requireText(subpartAt(b"\xF0\x9F\x98", at: 0), expected: "3")
+	requireText(subpartAt(b"\xE0\x80\x80", at: 0), expected: "1")
+	requireText(subpartAt(b"\xED\xA0\x80", at: 0), expected: "1")
+	requireText(subpartAt(b"\xC0\x80", at: 0), expected: "1")
+	requireText(subpartAt(b"\x80", at: 0), expected: "1")
+	requireText(subpartAt(b"\xE2\x82\xAC", at: 0), expected: "3")
+	requireText(subpartAt(b"a", at: 0), expected: "1")
+	requireText(subpartAt(b"a", at: 1), expected: "0")
+	requireText(subpartAt(b"", at: 0), expected: "0")
+end 'the subpart of an ill-formed sequence is the bytes that begin one'
+
+test 'a character starts at its lead, and a byte of no sequence at itself'
+	requireText(startsOf("a€b".toByteArray()), expected: "0 1 1 1 4 5 6 ")
+	requireText(startsOf("😀".toByteArray()), expected: "0 0 0 0 4 5 ")
+	// A continuation byte past a sequence, a cut one and one with no lead.
+	requireText(startsOf(b"\xC3\xA9\x80"), expected: "0 0 2 3 4 ")
+	requireText(startsOf(b"\xE2\x82"), expected: "0 1 2 3 ")
+	requireText(startsOf(b"\x80\x80\x80\x80"), expected: "0 1 2 3 4 5 ")
+	requireText(startsOf(b""), expected: "0 1 ")
+end 'a character starts at its lead, and a byte of no sequence at itself'
+
+test 'a run is checked past a word boundary wherever the ill-formed byte lies'
+	if not utf8IsWellFormed(b"") then panic("no bytes are refused")
+	for length in 1 to 24 'lengths'
+		var bytes = ByteArray.filled(length, value: 0x61)
+		if not utf8IsWellFormed(bytes) then panic("{length} letters are refused")
+		for at in 0 upto length 'places'
+			var bad = bytes.clone()
+			try bad.set(at, value: 0xFF) otherwise panic("utf8.maxtest: a place in the bytes")
+			if utf8IsWellFormed(bad) then panic("a 0xFF at {at} of {length} bytes is taken")
+		end 'places'
+	end 'lengths'
+	let long = "abcdefgéabcdefgh€abc😀".toByteArray()
+	if not utf8IsWellFormed(long) then panic("characters between words are refused")
+	let cut = "abcdefghé".toByteArray()
+	if utf8IsWellFormed(try cut.slice(0, endIndex: 9) otherwise panic("utf8.maxtest: a slice")) then panic("a cut character is taken")
+end 'a run is checked past a word boundary wherever the ill-formed byte lies'
+
+test 'a slice is checked as its own bytes'
+	let bytes = "éé".toByteArray()
+	if not utf8IsWellFormed(try bytes.slice(2, endIndex: 4) otherwise panic("utf8.maxtest: a slice")) then panic("a whole character is refused")
+	if utf8IsWellFormed(try bytes.slice(1, endIndex: 3) otherwise panic("utf8.maxtest: a slice")) then panic("two halves are taken")
+end 'a slice is checked as its own bytes'
+
+test 'an appended code point reads back'
+	for number in [0, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF] 'numbers'
+		var bytes = ByteArray.create(0)
+		utf8AppendCodepoint(number as Codepoint, out: bytes)
+		let (codepoint, width) = utf8DecodeBytes(bytes, at: 0)
+		if (codepoint as Count) != (number as Count) or (width as Count) != bytes.count() then panic("{number} reads back as {codepoint as Count} of width {width}")
+	end 'numbers'
+end 'an appended code point reads back'

@@ -1781,3 +1781,34 @@ end 'main'
 https example.com 8080 /a/b q=1 https://user@example.com:8080/a/b?q=1#top
 http://a/b/g no host
 ```
+
+## PercentEncoding
+
+`PercentEncoding` writes bytes as RFC 3986's percent-encoding, `%` and two uppercase hex digits, and reads it back.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `PercentEncoding.encodePath(path String)` | `String` | — | `path` as the path of a URL has it: the unreserved characters, the sub-delimiters, `:`, `@` and `/` as they are, and every other byte percent-encoded. |
+| `PercentEncoding.encode(bytes ArrayView with Byte, keeping PercentKept)` | `String` | — | `bytes` with each byte that `keeping` refuses percent-encoded. `keeping` is to refuse `%`, so that the text decodes to `bytes`. |
+| `PercentEncoding.appendEscape(byte Byte, mutates into ByteArray)` | — | — | Appends the escape of `byte` to `into`. |
+| `PercentEncoding.decode(bytes ArrayView with Byte)` | `ByteArray` | `PercentDecodeError` | The bytes that `bytes` spells: each escape as its byte and every other byte, `+` among them, as it is. |
+
+### PercentDecodeError
+
+| `PercentDecodeError` case | When |
+|---------------------------|------|
+| `invalidEscape(at Count)` | The `%` at `at` is not followed by two hex digits. |
+
+```maxon
+function main() returns ExitCode
+	let encoded = PercentEncoding.encodePath("/a b/50%/é")
+	let decoded = try PercentEncoding.decode(encoded.toByteArray()) otherwise return 1
+	print("{encoded}\n{String.from(decoded)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+/a%20b/50%25/%C3%A9
+/a b/50%/é
+```

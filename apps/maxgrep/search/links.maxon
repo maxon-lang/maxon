@@ -56,37 +56,14 @@ function withSystem(format String) returns String
 	if not format.contains("\{host\}") and not format.contains("\{wslprefix\}") then return format.clone()
 	let distribution = try Process.environmentVariable("WSL_DISTRO_NAME") otherwise ""
 	let prefix = "" if distribution.isEmpty() or FilePath.separator() != "/" else "wsl$/{distribution}"
-	return format.replace("\{host\}", with: hostName()).replace("\{wslprefix\}", with: prefix)
+	return format.replace("\{host\}", with: try Process.hostname() otherwise "").replace("\{wslprefix\}", with: prefix)
 end 'withSystem'
-
-function hostName() returns String
-	let kept = try File.readText(FilePath from "/proc/sys/kernel/hostname") otherwise ""
-	if not kept.isEmpty() then return kept.trim().clone()
-	for name in ["COMPUTERNAME", "HOSTNAME"] 'names'
-		let value = try Process.environmentVariable(name) otherwise ""
-		if not value.isEmpty() then return value
-	end 'names'
-	return ""
-end 'hostName'
 
 // encodedPath is an absolute path as an address has it: / between names and before the first, and what an address gives a meaning, or
 // no terminal takes, in hexadecimal.
 function encodedPath(path String) returns String
-	var out = ByteArray.create(0)
-	let isWindows = FilePath.separator() == "\\"
-	if isWindows then out.push(0x2F)
-	for byte in path.toByteArray() 'bytes'
-		if isWindows and byte == 0x5C 'separator'
-			out.push(0x2F)
-			continue 'bytes'
-		end 'separator'
-		if isPlainInAddress(byte) 'plain'
-			out.push(byte)
-			continue 'bytes'
-		end 'plain'
-		out.append("%{byte:02X}".toByteArray())
-	end 'bytes'
-	return String.from(out)
+	let named = "/{FilePath.toSlash(path)}" if FilePath.separator() == "\\" else path.clone()
+	return PercentEncoding.encode(named.toByteArray(), keeping: isPlainInAddress)
 end 'encodedPath'
 
 function isPlainInAddress(byte Byte) returns bool

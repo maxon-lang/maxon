@@ -36,6 +36,23 @@ let QuotesAroundBytes = 2
 
 let EscapeLeadBytes = 2
 
+/// An integer `Strconv.appendInt` writes.
+public typealias SignedDecimal = int(i64.min to i64.max)
+
+let DecimalBase = 10
+
+let DigitZero = 0x30
+
+// The digits of a word's bytes are appended at once.
+let DigitsPerWord = 8
+
+let PastWordOfDigits = 100000000
+
+// The bytes of a word that still have room above them.
+let WordOfDigitsLeft = 0x00FFFFFFFFFFFFFF
+
+let MinusSign = 0x2D
+
 public type Strconv
 	/// `text` between double quotes as Go's `strconv.Quote` writes it. A `"` or a `\` gets a backslash; a codepoint that
 	/// prints (`Unicode.isPrint`) is kept; BEL, BS, FF, LF, CR, HT and VT are `\a \b \f \n \r \t \v`; any other control
@@ -65,6 +82,35 @@ public type Strconv
 		end 'eachSequence'
 		into.push(QuoteByte.doubleQuote)
 	end 'appendQuote'
+
+	/// The decimal digits of `value`, with `-` ahead of them where it is below 0, written after the bytes of `into`, with no
+	/// String made.
+	public static function appendInt(value SignedDecimal, mutates into ByteArray)
+		if value >= 0 'positive'
+			Strconv.appendUint(value as Count, into: into)
+			return
+		end 'positive'
+		into.push(MinusSign)
+		// The magnitude of the least integer is one past the greatest, so it is taken one short and added back as a count.
+		let short = 0 - (value + 1)
+		Strconv.appendUint((short as Count) + 1, into: into)
+	end 'appendInt'
+
+	/// The decimal digits of `value` written after the bytes of `into`, with no String made.
+	public static function appendUint(value Count, mutates into ByteArray)
+		if value >= PastWordOfDigits then Strconv.appendUint(value / PastWordOfDigits, into: into)
+		// The digits are put in a word, the first in the lowest byte, all eight of them where more come before these.
+		var rest = value mod PastWordOfDigits
+		var word = 0 as Count
+		var count = 0 as Count
+		while rest > 0 or count == 0 or (value >= PastWordOfDigits and count < DigitsPerWord) 'digits'
+			word = ((word and WordOfDigitsLeft) shl 8) or (DigitZero + rest mod DecimalBase)
+			rest = rest / DecimalBase
+			count = try count + 1 otherwise panic("Strconv.appendUint: a digit of a word")
+		end 'digits'
+		into.appendWord64(word as Word64)
+		into.truncate(try into.count() - (DigitsPerWord - count) otherwise panic("Strconv.appendUint: the word just written"))
+	end 'appendUint'
 
 	/// `rune` between single quotes as Go's `strconv.QuoteRune` writes it: escaped as `quote` escapes a codepoint, with
 	/// `'` in place of `"` as the quote that gets a backslash. A surrogate, which is no Unicode scalar value, is written as

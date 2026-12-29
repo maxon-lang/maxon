@@ -319,13 +319,16 @@ true true
 ## Strconv
 
 `Strconv` writes text between quotes with Go's escapes, as Go's `strconv` package quotes a string or a rune: the form
-Go's `%q` prints and a Go program reads back. It is not the quoting of a Maxon literal, which `"{text:q}"` writes.
+Go's `%q` prints and a Go program reads back. It is not the quoting of a Maxon literal, which `"{text:q}"` writes. It
+also appends an integer in decimal to bytes.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `Strconv.quote(text String)` | `String` | `text` between double quotes, as Go's `strconv.Quote` writes it. |
 | `Strconv.appendQuote(text String, mutates into ByteArray)` | — | The same, written after the bytes of `into` with no String made, as Go's `strconv.AppendQuote`. |
 | `Strconv.quoteRune(rune Codepoint)` | `String` | `rune` between single quotes, as Go's `strconv.QuoteRune` writes it. A surrogate is written as U+FFFD. |
+| `Strconv.appendInt(value SignedDecimal, mutates into ByteArray)` | — | The decimal digits of `value`, with `-` ahead of them where it is below 0, written after the bytes of `into` with no String made, as Go's `strconv.AppendInt`. |
+| `Strconv.appendUint(value Count, mutates into ByteArray)` | — | The same of a count, as Go's `strconv.AppendUint`. |
 
 What each codepoint is written as:
 

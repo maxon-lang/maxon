@@ -1,0 +1,106 @@
+// The copies of runs of bytes: every overlap, the edges of the array, and runs long enough for the runtime's long copy.
+
+function numbered(count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for i in 0 upto count 'bytes'
+		bytes.push((i mod 251) as Byte)
+	end 'bytes'
+	return bytes
+end 'numbered'
+
+function place(base Count, past Count) returns Count
+	return try base + past otherwise panic("ByteCopy.maxtest: a place of a short run")
+end 'place'
+
+// moved is what a copy of count bytes from from to to gives, a byte at a time out of the source as it was.
+function moved(bytes ByteArray, from Count, to Count, count Count) returns ByteArray
+	var out = bytes.clone()
+	for i in 0 upto count 'bytes'
+		let byte = try bytes.get(place(from, past: i)) otherwise panic("ByteCopy.maxtest: the run lies inside")
+		try out.set(place(to, past: i), value: byte) otherwise panic("ByteCopy.maxtest: the run lies inside")
+	end 'bytes'
+	return out
+end 'moved'
+
+// repeated is what a match of count bytes distance back from at gives, a byte at a time.
+function repeated(bytes ByteArray, at Count, distance Count, count Count) returns ByteArray
+	var out = bytes.clone()
+	for i in 0 upto count 'bytes'
+		let written = place(at, past: i)
+		let back = try written - distance otherwise panic("ByteCopy.maxtest: the distance is not above at")
+		let byte = try out.get(back) otherwise panic("ByteCopy.maxtest: the run lies inside")
+		try out.set(written, value: byte) otherwise panic("ByteCopy.maxtest: the run lies inside")
+	end 'bytes'
+	return out
+end 'repeated'
+
+test 'a move within an array is as through a copy, for every overlap'
+	let source = numbered(400)
+	for from in [0, 1, 7, 100, 200, 250] 'from'
+		for to in [0, 1, 7, 8, 99, 100, 101, 201, 249] 'to'
+			for count in [0, 1, 8, 63, 65, 150] 'count'
+				var bytes = source.clone()
+				try ByteCopy.within(bytes, from: from, to: to, count: count) otherwise panic("{count} from {from} to {to} is refused")
+				if bytes != moved(source, from: from, to: to, count: count) then panic("{count} from {from} to {to}")
+			end 'count'
+		end 'to'
+	end 'from'
+end 'a move within an array is as through a copy, for every overlap'
+
+test 'a match repeats what lies before it'
+	let source = numbered(600)
+	for distance in [1, 2, 3, 7, 8, 9, 64, 100] 'distance'
+		for count in [0, 1, 2, 5, 8, 9, 63, 65, 128, 300] 'count'
+			var bytes = source.clone()
+			try ByteCopy.repeatBack(bytes, at: 100, distance: distance, count: count) otherwise panic("{count} from {distance} back is refused")
+			if bytes != repeated(source, at: 100, distance: distance, count: count) then panic("{count} from {distance} back")
+		end 'count'
+	end 'distance'
+end 'a match repeats what lies before it'
+
+test 'a copy from another array or a view writes over the bytes'
+	var into = b"0123456789".clone()
+	try ByteCopy.copy(b"abc", into: into, at: 0) otherwise panic("there is room")
+	try ByteCopy.copy(try b"xyzw".slice(1, endIndex: 3) otherwise panic("a slice"), into: into, at: 8) otherwise panic("there is room")
+	try ByteCopy.copy(b"", into: into, at: 10) otherwise panic("an empty run at the end")
+	if into != b"abc34567yz" then panic("the copies wrote '{String.from(into)}'")
+	let long = numbered(200)
+	var room = ByteArray.create(210, zeroed: true)
+	try ByteCopy.copy(long, into: room, at: 10) otherwise panic("there is room")
+	if (try room.slice(10, endIndex: 210) otherwise panic("a slice")).toArray() != long then panic("a long copy")
+	var none = ByteArray.create(0)
+	try ByteCopy.copy(b"", into: none, at: 0) otherwise panic("nothing into nothing")
+	try ByteCopy.within(none, from: 0, to: 0, count: 0) otherwise panic("nothing within nothing")
+	if none.count() != 0 then panic("nothing became {none.count()} bytes")
+end 'a copy from another array or a view writes over the bytes'
+
+function withinRefused(mutates bytes ByteArray, from Count, to Count, count Count) returns bool
+	try ByteCopy.within(bytes, from: from, to: to, count: count) otherwise return true
+	return false
+end 'withinRefused'
+
+function repeatRefused(mutates bytes ByteArray, at Count, distance Count, count Count) returns bool
+	try ByteCopy.repeatBack(bytes, at: at, distance: distance, count: count) otherwise return true
+	return false
+end 'repeatRefused'
+
+function copyRefused(source ByteArray, mutates into ByteArray, at Count) returns bool
+	try ByteCopy.copy(source, into: into, at: at) otherwise return true
+	return false
+end 'copyRefused'
+
+test 'a run outside the array is refused and nothing is written'
+	var bytes = b"abcdef".clone()
+	let left = bytes.clone()
+	if not withinRefused(bytes, from: 4, to: 0, count: 3) then panic("a source past the end")
+	if not withinRefused(bytes, from: 0, to: 4, count: 3) then panic("a target past the end")
+	if not withinRefused(bytes, from: 7, to: 0, count: 0) then panic("an empty run past the end")
+	if not withinRefused(bytes, from: 1, to: 0, count: u64.max) then panic("a count that wraps")
+	if not withinRefused(bytes, from: u64.max, to: 0, count: 1) then panic("a place that wraps")
+	if not repeatRefused(bytes, at: 4, distance: 1, count: 3) then panic("a match past the end")
+	if not repeatRefused(bytes, at: 3, distance: 4, count: 1) then panic("a distance before the start")
+	if not repeatRefused(bytes, at: 3, distance: 0, count: 1) then panic("a distance of 0")
+	if not copyRefused(b"xy", into: bytes, at: 5) then panic("a copy past the end")
+	if not copyRefused(b"abcdefg", into: bytes, at: 0) then panic("a source longer than the array")
+	if bytes != left then panic("a refused run wrote '{String.from(bytes)}'")
+end 'a run outside the array is refused and nothing is written'

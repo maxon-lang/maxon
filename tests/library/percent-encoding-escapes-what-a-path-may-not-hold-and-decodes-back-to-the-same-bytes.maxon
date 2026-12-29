@@ -1,0 +1,44 @@
+// PercentEncoding writes a path with what it may not hold as %XX, encodes by a rule of the caller, and decodes either case
+// of hex digit; a % with no two digits after it is refused where it stands.
+//> /a-b.c_d~e/f:g@h/!$&'()*+,;=
+//> /a%20b%3Fc%23d%25e%5Bf%5D
+//> /%C3%A9%00
+//> empty: ''
+//> %61%20%62
+//> a b?c?+
+//> é
+//> 00 ff
+//> refused at 0 2 0 0 3
+//> every byte comes back: true
+
+function decodedText(text String) returns String
+	let bytes = try PercentEncoding.decode(text.toByteArray()) otherwise (error) 'refused'
+		return match error 'why'
+			invalidEscape(at) gives "{at}"
+		end 'why'
+	end 'refused'
+	return String.from(bytes)
+end 'decodedText'
+
+function main() returns ExitCode
+	print("{PercentEncoding.encodePath("/a-b.c_d~e/f:g@h/!$&'()*+,;=")}\n")
+	print("{PercentEncoding.encodePath("/a b?c#d%e[f]")}\n")
+	print("{PercentEncoding.encodePath("/é\0")}\n")
+	print("empty: '{PercentEncoding.encodePath("")}{PercentEncoding.encode(b"", keeping: function(byte) gives byte == 0)}{decodedText("")}'\n")
+	print("{PercentEncoding.encode(b"a b", keeping: function(byte) gives byte >= 0x80)}\n")
+	print("{decodedText("a%20b%3fc%3F+")}\n")
+	print("{decodedText("%C3%A9")}\n")
+	let ends = try PercentEncoding.decode("%00%ff".toByteArray()) otherwise panic("two escapes")
+	let first = try ends.get(0) otherwise panic("a byte")
+	let second = try ends.get(1) otherwise panic("a byte")
+	print("{first:02x} {second:02x}\n")
+	print("refused at {decodedText("%")} {decodedText("ab%4")} {decodedText("%4g")} {decodedText("%%41")} {decodedText("%41%")}\n")
+	var bytes = ByteArray.create(0)
+	for number in 0 upto 256 'bytes'
+		bytes.push(number as Byte)
+	end 'bytes'
+	let encoded = PercentEncoding.encode(bytes, keeping: function(byte) gives byte == 0x41)
+	let back = try PercentEncoding.decode(encoded.toByteArray()) otherwise panic("what it encoded")
+	print("every byte comes back: {back == bytes}\n")
+	return 0
+end 'main'

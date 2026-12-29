@@ -47,11 +47,11 @@ end 'main'
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
 | [Text](/docs/stdlib/text/#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, ByteSearch, Markdown |
-| [Collections](/docs/stdlib/collections/#array) | Array, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
+| [Collections](/docs/stdlib/collections/#array) | Array, ByteCopy, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](/docs/stdlib/io/#file) | File, Link, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
-| [Network](/docs/stdlib/network/#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
+| [Network](/docs/stdlib/network/#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL, PercentEncoding |
 | [Data](/docs/stdlib/data/#json) | Json, Base64, Hex, Compression, Archives, Pem, Der, Key material, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
-| [System](/docs/stdlib/runtime/#clock) | Clock, Scheduler, HeapStats, Reply, Random, RandomSource, SeededRandom, Math, Primitive Extensions, Foreign |
+| [System](/docs/stdlib/runtime/#clock) | Clock, Scheduler, HeapStats, Reply, Random, RandomSource, SeededRandom, Math, Bits, Primitive Extensions, Foreign |
 | [Testing](/docs/stdlib/testing/) | Testing |
 | [Build](/docs/stdlib/build/) | Build |
 
@@ -140,6 +140,10 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `SpecValues`, `SpecFields`, `SpecVectors` | `Array with SpecValue`, `Array with SpecField`, `Array with SpecVector` | Testing |
 | `SpecInteger` | `int(i64.min to i64.max)` — a whole number that a vector's argument holds | Testing |
 | `SpecTextRewrite` | `function(String) returns String` — a rewrite of the texts of a vector | Testing |
+| `SignedDecimal` | `int(i64.min to i64.max)` — an integer `Strconv.appendInt` writes | Strconv |
+| `FileDevice` | `int(0 to u64.max)` — what tells one file system from another | File |
+| `PercentKept` | `function(Byte) returns bool` — whether `PercentEncoding.encode` writes a byte as it is | PercentEncoding |
+| `WordBitCount` | `int(0 to 64)` | Bits |
 
 `Byte` and `BytePos` are declared once, in `String` (see the table above). `BytePos`, `GraphemeIndex`,
 `JsonNodeId` and `Count` implement `ElementIndex`; `EntryCount` implements `Count`; and `MemberCount` implements `EntryCount`. So each indexes an

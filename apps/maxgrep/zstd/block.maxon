@@ -121,11 +121,10 @@ type BlockDecoder
 		let first = head and 0xFF
 		let count = first if first < 128 else ((first - 128) shl 8) + ((head shr 8) and 0xFF) if first < 255 else ((head shr 8) and 0xFFFF) + 0x7F00
 		var next = plus(at, other: 1 if first < 128 else 2 if first < 255 else 3)
-		literals.appendWord64(0)
-		let held = try literals.count() - 8 otherwise 0
+		let held = literals.count()
 		if count == 0 'none'
 			if next != size then throw malformed("bytes after a block's end")
-			copyBytes(window, to: from, bytes: literals, first: 0, count: held)
+			placePart(window, at: from, bytes: literals, first: 0, count: held)
 			return plus(from, other: held)
 		end 'none'
 		let modes = (try bytes.get(next) otherwise 0) as Count
@@ -152,11 +151,11 @@ type BlockDecoder
 			let plain = try lengthOf(literalEntry, bases: literalBases, widths: literalBits, bits: bits, bytes: bytes)
 			let offset = try self.offsetOf(coded, plain: plain)
 			if plus(used, other: plain) > held or plus(out, other: plus(plain, other: matched)) > limit then throw malformed("a sequence past its block")
-			copyBytes(window, to: out, bytes: literals, first: used, count: plain)
+			placePart(window, at: out, bytes: literals, first: used, count: plain)
 			used = plus(used, other: plain)
 			out = plus(out, other: plain)
 			if offset > out or offset > plus(reach, other: mostBlock) then throw malformed("a match before its window")
-			copyMatch(window, to: out, offset: offset, count: matched)
+			try ByteCopy.repeatBack(window, at: out, distance: offset, count: matched) otherwise panic("BlockDecoder.runSequences: the match lies in the window")
 			out = plus(out, other: matched)
 			if i + 1 == count then break 'sequences'
 			literalState = nextState(literalEntry, bits: bits, bytes: bytes)
@@ -166,7 +165,7 @@ type BlockDecoder
 		if bits.place != 0 then throw malformed("sequences that do not use up their stream")
 		let rest = try held - used otherwise 0
 		if plus(out, other: rest) > limit then throw malformed("a block past its length")
-		copyBytes(window, to: out, bytes: literals, first: used, count: rest)
+		placePart(window, at: out, bytes: literals, first: used, count: rest)
 		return plus(out, other: rest)
 	end 'runSequences'
 
@@ -218,19 +217,3 @@ function lengthOf(entry Count, bases Counts, widths Counts, mutates bits Backwar
 	let width = (try widths.get(code) otherwise 0) and 31
 	return plus(base, other: bits.read(bytes, count: width as BitCount))
 end 'lengthOf'
-
-// copyMatch copies bytes from before a place to it, where the two may overlap.
-function copyMatch(mutates window ByteArray, to Count, offset Count, count Count)
-	let from = try to - offset otherwise panic("copyMatch: a match within the window")
-	var done = 0 as Count
-	while done < count 'bytes'
-		if offset >= 8 'word'
-			try window.writeWord64(plus(to, other: done), value: wordAt(window, at: plus(from, other: done))) otherwise panic("copyMatch: the window has room")
-			done = plus(done, other: 8)
-			continue 'bytes'
-		end 'word'
-		let byte = try window.get(plus(from, other: done)) otherwise panic("copyMatch: a byte of the window")
-		try window.set(plus(to, other: done), value: byte) otherwise panic("copyMatch: the window has room")
-		done = plus(done, other: 1)
-	end 'bytes'
-end 'copyMatch'

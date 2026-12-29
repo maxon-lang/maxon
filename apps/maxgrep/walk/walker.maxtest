@@ -1,0 +1,50 @@
+// A walk that stays on one file system.
+
+// directoriesRead is how many directories the walk of a directory goes into next, where it stays on a file system.
+function directoriesRead(root FilePath, stayOn FileDevice) returns Count
+	var chosen = settings.Settings.standard(1)
+	chosen.oneFileSystem = true
+	var surveyor = try Surveyor.make(freeze(chosen), types: freeze(Types.none())) otherwise panic("there are no globs to refuse")
+	let place = Place.make(root.clone(), shown: "", whole: "{slashed(root.path)}/", depth: 0, levels: Levels.create(0), above: FilePathArray.create(0), stayOn: Option.some(stayOn))
+	var listing = surveyor.read(place)
+	return listing.places.count()
+end 'directoriesRead'
+
+// foundBelow is the names, below the root, of the files that a walk of it gives.
+function foundBelow(root FilePath, oneFileSystem bool) returns StringArray
+	var chosen = settings.Settings.standard(1)
+	chosen.oneFileSystem = oneFileSystem
+	chosen.paths = StringArray from [root.path.clone()]
+	var surveyor = try Surveyor.make(freeze(chosen), types: freeze(Types.none())) otherwise panic("there are no globs to refuse")
+	var walker = Walker.make(surveyor)
+	var names = StringArray.create(0)
+	while true 'files'
+		let next = walker.next()
+		if not next.isSome() then break 'files'
+		let found = next.unwrap()
+		names.push(found.path.filename())
+	end 'files'
+	names.sort()
+	return names
+end 'foundBelow'
+
+test 'the directories of the root file system are walked'
+	let root = try Directory.createTemporary("maxgrep-walk-*") otherwise panic("no temporary directory")
+	try Directory.createAll(root.join("inner").join("deeper")) otherwise panic("cannot make the directories")
+	try File.writeText(root.join("top"), content: "x") otherwise panic("cannot write")
+	try File.writeText(root.join("inner").join("deeper").join("bottom"), content: "x") otherwise panic("cannot write")
+	Expect.isTrue(foundBelow(root, oneFileSystem: true) == StringArray from ["bottom", "top"])
+	Expect.isTrue(foundBelow(root, oneFileSystem: false) == StringArray from ["bottom", "top"])
+	_ = Directory.removeTree(root)
+end 'the directories of the root file system are walked'
+
+// The other device is one that nothing lies on, which needs no mount.
+test 'a directory of another device is left out, and one of the same device is not'
+	let root = try Directory.createTemporary("maxgrep-walk-*") otherwise panic("no temporary directory")
+	try Directory.createAll(root.join("inner")) otherwise panic("cannot make the directory")
+	let device = try File.device(root) otherwise panic("the directory has no device")
+	let other = try device + 1 otherwise 0
+	Expect.isTrue(directoriesRead(root, stayOn: device) == 1)
+	Expect.isTrue(directoriesRead(root, stayOn: other) == 0)
+	_ = Directory.removeTree(root)
+end 'a directory of another device is left out, and one of the same device is not'

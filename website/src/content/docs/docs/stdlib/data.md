@@ -159,7 +159,7 @@ end 'JsonAccessError'
 
 ### UTF-8 helpers
 
-The text scanners of the library are public so that a program scanning a `String` by byte steps by the same rule.
+The text scanners of the library are public so that a program scanning a `String`, or bytes, steps by the same rule.
 
 | Function | Returns | Description |
 |----------|---------|-------------|
@@ -167,6 +167,10 @@ The text scanners of the library are public so that a program scanning a `String
 | `utf8ByteLengthAt(s String, pos BytePos)` | `ByteWidth`, 1 to 4 | The width `utf8SequenceWidth` gives, and 1 where it gives 0, so a scan that steps by it moves past a malformed byte alone. |
 | `utf8DecodeAt(s String, pos BytePos)` | `Codepoint` | The code point of the sequence that starts at `pos`, and U+FFFD for a byte that starts no well-formed sequence, for which `utf8SequenceWidth` is 0. |
 | `utf8AppendCodepoint(codepoint Codepoint, mutates out ByteArray)` | — | Appends the UTF-8 encoding of `codepoint` to `out`. A surrogate (U+D800 to U+DFFF) has no encoding and panics. |
+| `utf8DecodeBytes(bytes ArrayView with Byte, at Count)` | `(Codepoint, Utf8SequenceWidth)` | The code point of the sequence that starts at the byte `at` of `bytes`, and its width. Where no well-formed sequence starts there, at or past the end among those places, U+FFFD of width 0, which tells it from a U+FFFD that the bytes hold. |
+| `utf8SubpartWidth(bytes ArrayView with Byte, at Count)` | `Utf8SequenceWidth` | The bytes from `at` that one U+FFFD stands for where ill-formed text is repaired (Unicode's maximal subpart): those that begin a well-formed sequence which the next byte does not go on with, 1 for a byte that starts none, the whole width of a well-formed one, and 0 at or past the end. |
+| `utf8CharacterStart(bytes ArrayView with Byte, at Count)` | `Count` | The start of the well-formed sequence that the byte `at` lies in, and `at` where it lies in none, or at or past the end. |
+| `utf8IsWellFormed(bytes ArrayView with Byte)` | `bool` | Whether `bytes` is well-formed UTF-8. A run of ASCII is read a word at a time. |
 
 | Name | Definition |
 |------|------------|

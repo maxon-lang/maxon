@@ -769,6 +769,28 @@ end 'main'
 0.7853981633974483 true
 ```
 
+## Bits
+
+`Bits` counts the bits of a 64-bit word and rotates it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Bits.leadingZeros(word Word64)` | `WordBitCount` | The 0 bits above the highest 1 bit, and 64 for 0: 63 less it is the place of that bit. |
+| `Bits.trailingZeros(word Word64)` | `WordBitCount` | The 0 bits below the lowest 1 bit, which is the place of that bit, and 64 for 0. |
+| `Bits.ones(word Word64)` | `WordBitCount` | The 1 bits. |
+| `Bits.rotateLeft(word Word64, by Count)` | `Word64` | `word` with its bits moved `by` places toward the highest, those past it coming in at the lowest; `by` counts round the word. |
+
+```maxon
+function main() returns ExitCode
+	print("{Bits.leadingZeros(1)} {Bits.trailingZeros(8)} {Bits.ones(255)} {Bits.rotateLeft(0x8000000000000000, by: 1)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+63 3 8 1
+```
+
 ## Primitive Extensions
 
 `int`, `float` and `bool` conform to the core interfaces, so they work as `Map` keys, `Set` elements, in

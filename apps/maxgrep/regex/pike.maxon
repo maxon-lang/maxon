@@ -144,7 +144,7 @@ function behindOf(bytes ByteArray, at Count, words ScalarSet, unicode bool) retu
 	if not unicode then return Beside.other
 	for length in 2 to 4 'lengths'
 		let first = try at - length otherwise return Beside.other
-		let (scalar, found) = decoded(bytes, at: first)
+		let (scalar, found) = utf8DecodeBytes(bytes, at: first)
 		if found as Count == length then return Beside.word if words.holds(scalar) else Beside.other
 	end 'lengths'
 	return Beside.other
@@ -154,25 +154,6 @@ function aheadOf(bytes ByteArray, at Count, words ScalarSet, unicode bool) retur
 	let beside = besideOf(try bytes.get(at) otherwise return Beside.edge)
 	if beside != Beside.beyondAscii then return beside
 	if not unicode then return Beside.other
-	let (scalar, length) = decoded(bytes, at: at)
+	let (scalar, length) = utf8DecodeBytes(bytes, at: at)
 	return Beside.word if length > 0 and words.holds(scalar) else Beside.other
 end 'aheadOf'
-
-typealias EncodedLength = int(0 to 4)
-
-// decoded is the character that starts at the place with the length of its UTF-8, 0 for bytes that spell none.
-export function decoded(bytes ByteArray, at Count) returns (Codepoint, EncodedLength)
-	let lead = (try bytes.get(at) otherwise return (0, 0)) as Count
-	if lead < 0x80 then return (scalarOf(lead), 1)
-	let length = 2 as EncodedLength if lead >= 0xC2 and lead <= 0xDF else 3 as EncodedLength if lead >= 0xE0 and lead <= 0xEF else 4 as EncodedLength if lead >= 0xF0 and lead <= 0xF4 else 0 as EncodedLength
-	if length == 0 then return (0, 0)
-	var scalar = lead and ((0x7F as Count) shr (length as Count))
-	for i in 1 upto length 'tail'
-		let byte = (try bytes.get(past(at, by: i as Count)) otherwise return (0, 0)) as Count
-		if (byte and 0xC0) != 0x80 then return (0, 0)
-		scalar = ((scalar and 0x1FFFFF) shl 6) or (byte and 63)
-	end 'tail'
-	let least = 0x80 as Count if length == 2 else 0x800 as Count if length == 3 else 0x10000 as Count
-	if scalar < least or scalar > 0x10FFFF or (scalar >= firstSurrogate and scalar <= lastSurrogate) then return (0, 0)
-	return (scalarOf(scalar), length)
-end 'decoded'

@@ -1146,6 +1146,57 @@ function entryBytesAppendStr(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	appendBytes(vm, b: b, more: from)
 end 'entryBytesAppendStr'
 
+// runInside is the byte array of argument 0, which a run of count bytes from at must lie inside: the library checked it.
+function runInside(mutates vm Vm, f ir.IrFunction, x ir.Instr, at Count, count Count, what String) returns Count throws Halt
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: what)
+	let length = collectionCount(vm, o: b)
+	if not roomInside(at, width: count, n: length) then throw trap(vm, message: "{what} of {count} bytes from {at} outside {length} of them")
+	return b
+end 'runInside'
+
+// writeRun writes bytes over those of the byte array b from at on, which it has room for.
+function writeRun(mutates vm Vm, b Count, at Count, bytes ByteArray) throws Halt
+	for (i, value) in bytes.enumerated() 'bytes'
+		try writeByte(vm, b: b, i: try at + (i as Count) otherwise panic("interp: a run of bytes past its room"), value: value)
+	end 'bytes'
+end 'writeRun'
+
+// entryBytesMoveWithin is rt.bytes.moveWithin (runtime/bytes.maxon's bytesMoveWithin).
+function entryBytesMoveWithin(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let count = countArg(vm, f: f, x: x, i: 3)
+	let what = "a move of bytes"
+	_ = try runInside(vm, f: f, x: x, at: countArg(vm, f: f, x: x, i: 1), count: count, what: what)
+	let b = try runInside(vm, f: f, x: x, at: countArg(vm, f: f, x: x, i: 2), count: count, what: what)
+	if count == 0 then return
+	let moved = readBytes(vm, b: b, start: countArg(vm, f: f, x: x, i: 1), count: count)
+	try writeRun(vm, b: b, at: countArg(vm, f: f, x: x, i: 2), bytes: moved)
+end 'entryBytesMoveWithin'
+
+// entryBytesRepeat is rt.bytes.repeat (runtime/bytes.maxon's bytesRepeat): the bytes distance before at, over and over.
+function entryBytesRepeat(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = countArg(vm, f: f, x: x, i: 1)
+	let distance = countArg(vm, f: f, x: x, i: 2)
+	let count = countArg(vm, f: f, x: x, i: 3)
+	let b = try runInside(vm, f: f, x: x, at: at, count: count, what: "a repeat of bytes")
+	if count == 0 then return
+	if distance == 0 or distance > at then throw trap(vm, message: "a repeat of bytes {distance} back from {at}")
+	let period = readBytes(vm, b: b, start: at - distance, count: min(distance, count))
+	var bytes = ByteArray.create(0)
+	for i in 0 upto count 'bytes'
+		let place = try i mod period.count() otherwise panic("interp: a repeat of bytes with a period of nothing")
+		bytes.push(try period.get(place) otherwise panic("interp: a byte of a repeat"))
+	end 'bytes'
+	try writeRun(vm, b: b, at: at, bytes: bytes)
+end 'entryBytesRepeat'
+
+// entryBytesCopyIntoSpan is rt.bytes.copyInto (runtime/bytes.maxon's bytesCopyIntoSpan).
+function entryBytesCopyIntoSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let at = countArg(vm, f: f, x: x, i: 1)
+	let bytes = try spanBytes(vm, f: f, x: x, index: 2, what: "a copy of bytes")
+	let b = try runInside(vm, f: f, x: x, at: at, count: bytes.count(), what: "a copy of bytes")
+	try writeRun(vm, b: b, at: at, bytes: bytes)
+end 'entryBytesCopyIntoSpan'
+
 // entryBytesToStringSpan is a new string of the bytes of a span, the source array, the index of its first byte and its count,
 // as the interpreter models a view.
 function entryBytesToStringSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt

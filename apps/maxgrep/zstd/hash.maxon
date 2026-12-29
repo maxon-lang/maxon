@@ -46,7 +46,7 @@ export type Hash
 	export function value() returns Word64
 		var hash = prime5
 		if length >= stripeBytes as Word64 'lanes'
-			hash = rotated(self.lane(0), by: 1) + rotated(self.lane(1), by: 7) + rotated(self.lane(2), by: 12) + rotated(self.lane(3), by: 18)
+			hash = Bits.rotateLeft(self.lane(0), by: 1) + Bits.rotateLeft(self.lane(1), by: 7) + Bits.rotateLeft(self.lane(2), by: 12) + Bits.rotateLeft(self.lane(3), by: 18)
 			for i in 0 upto 4 'merged'
 				hash = (hash xor mixed(0, input: self.lane(i as Count))) * prime1 + prime4
 			end 'merged'
@@ -54,16 +54,16 @@ export type Hash
 		hash = hash + length
 		var at = 0 as Count
 		while plus(at, other: 8) <= pending.count() 'words'
-			hash = rotated(hash xor mixed(0, input: wordAt(pending, at: at)), by: 27) * prime1 + prime4
+			hash = Bits.rotateLeft(hash xor mixed(0, input: wordAt(pending, at: at)), by: 27) * prime1 + prime4
 			at = plus(at, other: 8)
 		end 'words'
 		if plus(at, other: 4) <= pending.count() 'half'
 			let half = (try pending.readWord32(at) otherwise 0) as Word64
-			hash = rotated(hash xor half * prime1, by: 23) * prime2 + prime3
+			hash = Bits.rotateLeft(hash xor half * prime1, by: 23) * prime2 + prime3
 			at = plus(at, other: 4)
 		end 'half'
 		while at < pending.count() 'bytes'
-			hash = rotated(hash xor (pending.get(at) as Word64) * prime5, by: 11) * prime1
+			hash = Bits.rotateLeft(hash xor (pending.get(at) as Word64) * prime5, by: 11) * prime1
 			at = plus(at, other: 1)
 		end 'bytes'
 		hash = (hash xor hash shr 33) * prime2
@@ -84,14 +84,16 @@ function addStripe(mutates lanes Words, bytes ByteArray, at Count)
 end 'addStripe'
 
 function mixed(lane Word64, input Word64) returns Word64
-	return rotated(lane + input * prime2, by: 31) * prime1
+	return Bits.rotateLeft(lane + input * prime2, by: 31) * prime1
 end 'mixed'
-
-function rotated(word Word64, by BitCount) returns Word64
-	return word shl by or word shr (64 - by)
-end 'rotated'
 
 function appendPart(mutates out ByteArray, bytes ByteArray, first Count, last Count)
 	if first >= last then return
 	out.append((try bytes.slice(first, endIndex: last) otherwise panic("appendPart: a part of the bytes")).toArray())
 end 'appendPart'
+
+// placePart copies count bytes of bytes from first over those of out from at, where out has room for them.
+function placePart(mutates out ByteArray, at Count, bytes ByteArray, first Count, count Count)
+	let part = try bytes.slice(first, endIndex: plus(first, other: count)) otherwise panic("placePart: a part of the bytes")
+	try ByteCopy.copy(part, into: out, at: at) otherwise panic("placePart: room for the part")
+end 'placePart'

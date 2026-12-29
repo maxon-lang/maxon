@@ -110,35 +110,11 @@ function httpUserAndPasswordOf(userinfo String) returns (ByteArray, ByteArray)
 			user.push(b)
 		end 'first'
 	end 'eachByte'
-	return (httpPercentDecoded(user), httpPercentDecoded(password))
+	// Every `%` of a userinfo is followed by two hex digits, which `URL.parse` holds a URL to.
+	let decodedUser = try urlsyntax.PercentEncoding.decode(user) otherwise panic("httpUserAndPasswordOf: an escape of a parsed URL is whole")
+	let decodedPassword = try urlsyntax.PercentEncoding.decode(password) otherwise panic("httpUserAndPasswordOf: an escape of a parsed URL is whole")
+	return (decodedUser, decodedPassword)
 end 'httpUserAndPasswordOf'
-
-// Every `%` of the text is followed by two hex digits, which `URL.parse` holds a URL to.
-function httpPercentDecoded(text ByteArray) returns ByteArray
-	var decoded = ByteArray.create(0)
-	var at = 0 as Count
-	while at < text.count() 'eachByte'
-		let b = text.get(at)
-		if b != PercentSign 'asItIs'
-			decoded.push(b)
-			at = at + 1
-			continue 'eachByte'
-		end 'asItIs'
-		let high = httpEncodedDigit(text, at: at + 1)
-		let low = httpEncodedDigit(text, at: at + 2)
-		decoded.push(try high * 16 + low otherwise panic("httpPercentDecoded: two hex digits are a byte"))
-		at = at + 3
-	end 'eachByte'
-	return decoded
-end 'httpPercentDecoded'
-
-function httpEncodedDigit(text ByteArray, at Count) returns Byte
-	let b = try text.get(at) otherwise panic("httpEncodedDigit: an escape of a parsed URL is whole")
-	return match urlsyntax.urlHexDigitOf(b) 'reading'
-		value(digit) gives digit as Byte
-		notAHexDigit panic("httpEncodedDigit: an escape of a parsed URL is hex")
-	end 'reading'
-end 'httpEncodedDigit'
 
 // The field that carries a user name and password (RFC 7617), which holds no control byte and no colon in the name.
 function httpBasicCredentialsOf(user ByteArray, password ByteArray) returns HttpFieldValue throws HttpError

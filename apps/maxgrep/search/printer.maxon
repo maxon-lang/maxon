@@ -163,7 +163,7 @@ export type Printer
 		if settings.fileNames and not settings.heading then self.pushPathField(isMatch)
 		let isPlain = not settings.colored and not settings.columns and not settings.byteOffsets
 		if isPlain and settings.lineNumbers 'plain'
-			pushNumber(out, number: number)
+			Strconv.appendUint(number, into: out)
 			out.append(settings.matchSeparator.toByteArray() if isMatch else settings.contextFieldSeparator.toByteArray())
 		end 'plain'
 		if isPlain then return
@@ -262,7 +262,7 @@ export type Printer
 		self.pushHeading()
 		if settings.fileNames and not settings.heading then self.pushPathField(true)
 		if settings.lineNumbers 'number'
-			pushNumber(out, number: number)
+			Strconv.appendUint(number, into: out)
 			pushSlice(out, bytes: afterNumber, first: 0, last: afterNumber.count())
 		end 'number'
 		self.pushBytes(bytes, first: block.start, last: block.stop)
@@ -340,7 +340,7 @@ export type Printer
 	// pushOmitted says that a line is longer than is written, after its beginning where a preview is asked for.
 	function pushOmitted(mutates self, bytes ByteArray, block Block, stop Count, matches Matches, isMatch bool)
 		if settings.previewColumns 'preview'
-			let cut = characterStart(bytes, at: min(try block.start + settings.mostColumns otherwise stop, stop))
+			let cut = utf8CharacterStart(bytes, at: min(try block.start + settings.mostColumns otherwise stop, stop))
 			self.pushMatched(bytes, first: block.start, last: cut, matches: matches)
 			var more = 0 as Count
 			for hit in matches 'matches'
@@ -434,29 +434,6 @@ end 'Printer'
 
 export typealias GroupLists = Array with regex.Counts
 
-// pushNumber writes a number in decimal.
-function pushNumber(mutates text ByteArray, number Count)
-	// The digits of a word's bytes are written at once, the first in the lowest byte.
-	if number >= pastWordOfDigits then pushNumber(text, number: number / pastWordOfDigits)
-	var rest = number mod pastWordOfDigits
-	var word = 0 as Count
-	var count = 0 as Count
-	while rest > 0 or count == 0 or (number >= pastWordOfDigits and count < digitsOfWord) 'digits'
-		word = ((word and wordOfDigitsLeft) shl 8) or (0x30 + rest mod 10)
-		rest = rest / 10
-		count = after(count)
-	end 'digits'
-	text.appendWord64(word as Word64)
-	text.truncate(try text.count() - (digitsOfWord - count) otherwise panic("pushNumber: the word just written"))
-end 'pushNumber'
-
-let digitsOfWord = 8 as Count
-
-let pastWordOfDigits = 100000000 as Count
-
-// wordOfDigitsLeft is the bytes of a word that still have room above them.
-let wordOfDigitsLeft = 0x00FFFFFFFFFFFFFF as Count
-
 function pushSlice(mutates text ByteArray, bytes ByteArray, first Count, last Count)
 	if first >= last then return
 	text.append((try bytes.slice(first, endIndex: last) otherwise panic("pushSlice: a part of the bytes")).toArray())
@@ -477,15 +454,6 @@ end 'columnOf'
 function isAsciiSpace(byte Byte) returns bool
 	return byte == 0x20 or (byte >= 0x09 and byte <= 0x0D)
 end 'isAsciiSpace'
-
-// characterStart is the place, or the start of the character that it lies within.
-function characterStart(bytes ByteArray, at Count) returns Count
-	var start = at
-	while start > 0 and ((try bytes.get(start) otherwise 0) and 0xC0) == 0x80 'tail'
-		start = start - 1
-	end 'tail'
-	return start
-end 'characterStart'
 
 // replacementOf is the parts of a replacement's text: $1, ${1}, $name, ${name} and $$. A name takes every letter, digit and
 // underscore that follows it, and one that no group has is replaced by nothing.

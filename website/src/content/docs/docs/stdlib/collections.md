@@ -152,6 +152,35 @@ are indexes relative to the view.
 | `binarySearch(target Element)` | `(ElementIndex, bool)` | — | Where `target` is in the view, which is sorted, or would go to keep it sorted, and whether it is there, as Go's `slices.BinarySearch` answers. Requires `Element implements Comparable`. |
 | `binarySearchBy(probe function(Element) returns Ordering)` | `(ElementIndex, bool)` | — | `binarySearch` for a view sorted by what `probe` compares, as Go's `slices.BinarySearchFunc`. |
 
+## ByteCopy
+
+`ByteCopy` copies runs of bytes into a byte array that already holds room for them, each in one call of the runtime's
+copy. To append a range of bytes, append a slice (`out.append(try bytes.slice(a, endIndex: b) otherwise ... .toArray())`),
+which the compiler makes one copy.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ByteCopy.within(mutates bytes ByteArray, from Count, to Count, count Count)` | — | `ArrayError` | Copies the `count` bytes from `from` over those from `to` on, as if through a copy, so the two runs may overlap. |
+| `ByteCopy.repeatBack(mutates bytes ByteArray, at Count, distance Count, count Count)` | — | `ArrayError` | Writes `count` bytes from `at` on, each the byte `distance` before it, so that a `distance` below `count` repeats the `distance` bytes before `at`: the match of an LZ77 decompressor. `distance` is 1 to `at`. |
+| `ByteCopy.copy(source ArrayView with Byte, mutates into ByteArray, at Count)` | — | `ArrayError` | Copies the bytes of `source`, a `ByteArray` or a slice of one, over those of `into` from `at` on. |
+
+Each throws `ArrayError.indexOutOfBounds` where a run does not lie inside the array, and then writes nothing.
+
+```maxon
+function main() returns ExitCode
+	var window = b"ab......"
+	try ByteCopy.repeatBack(window, at: 2, distance: 2, count: 4) otherwise return 1
+	try ByteCopy.copy(b"!", into: window, at: 6) otherwise return 2
+	try ByteCopy.within(window, from: 5, to: 7, count: 1) otherwise return 3
+	print("{String.from(window)}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+ababab!b
+```
+
 ## List
 
 `List` is a ring buffer over an array: O(1) insertion and removal at both ends and O(1) access by index, and O(n) insertion

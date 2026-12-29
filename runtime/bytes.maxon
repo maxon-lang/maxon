@@ -135,3 +135,55 @@ end 'checkedBytesEqual'
 function bytesAreText(at Count, length Count, text String) returns bool
 	return length == __Raw.stringLength(text) and bytesEqual(at, other: __Raw.stringBytes(text), count: length)
 end 'bytesAreText'
+
+// moveBytes copies count bytes from source to target as if through a copy, so that the two runs may overlap: where they are
+// apart by the count or more they do not, and else the copy starts at the end that the other run does not reach into.
+function moveBytes(source Count, target Count, count Count)
+	if source == target then return
+	sanitizeRange("rt.moveBytes", address: target, count: count)
+	if source < target 'above'
+		if __Raw.wrappingSub(target, right: source) < count 'overlapping'
+			sanitizeRange("rt.moveBytes", address: source, count: count)
+			copyBackward(source, target: target, count: count)
+			return
+		end 'overlapping'
+	end 'above' else if __Raw.wrappingSub(source, right: target) < count 'below'
+		copyForward(source, target: target, count: count)
+		return
+	end 'below'
+	copyBytes(source, target: target, count: count)
+end 'moveBytes'
+
+// bytesMoveWithin copies the count bytes of the array from from to to, as moveBytes does: __Builtins.bytesMoveWithin, whose
+// two runs the library checked lie in the array.
+function bytesMoveWithin(array Count, from Count, to Count, count Count)
+	if count == 0 then return
+	moveBytes(collectionPlace(array, index: from, elementBytes: byteBytes), target: collectionPlace(array, index: to, elementBytes: byteBytes), count: count)
+end 'bytesMoveWithin'
+
+// bytesRepeat writes count bytes of the array from at on, each the byte distance before it, so that a distance below the count
+// repeats the bytes before at: __Builtins.bytesRepeat, whose run and whose distance, above 0 and not above at, the library
+// checked. Each copy is of all that is written of the repeated bytes so far, so the copies double and none overlaps.
+function bytesRepeat(array Count, at Count, distance Count, count Count)
+	if count == 0 then return
+	let target = collectionPlace(array, index: at, elementBytes: byteBytes)
+	let source = __Raw.wrappingSub(target, right: distance)
+	sanitizeRange("rt.bytesRepeat", address: source, count: distance)
+	sanitizeRange("rt.bytesRepeat", address: target, count: count)
+	var done = 0 as Count
+	var period = distance
+	while done < count 'copies'
+		let left = __Raw.wrappingSub(count, right: done)
+		let take = period if period < left else left
+		copyBytes(source, target: __Raw.wrappingAdd(target, right: done), count: take)
+		done = __Raw.wrappingAdd(done, right: take)
+		period = __Raw.wrappingAdd(period, right: take)
+	end 'copies'
+end 'bytesRepeat'
+
+// bytesCopyIntoSpan copies the count bytes of source from start over those of the array from at on, as moveBytes does:
+// __Builtins.bytesCopyInto, whose two runs the library checked lie in their arrays.
+function bytesCopyIntoSpan(array Count, at Count, source Count, start Count, count Count)
+	if count == 0 then return
+	moveBytes(collectionPlace(source, index: start, elementBytes: byteBytes), target: collectionPlace(array, index: at, elementBytes: byteBytes), count: count)
+end 'bytesCopyIntoSpan'

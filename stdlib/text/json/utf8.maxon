@@ -21,6 +21,17 @@ let Utf8ContinuationShift = 6
 
 let Utf8ContinuationMask = 63
 
+// The bits of a lead byte that hold code point bits, shifted right by the sequence's width.
+let Utf8LeadBits = 0x7F
+
+// How many bytes of a sequence follow its lead at most.
+let Utf8MostContinuations = 3
+
+// A word of bytes, and the high bit of each, which every byte of ASCII leaves clear.
+let Utf8WordBytes = 8
+
+let Utf8HighBits = 0x8080808080808080
+
 /// The number of bytes of the sequence that `leadByte` starts, 1 to 4, and 1 for a byte that starts none.
 export function utf8ByteLength(leadByte Byte) returns ByteWidth
 	let width = strLeadWidth(leadByte as Count)
@@ -92,6 +103,11 @@ end 'appendHalfPair'
 /// Append the UTF-8 encoding of `codepoint` to `out`. A surrogate (U+D800 to U+DFFF) has no encoding
 /// and panics.
 public function utf8AppendCodepoint(codepoint Codepoint, mutates out ByteArray)
+	let scalar = codepoint as Count
+	if scalar < strAsciiCodeLimit 'ascii'
+		out.push(scalar as Byte)
+		return
+	end 'ascii'
 	if character.codepointIsSurrogate(codepoint) 'notScalar'
 		panic("utf8AppendCodepoint: a surrogate (U+D800 to U+DFFF) is not a Unicode scalar value")
 	end 'notScalar'
@@ -105,10 +121,75 @@ public function utf8AppendCodepoint(codepoint Codepoint, mutates out ByteArray)
 	end 'eachContinuation'
 end 'utf8AppendCodepoint'
 
+/// The code point of the UTF-8 sequence that starts at the byte `at` of `bytes`, and its width, 1 to 4. Where no
+/// well-formed sequence (RFC 3629) starts there, at or past the end among those places, it is U+FFFD of width 0, which
+/// tells it from a U+FFFD that the bytes hold. Nothing is allocated.
+public function utf8DecodeBytes(bytes ArrayView with Byte, at Count) returns (Codepoint, Utf8SequenceWidth)
+	let lead = (try bytes.get(at) otherwise return (strReplacementCode as Codepoint, 0)) as Count
+	if lead < strAsciiCodeLimit then return (lead as Codepoint, 1)
+	let length = strLeadWidth(lead)
+	if length == 0 then return (strReplacementCode as Codepoint, 0)
+	var code = (lead and ((Utf8LeadBits shr length) as Count)) as Word64
+	for ahead in 1 upto length 'continuations'
+		let next = try at + ahead otherwise panic("utf8DecodeBytes: a byte of a sequence")
+		let byte = (try bytes.get(next) otherwise return (strReplacementCode as Codepoint, 0)) as Count
+		if not strContinuationFits(lead, ahead: ahead, value: byte) then return (strReplacementCode as Codepoint, 0)
+		code = (code shl Utf8ContinuationShift) or ((byte and Utf8ContinuationMask) as Word64)
+	end 'continuations'
+	let codepoint = try code as Codepoint otherwise panic("utf8DecodeBytes: a well-formed sequence spells a code point")
+	return (codepoint, try length as Utf8SequenceWidth otherwise panic("utf8DecodeBytes: a UTF-8 sequence is at most 4 bytes"))
+end 'utf8DecodeBytes'
+
+/// How many bytes from `at` on begin a well-formed sequence that the byte after them does not go on with: the whole width
+/// of a well-formed one, else the bytes that one U+FFFD stands for where ill-formed text is repaired (Unicode's maximal
+/// subpart), 1 for a byte that starts none. 0 at or past the end.
+public function utf8SubpartWidth(bytes ArrayView with Byte, at Count) returns Utf8SequenceWidth
+	let lead = (try bytes.get(at) otherwise return 0) as Count
+	let length = strLeadWidth(lead)
+	var fitted = 1 as Count
+	while fitted < length 'continuations'
+		let next = try at + fitted otherwise panic("utf8SubpartWidth: a byte of a sequence")
+		let byte = (try bytes.get(next) otherwise break 'continuations') as Count
+		if not strContinuationFits(lead, ahead: fitted, value: byte) then break 'continuations'
+		fitted = fitted + 1
+	end 'continuations'
+	return try fitted as Utf8SequenceWidth otherwise panic("utf8SubpartWidth: a UTF-8 sequence is at most 4 bytes")
+end 'utf8SubpartWidth'
+
+/// The place where the character that the byte `at` lies in starts: the start of the well-formed sequence that holds it,
+/// and `at` itself where none does, or at and past the end.
+public function utf8CharacterStart(bytes ArrayView with Byte, at Count) returns Count
+	if at >= bytes.count() then return at
+	var floor = 0 as Count
+	if at > Utf8MostContinuations then floor = at - Utf8MostContinuations
+	var start = at
+	while start > floor 'back'
+		let byte = try bytes.get(start) otherwise panic("utf8CharacterStart: a byte at or before one inside the bytes")
+		if not utf8IsContinuation(byte) then break 'back'
+		start = start - 1
+	end 'back'
+	let (_, width) = utf8DecodeBytes(bytes, at: start)
+	let back = try at - start otherwise panic("utf8CharacterStart: the walk goes back from a place")
+	return start if back < (width as Count) else at
+end 'utf8CharacterStart'
+
 /// Whether `bytes` is well-formed UTF-8 (RFC 3629): no overlong form, surrogate, value past U+10FFFF or
-/// truncated sequence.
-export function utf8IsWellFormed(bytes ByteArray) returns bool
-	return not utf8FirstIllFormed(String.from(bytes.clone())).isSome()
+/// truncated sequence. A run of ASCII is read a word at a time.
+public function utf8IsWellFormed(bytes ArrayView with Byte) returns bool
+	let count = bytes.count()
+	var at = 0 as Count
+	while at < count 'sequences'
+		while (try count - at otherwise panic("utf8IsWellFormed: a place inside the bytes")) >= Utf8WordBytes 'words'
+			let word = try bytes.readWord64(at) otherwise panic("utf8IsWellFormed: a word inside the bytes")
+			if (word and Utf8HighBits) != 0 then break 'words'
+			at = try at + Utf8WordBytes otherwise panic("utf8IsWellFormed: a word inside the bytes")
+		end 'words'
+		if at == count then break 'sequences'
+		let (_, width) = utf8DecodeBytes(bytes, at: at)
+		if width == 0 then return false
+		at = try at + (width as Count) otherwise panic("utf8IsWellFormed: a sequence inside the bytes")
+	end 'sequences'
+	return true
 end 'utf8IsWellFormed'
 
 /// The place of the first byte of `text` that starts no well-formed sequence.

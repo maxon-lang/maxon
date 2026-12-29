@@ -74,9 +74,11 @@ export type Place
 	var levels as Levels
 	// above is the directories that it is in, where links are followed.
 	var above as FilePathArray
+	// stayOn is the file system that the walk from its path does not leave, none where it goes anywhere.
+	var stayOn as Option with FileDevice
 
-	static function make(consumes path FilePath, consumes shown String, consumes whole String, depth Count, consumes levels Levels, consumes above FilePathArray) returns Place
-		return Place{path: path, shown: shown, whole: whole, depth: depth, levels: levels, above: above}
+	static function make(consumes path FilePath, consumes shown String, consumes whole String, depth Count, consumes levels Levels, consumes above FilePathArray, consumes stayOn Option with FileDevice) returns Place
+		return Place{path: path, shown: shown, whole: whole, depth: depth, levels: levels, above: above, stayOn: stayOn}
 	end 'make'
 end 'Place'
 
@@ -147,27 +149,6 @@ end 'Run'
 
 typealias Listings = Array with Listing
 
-// SurveyError is why no walk is made.
-export union SurveyError implements Error
-	glob(error GlobError)
-	mounts(error MountError)
-
-	export function text() returns String
-		return match self 'error'
-			glob(error) gives error.text()
-			mounts(error) gives error.text()
-		end 'error'
-	end 'text'
-end 'SurveyError'
-
-function mountsFor(settings frozen with settings.Settings) returns Option with frozen with Mounts throws SurveyError
-	if not settings.oneFileSystem then return Option.none
-	let known = try Mounts.read() otherwise (error) 'untold'
-		throw SurveyError.mounts(error)
-	end 'untold'
-	return Option.some(freeze(known))
-end 'mountsFor'
-
 // Surveyor reads directories one by one, and says what of each is walked. Each thread has its own.
 export type Surveyor
 	let settings as frozen with settings.Settings
@@ -177,14 +158,12 @@ export type Surveyor
 	let base as String
 	let named as frozen with Rules
 	let global as frozen with Rules
-	// mounts is where file systems are mounted, for a walk that stays on one.
-	let mounts as Option with frozen with Mounts
 	// problems is what went wrong since the caller last took it.
 	export var problems = StringArray.create(0)
 	// notes is the same of what leaves the exit code as it is.
 	export var notes = StringArray.create(0)
 
-	export static function make(settings frozen with settings.Settings, types frozen with Types) returns Surveyor throws SurveyError
+	export static function make(settings frozen with settings.Settings, types frozen with Types) returns Surveyor throws GlobError
 		var overrides = Rules.empty(settings.ignoreCaseOfGlobs)
 		var insensitive = false
 		for rule in settings.globs 'globs'
@@ -192,15 +171,13 @@ export type Surveyor
 		end 'globs'
 		if insensitive then overrides = Rules.empty(true)
 		for rule in settings.globs 'globs'
-			try overrides.addOverride(rule.glob) otherwise (error) 'refused'
-				throw SurveyError.glob(error)
-			end 'refused'
+			try overrides.addOverride(rule.glob)
 		end 'globs'
 		let here = try Directory.currentPath() otherwise FilePath.empty()
 		var notes = StringArray.create(0)
 		let named = namedRules(settings, notes: notes)
 		let global = globalRules(settings, notes: notes)
-		return Surveyor{settings: settings.clone(), types: types.clone(), overrides: freeze(overrides), base: "{slashed(here.path)}/", named: freeze(named), global: freeze(global), mounts: try mountsFor(settings), notes: notes}
+		return Surveyor{settings: settings.clone(), types: types.clone(), overrides: freeze(overrides), base: "{slashed(here.path)}/", named: freeze(named), global: freeze(global), notes: notes}
 	end 'make'
 
 	// roots is the step that each path of the command line is.
@@ -228,8 +205,13 @@ export type Surveyor
 		var levels = Levels.create(0)
 		let whole = slashed(path.resolve(try Directory.currentPath() otherwise FilePath.empty()).path)
 		if settings.ignoreParent then self.pushParents(levels, whole: whole)
+		var stayOn = Option.none as Option with FileDevice
+		if settings.oneFileSystem 'one'
+			stayOn = self.deviceOf(path, shown: spelled)
+			if not stayOn.isSome() then return Option.none
+		end 'one'
 		let shown = "" if settings.isDefaultPath else spelled.clone() if endsWithSeparator(spelled) else "{spelled}{FilePath.separator()}"
-		return Option.some(Step.directory(Place.make(path, shown: shown, whole: whole if whole.endsWith("/") else "{whole}/", depth: 0, levels: levels, above: FilePathArray.create(0))))
+		return Option.some(Step.directory(Place.make(path, shown: shown, whole: whole if whole.endsWith("/") else "{whole}/", depth: 0, levels: levels, above: FilePathArray.create(0), stayOn: stayOn)))
 	end 'start'
 
 	// pushParents reads the ignore files of the directories above one, from the root down.
@@ -315,13 +297,23 @@ export type Surveyor
 		return listing
 	end 'read'
 
-	// leavesSystem is whether a directory is on another file system than the one above it, for a walk that stays on one.
-	function leavesSystem(whole String, above String) returns bool
-		return match mounts 'mounts'
-			some(known) gives known.leaves(whole, above: above)
+	// leavesSystem is whether a directory is not one that a walk which stays on a file system goes into: it is on another, or
+	// does not tell.
+	function leavesSystem(mutates self, path FilePath, shown String, stayOn Option with FileDevice) returns bool
+		return match stayOn 'root'
+			some(root) gives not self.deviceOf(path, shown: shown).holds(root)
 			none gives false
-		end 'mounts'
+		end 'root'
 	end 'leavesSystem'
+
+	// deviceOf is the file system of a directory, none where it cannot be told, which is a problem of the walk.
+	function deviceOf(mutates self, path FilePath, shown String) returns Option with FileDevice
+		let device = try File.device(path) otherwise 'untold'
+			problems.push("{shown}: the directory cannot be read")
+			return Option.none
+		end 'untold'
+		return Option.some(device)
+	end 'deviceOf'
 
 	// visit adds an entry of a directory to what of it is walked, but for one that is not.
 	function visit(mutates self, entry DirectoryEntry, place Place, levels Levels, isInRepository bool, mutates listing Listing)
@@ -351,16 +343,18 @@ export type Surveyor
 		listing.files.names.push(entry.name.clone())
 	end 'visit'
 
-	function visitDirectory(name String, whole String, place Place, levels Levels, mutates listing Listing)
-		if self.leavesSystem(whole, above: place.whole) then return
+	function visitDirectory(mutates self, name String, whole String, place Place, levels Levels, mutates listing Listing)
+		let path = place.path.join(name)
+		let shown = "{place.shown}{name}"
 		let depth = after(place.depth)
 		if settings.mostDepth.reached(depth) then return
+		if self.leavesSystem(path, shown: shown, stayOn: place.stayOn) then return
 		var above = FilePathArray.create(0)
 		if settings.followLinks 'above'
 			above = place.above.clone()
 			above.push(place.path.clone())
 		end 'above'
-		listing.pushPlace(Place.make(place.path.join(name), shown: "{place.shown}{name}{FilePath.separator()}", whole: "{whole}/", depth: depth, levels: levels.clone(), above: above))
+		listing.pushPlace(Place.make(path, shown: "{shown}{FilePath.separator()}", whole: "{whole}/", depth: depth, levels: levels.clone(), above: above, stayOn: place.stayOn.clone()))
 	end 'visitDirectory'
 
 	function isSmallEnough(place Place, name String) returns bool

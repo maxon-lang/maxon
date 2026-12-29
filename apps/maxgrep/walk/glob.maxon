@@ -156,25 +156,16 @@ end 'hasSeparator'
 function takes(part Part, text String, at Count) returns bool
 	if part.kind == PartKind.one then return true
 	if part.kind != PartKind.among and part.kind != PartKind.notAmong then return false
-	return holds(part.spans, scalar: characterAt(text, at: at)) == (part.kind == PartKind.among)
+	return holds(part.spans, scalar: utf8DecodeAt(text, pos: at as BytePos)) == (part.kind == PartKind.among)
 end 'takes'
 
 function after(at Count) returns Count
 	return try at + 1 otherwise panic("after: a place in a glob or a path")
 end 'after'
 
-function characterAt(text String, at Count) returns Codepoint
-	let (scalar, _) = regex.decoded(text.toByteArray(), at: at)
-	return scalar
-end 'characterAt'
-
 // afterCharacter is the place after the character at a place.
 function afterCharacter(text String, at Count) returns Count
-	var next = after(at)
-	while next < text.byteLength() and (text.byteAt(next) and 0xC0) == 0x80 'tail'
-		next = after(next)
-	end 'tail'
-	return next
+	return try at + utf8ByteLengthAt(text, pos: at as BytePos) as Count otherwise panic("afterCharacter: a place in a glob or a path")
 end 'afterCharacter'
 
 function holds(spans Spans, scalar Codepoint) returns bool
@@ -327,11 +318,11 @@ function pushClass(mutates parts Parts, pattern String, at Count) returns Count 
 		end 'end'
 		isFirst = false
 		if pattern.byteAt(i) == 0x5C and after(i) < length then i = after(i)
-		let first = characterAt(pattern, at: i)
+		let first = utf8DecodeAt(pattern, pos: i as BytePos)
 		i = afterCharacter(pattern, at: i)
 		if after(i) < length and pattern.byteAt(i) == 0x2D and pattern.byteAt(after(i)) != 0x5D 'range'
 			i = after(i)
-			let last = characterAt(pattern, at: i)
+			let last = utf8DecodeAt(pattern, pos: i as BytePos)
 			if last < first then throw GlobError.malformed("error parsing glob '{pattern}': invalid range; its end is before its start")
 			spans.push(Span.make(first, last: last))
 			i = afterCharacter(pattern, at: i)

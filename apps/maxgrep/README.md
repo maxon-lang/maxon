@@ -3,7 +3,7 @@
 maxgrep searches files for lines that match a pattern. It takes ripgrep's flags and gives ripgrep 16's output, and is written in
 Maxon alone: the regular expressions, the walk, the ignore rules, the decoding of text and the zstd reader are all here.
 
-```
+```bash
 maxon build apps/maxgrep --output=maxgrep
 maxgrep 'fn \w+' src
 maxgrep --help
@@ -26,7 +26,6 @@ maxgrep --help
 - `-z` reads gzip and zstd files by itself, and those of bzip2, xz, lz4, Brotli and compress by their programs, which must be
   installed; `-E` names an encoding, and a UTF-16 or UTF-8 mark is followed
   without it.
-- `--one-file-system` reads the mounts from `/proc/self/mountinfo`; a walk with it on Windows or macOS is an error.
 
 ## The cache
 
