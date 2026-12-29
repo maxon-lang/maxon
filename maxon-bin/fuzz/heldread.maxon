@@ -178,6 +178,8 @@ end 'heldPlaceText'
 // readHeldCell reads the cell of the case whose function is name: its own body, or that of the function it gives its lenders to.
 function readHeldCell(program ReadProgram, name String) returns HeldReading throws Unread
 	var decl = try program.functionNamed(name)
+	let lazily = try lazyReading(program, decl: decl)
+	if lazily.isSome() then return lazily.unwrap()
 	var lent = false
 	var given = NameNodes.new()
 	let outer = program.listed(decl.body)
@@ -754,8 +756,8 @@ function tryFallbackOf(program ReadProgram, e ast.NodeID) returns ast.NodeID thr
 	return fallback
 end 'tryFallbackOf'
 
-// LentRead is what is read through a lent var that is given a value after its binding: the form of its source, what is read,
-// and the name that was bound.
+// LentRead is what is read through a name that lends it, a lent var that is given a value after its binding or a lazy
+// parameter: the form of its source, what is read, and the name.
 type LentRead
 	var source as HeldOrigin
 	var held as HeldKind
@@ -804,9 +806,9 @@ function lentSource(program ReadProgram, body HeldBody, name String) returns Opt
 		let value = ast.assignStmtValue(program.parsed.tree, id: try body.statementAt(assigned.unwrap()))
 		return Option.some(HeldOrigin.reassignedKeeping if program.kindOf(value) == ast.NodeKind.tryExpr else HeldOrigin.reassigned)
 	end 'assigned'
-	let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: bound))
-	if args.count() != 1 then return Option.none
-	let first = program.nameOf(ast.argValue(program.parsed.tree, id: args.get(0)))
+	let given = soleArgument(program, call: bound)
+	if not given.isSome() then return Option.none
+	let first = program.nameOf(given.unwrap())
 	let under = try lentSource(program, body: body, name: first)
 	if not under.isSome() then return Option.none
 	return Option.some(HeldOrigin.secondName)
@@ -820,6 +822,106 @@ function isLentCall(program ReadProgram, e ast.NodeID) returns bool
 	return declared.unwrap().resultMode == "borrowed"
 end 'isLentCall'
 
+// statementCall is the call that a statement is, or that a 'let' is bound to.
+function statementCall(program ReadProgram, statement ast.NodeID) returns Option with ast.NodeID
+	let kind = program.kindOf(statement)
+	if kind != ast.NodeKind.exprStmt and kind != ast.NodeKind.letStmt then return Option.none
+	let value = ast.exprStmtE(program.parsed.tree, id: statement) if kind == ast.NodeKind.exprStmt else ast.letStmtInit(program.parsed.tree, id: statement)
+	if program.kindOf(value) != ast.NodeKind.callExpr then return Option.none
+	return Option.some(value)
+end 'statementCall'
+
+// lazyReading is the cell of a case that calls a function with a lazy parameter of the lender's type, made in the call: what
+// the callee does with a read of it, and none for any other case.
+function lazyReading(program ReadProgram, decl ast.FuncDecl) returns Option with HeldReading throws Unread
+	for statement in program.listed(decl.body) 'statements'
+		let found = statementCall(program, statement: statement)
+		if not found.isSome() then continue 'statements'
+		let call = found.unwrap()
+		let declared = program.calleeOf(call)
+		if not declared.isSome() then continue 'statements'
+		let callee = declared.unwrap()
+		for (at, arg) in program.listed(ast.callExprArgsRef(program.parsed.tree, id: call)).enumerated() 'args'
+			let param = try paramOf(program.parsed.tree, decl: callee, arg: arg, at: at as Count)
+			if param.lazy == "" or ast.typeRefName(program.parsed.tree, id: param.typeRef) != "Texts" then continue 'args'
+			if program.kindOf(ast.argValue(program.parsed.tree, id: arg)) != ast.NodeKind.callExpr then throw Unread.unrecognised("the lazy parameter is given what outlives the statement")
+			return Option.some(try calleeReading(program, callee: callee))
+		end 'args'
+	end 'statements'
+	return Option.none
+end 'lazyReading'
+
+// calleeReading reads the cell from the body of the function that has the lazy parameter: what it returns, what it stores in a
+// field of its parameter, or what it keeps as a case does.
+function calleeReading(program ReadProgram, callee ast.FuncDecl) returns HeldReading throws Unread
+	let body = HeldBody.of(program, decl: callee, given: NameNodes.new())
+	let last = try body.statementAt(try body.lastAt())
+	if program.kindOf(last) == ast.NodeKind.returnStmt then return try keptCell(program, body: body, value: ast.returnStmtValue(program.parsed.tree, id: last), destination: HeldDestination.returned)
+	if program.kindOf(last) == ast.NodeKind.assignStmt then return try keptCell(program, body: body, value: ast.assignStmtValue(program.parsed.tree, id: last), destination: HeldDestination.parameterField)
+	let later = try passedValue(program, body: body)
+	if later.isSome() then return try readingOf(program, found: later.unwrap(), outer: body)
+	let placed = try placedValue(program, body: body, read: last)
+	return try keptCell(program, body: body, value: placed.value, destination: placed.destination)
+end 'calleeReading'
+
+// keptCell is the cell of a value that no statement meets the lender of: its statement ends it.
+function keptCell(program ReadProgram, body HeldBody, value ast.NodeID, destination HeldDestination) returns HeldReading throws Unread
+	return try readingOf(program, found: HeldFound.make(value, body: body.clone(), destination: destination, met: Option.none), outer: body)
+end 'keptCell'
+
+// namedRead is what e reads through a name that lends it.
+function namedRead(program ReadProgram, body HeldBody, e ast.NodeID) returns Option with LentRead throws Unread
+	let lent = try lentRead(program, body: body, e: e)
+	if lent.isSome() then return lent
+	return try lazyRead(program, body: body, e: e)
+end 'namedRead'
+
+// soleArgument is the value of the argument of a call that has one.
+function soleArgument(program ReadProgram, call ast.NodeID) returns Option with ast.NodeID
+	let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: call))
+	if args.count() != 1 then return Option.none
+	return Option.some(ast.argValue(program.parsed.tree, id: args.get(0)))
+end 'soleArgument'
+
+// lazyRead is what e reads of a lazy parameter of the body: by a method of what it gives, or by a call that is given it.
+function lazyRead(program ReadProgram, body HeldBody, e ast.NodeID) returns Option with LentRead throws Unread
+	var call = e
+	if program.kindOf(e) == ast.NodeKind.tryExpr then call = ast.tryExprE(program.parsed.tree, id: e)
+	if program.kindOf(call) != ast.NodeKind.callExpr then return Option.none
+	let called = methodCalled(program, call: call)
+	if called.isSome() 'method'
+		let method = called.unwrap()
+		// A record is made of a view that the parameter's value gives.
+		if method.method == "make" 'record'
+			let view = soleArgument(program, call: call)
+			if not view.isSome() then return Option.none
+			let inner = try lazyRead(program, body: body, e: view.unwrap())
+			if not inner.isSome() then return Option.none
+			return Option.some(LentRead.make(HeldOrigin.lazyMethod, held: HeldKind.holder, through: inner.unwrap().through.clone()))
+		end 'record'
+		let name = program.nameOf(method.receiver)
+		if not isLazyParameter(body, name: name) then return Option.none
+		var held = HeldKind.place
+		if method.method == "slice" then held = HeldKind.view
+		if method.method == "createIterator" then held = HeldKind.cursor
+		if held == HeldKind.place and method.method != "get" then throw Unread.unrecognised("the method '{method.method}' of a lazy parameter is not one that a case reads")
+		return Option.some(LentRead.make(HeldOrigin.lazyMethod, held: held, through: name.clone()))
+	end 'method'
+	let declared = program.calleeOf(call)
+	let given = soleArgument(program, call: call)
+	if not declared.isSome() or not given.isSome() then return Option.none
+	let name = program.nameOf(given.unwrap())
+	if not isLazyParameter(body, name: name) then return Option.none
+	let decl = declared.unwrap()
+	let held = try heldKindOf(program, type: HeldType.make(decl.returnsRef, borrowed: decl.resultMode == "borrowed"))
+	return Option.some(LentRead.make(HeldOrigin.lazyCall, held: held, through: name.clone()))
+end 'lazyRead'
+
+function isLazyParameter(body HeldBody, name String) returns bool
+	var slot as Count
+	return body.params.find(name, slot: slot) and body.params.valueAt(slot).lazy != ""
+end 'isLazyParameter'
+
 // traceRoots appends to roots the places that the value of e borrows of what outlives its statement: none for what the
 // expression makes.
 function traceRoots(program ReadProgram, body HeldBody, e ast.NodeID, mutates roots StringList) throws Unread
@@ -829,6 +931,8 @@ function traceRoots(program ReadProgram, body HeldBody, e ast.NodeID, mutates ro
 		try traceRoots(program, body: body, e: try body.initOf(read.unwrap().through), roots: roots)
 		return
 	end 'lent'
+	// What is read of a lazy parameter lies in what its statement makes, which no place of the case names.
+	if (try lazyRead(program, body: body, e: e)).isSome() then return
 	let kind = program.kindOf(e)
 	if kind == ast.NodeKind.nameExpr 'name'
 		try traceName(program, body: body, name: ast.nameExprName(program.parsed.tree, id: e).clone(), roots: roots)
@@ -973,7 +1077,7 @@ end 'genericValue'
 // heldKind is what the value of e is: what a start gives is a promise, and an item of a literal, what a generic call gives and
 // what an interpolation writes are what stands in them.
 function heldKind(program ReadProgram, body HeldBody, e ast.NodeID) returns HeldKind throws Unread
-	let read = try lentRead(program, body: body, e: e)
+	let read = try namedRead(program, body: body, e: e)
 	if read.isSome() then return read.unwrap().held
 	let kind = program.kindOf(e)
 	// A String that a cast gives is the place that the cast is given.
@@ -1180,7 +1284,7 @@ end 'returnsParameter'
 
 // sourceOf is the form of the expression that the value is.
 function sourceOf(program ReadProgram, body HeldBody, e ast.NodeID) returns HeldOrigin throws Unread
-	let read = try lentRead(program, body: body, e: e)
+	let read = try namedRead(program, body: body, e: e)
 	if read.isSome() then return read.unwrap().source
 	let kind = program.kindOf(e)
 	if kind == ast.NodeKind.nameExpr then return HeldOrigin.walked if body.walked.has(program.nameOf(e)) else HeldOrigin.named

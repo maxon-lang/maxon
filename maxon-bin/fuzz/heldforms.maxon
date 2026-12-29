@@ -44,6 +44,8 @@ enum HeldOrigin
 	reassigned = "a lent var given what it was bound to again"
 	reassignedKeeping = "a lent var given what the fallback of a lent try makes"
 	secondName = "a second name of a lent var that keeps a fallback"
+	lazyMethod = "a method of what a lazy parameter gives"
+	lazyCall = "a call given what a lazy parameter gives"
 end 'HeldOrigin'
 
 typealias HeldOrigins = Array with HeldOrigin
@@ -116,6 +118,7 @@ enum Unwritable
 	genericGivesOwn = "a function value over a type parameter gives a value of its own, so an interface value or a promise from one is lent from nothing"
 	noSuchHold = "neither a method of the collection nor one of a public field of it gives it, as the library and the built-in tables declare them"
 	noSuchChange = "no method of the collection or of a public field of it makes it, a SideTable's extend being its growth, and no place that it lends to be changed takes another element"
+	lazyNamesNothing = "the callee of a lazy parameter names no lender, and what its argument makes ends with the statement that reads it"
 	sideTableByPlace = "a key is known to be below the count of a side table that a place holds alone, so nothing reads one that a statement makes"
 end 'Unwritable'
 
@@ -167,7 +170,7 @@ function sourceForms(source ast.ValueSource) returns SourceForms
 		tried gives SourceForms.by([HeldOrigin.tryFallback, HeldOrigin.tryReturningArgument])
 		named gives SourceForms.by([HeldOrigin.named, HeldOrigin.reassigned, HeldOrigin.reassignedKeeping, HeldOrigin.secondName])
 		part gives SourceForms.by([HeldOrigin.tupleMember])
-		called gives SourceForms.by([HeldOrigin.called, HeldOrigin.calledOwner, HeldOrigin.calledBorrower, HeldOrigin.omittedDefault, HeldOrigin.converted, HeldOrigin.clone, HeldOrigin.generic, HeldOrigin.omittedField, HeldOrigin.walked])
+		called gives SourceForms.by([HeldOrigin.called, HeldOrigin.calledOwner, HeldOrigin.calledBorrower, HeldOrigin.omittedDefault, HeldOrigin.converted, HeldOrigin.clone, HeldOrigin.generic, HeldOrigin.omittedField, HeldOrigin.walked, HeldOrigin.lazyMethod, HeldOrigin.lazyCall])
 		awaited gives SourceForms.by([HeldOrigin.awaited])
 		parts gives SourceForms.by([HeldOrigin.literal])
 		closure gives SourceForms.without("a function value that is called is a closure here")
@@ -194,7 +197,9 @@ function valueSourceOf(source HeldOrigin) returns ast.ValueSource
 		clone or
 		generic or
 		omittedField or
-		walked gives ast.ValueSource.called
+		walked or
+		lazyMethod or
+		lazyCall gives ast.ValueSource.called
 		started gives ast.ValueSource.started
 		cast gives ast.ValueSource.converted
 		literal gives ast.ValueSource.parts
@@ -311,6 +316,33 @@ type HeldCell
 		return writtenDecision(self.keeps(), code: self.code(), keptArm: "kept {held.name} {source.name} {destination.name} {lender.name}", ruledArm: "ruled {destination.name} {conflict.name}")
 	end 'decision'
 
+	function lazyException() returns Option with HeldAnswer
+		return match destination 'destination'
+			bound or
+			assigned or
+			fieldAssigned or
+			captured gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+			returned gives Option.some(HeldAnswer.impossible(diag.errNotExpanded)) if self.isLentPlace() else Option.none
+			coroutine or
+			beside or
+			forSubject or
+			matchBinding or
+			parameterField or
+			tupleItem or
+			parallel or
+			payload or
+			thrown or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode or
+			storedByCall gives Option.none
+		end 'destination'
+	end 'lazyException'
+
 	// isLentPlace is whether what is held is a place that a call lends, which moves into no owner.
 	function isLentPlace() returns bool
 		return match held 'held'
@@ -352,9 +384,17 @@ type HeldCell
 			generic or
 			omittedField or
 			interpolated or
-			walked gives false
+			walked or
+			lazyMethod or
+			lazyCall gives false
 		end 'source'
 	end 'relends'
+
+	// lazily is whether the source is read from a lazy parameter, whose lender the callee does not name.
+	function lazily() returns bool
+		let lazies = [HeldOrigin.lazyMethod, HeldOrigin.lazyCall]
+		return lazies.contains(source)
+	end 'lazily'
 
 	// keepsFallback is whether the lent var keeps a value that its statement makes, which ends with the var's block.
 	function keepsFallback() returns bool
@@ -387,7 +427,9 @@ type HeldCell
 			walked or
 			reassigned or
 			reassignedKeeping or
-			secondName gives false
+			secondName or
+			lazyMethod or
+			lazyCall gives false
 		end 'source'
 	end 'givesCopy'
 
@@ -455,7 +497,9 @@ type HeldCell
 			// The record that a lent var lends holds what each kind of its block reads; a block that crosses another says what it reads.
 			reassigned or
 			reassignedKeeping or
-			secondName gives Option.none
+			secondName or
+			lazyMethod or
+			lazyCall gives Option.none
 		end 'source'
 	end 'heldFromSource'
 
@@ -618,6 +662,15 @@ type HeldCell
 				exchanged or
 				scopeEnded gives Option.none
 				ended gives Option.some(HeldAnswer.unwritable(Unwritable.nameMakesNothing))
+			end 'conflict'
+			lazyMethod or
+			lazyCall gives match conflict 'conflict'
+				replaced or
+				changed or
+				moved or
+				exchanged or
+				scopeEnded gives Option.some(HeldAnswer.unwritable(Unwritable.lazyNamesNothing))
+				ended gives Option.none
 			end 'conflict'
 			called or
 			calledOwner or
@@ -897,6 +950,8 @@ type HeldCell
 		if destination == HeldDestination.genericCode then return diag.errBorrowEscapes.clone()
 		// A function that throws what it makes is lent the lender.
 		if destination == HeldDestination.thrown then return diag.errMoveOutOfField.clone() if conflict == HeldConflict.ended else diag.errMoveOutOfBorrow.clone()
+		// A lazy parameter lends what it gives, as a parameter does.
+		if self.lazily() and destination == HeldDestination.matchBinding then return diag.errMoveOutOfBorrow.clone()
 		return match lender 'lender'
 			parameterPart gives diag.errMoveOutOfBorrow.clone()
 			variable or
@@ -945,7 +1000,9 @@ type HeldCell
 			interpolated or
 			reassigned or
 			reassignedKeeping or
-			secondName gives false
+			secondName or
+			lazyMethod or
+			lazyCall gives false
 		end 'source'
 	end 'givesNamedPlace'
 
@@ -956,6 +1013,9 @@ type HeldCell
 		// A lazy argument is made where the callee reads it, which is no place for what waits, leaves or makes a closure.
 		if destination == HeldDestination.lazyArgument and self.writesNoLazy() then return Option.some(HeldAnswer.impossible(diag.errLazyArgumentForm))
 		if conflict == HeldConflict.scopeEnded and not self.outlivesBlock() then return Option.some(HeldAnswer.unwritable(Unwritable.blockEndsName))
+		// What a read of a lazy parameter gives ends with the statement, whatever the caller gives it: a name keeps nothing of
+		// it, and no result lends a place of it.
+		if self.lazily() then return self.lazyException()
 		// What is read through an assigned var borrows the var, and is stored only where that is borrowed already.
 		if self.relends() and self.outlivesBlock() then return Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
 		// Another call of a function value that changes its captures is a change of what the first call gave.
@@ -1029,7 +1089,9 @@ type HeldCell
 			walked or
 			reassigned or
 			reassignedKeeping or
-			secondName gives false
+			secondName or
+			lazyMethod or
+			lazyCall gives false
 		end 'source'
 	end 'writesNoLazy'
 
@@ -1121,7 +1183,9 @@ type HeldCell
 			walked or
 			reassigned or
 			reassignedKeeping or
-			secondName gives Option.none
+			secondName or
+			lazyMethod or
+			lazyCall gives Option.none
 		end 'source'
 	end 'lentMutating'
 
@@ -1221,7 +1285,9 @@ type HeldCell
 			walked or
 			reassigned or
 			reassignedKeeping or
-			secondName gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			secondName or
+			lazyMethod or
+			lazyCall gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
 		end 'source'
 	end 'functionAssigned'
 
@@ -1238,6 +1304,8 @@ type HeldCell
 		if self.untied() then return true
 		// A copy is read by a lazy argument after the lender that it was made of changed, which the call refuses.
 		if self.givesCopy() then return destination != HeldDestination.lazyArgument or conflict == HeldConflict.ended
+		// The statement that reads a lazy parameter may borrow what it gives, and its caller alone keeps a result of it.
+		if self.lazily() then return destination != HeldDestination.returned and destination != HeldDestination.parameterField
 		let toCoroutine = destination == HeldDestination.coroutine
 		let namesPart = self.isFunction() and lender != HeldLender.variable and not self.borrowsThroughBinding()
 		if namesPart and (conflict == HeldConflict.replaced or conflict == HeldConflict.changed) then return not toCoroutine
@@ -1276,7 +1344,9 @@ type HeldCell
 			omittedField or
 			reassigned or
 			reassignedKeeping or
-			secondName gives false
+			secondName or
+			lazyMethod or
+			lazyCall gives false
 		end 'source'
 	end 'keeps'
 
@@ -1306,6 +1376,8 @@ type HeldCell
 			reassigned or
 			reassignedKeeping or
 			secondName gives conflict != HeldConflict.ended
+			lazyMethod or
+			lazyCall gives false
 			// A closure that a name holds keeps a whole variable that it reads from being replaced, and any part of one from being moved.
 			named gives (not self.isFunction() or lender == HeldLender.variable or conflict == HeldConflict.moved) and conflict != HeldConflict.ended
 			calledBorrower or
@@ -1401,6 +1473,8 @@ type HeldCell
 	function refusalsBeside(impossible bool) returns StringList
 		var out = refusedBeside(self) if impossible else StringList.create(0)
 		if destination == HeldDestination.coroutine and self.holdsForScope() then out.push(diag.errExclusivity.clone())
+		// A value that the argument makes is refused the result too, which no result lends.
+		if self.lazily() and destination == HeldDestination.returned then out.push(diag.errBorrowEscapes.clone())
 		// A lazy argument is refused the change beside what else refuses it.
 		if destination == HeldDestination.lazyArgument then out.push(diag.errLazyArgumentChanges.clone())
 		return out
@@ -1536,6 +1610,10 @@ function tableBlocks() returns HeldBlocks
 	let read = [HeldKind.view, HeldKind.cursor, HeldKind.holder]
 	out.push(HeldBlock.make(read.clone(), sources: relent.clone(), destinations: [HeldDestination.bound, HeldDestination.coroutine], conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved], lenders: [HeldLender.variable]))
 	out.push(HeldBlock.make(read, sources: relent, destinations: [HeldDestination.assigned, HeldDestination.fieldAssigned, HeldDestination.parameterField, HeldDestination.storedByCall], conflicts: [HeldConflict.scopeEnded], lenders: [HeldLender.variable]))
+	// What a lazy parameter gives, which ends with the statement that reads it: kept inside the callee, read in that
+	// statement, and given to the caller.
+	let lazily = [HeldDestination.bound, HeldDestination.assigned, HeldDestination.fieldAssigned, HeldDestination.captured, HeldDestination.coroutine, HeldDestination.beside, HeldDestination.forSubject, HeldDestination.matchBinding, HeldDestination.returned, HeldDestination.parameterField]
+	out.push(HeldBlock.make([HeldKind.place, HeldKind.view, HeldKind.cursor, HeldKind.holder], sources: [HeldOrigin.lazyMethod, HeldOrigin.lazyCall], destinations: lazily, conflicts: [HeldConflict.ended], lenders: [HeldLender.variable]))
 	return out
 end 'tableBlocks'
 
@@ -2020,6 +2098,8 @@ type HeldText
 			reassigned or
 			reassignedKeeping or
 			secondName gives panic("fuzz: {cell.text()}: a lent var is declared by 'relent'")
+			lazyMethod or
+			lazyCall gives StringList.create(0)
 			named gives [made]
 			called gives [made] if isFunction else StringList.create(0)
 			calledBorrower gives ["{introducer(cell.mutatingMaker())} g = ({kwFunction}() {kwGives} {helper}Of({self.lender("a")})) {kwAs} {helper}Maker"]
@@ -2073,6 +2153,8 @@ type HeldText
 			reassigned or
 			reassignedKeeping or
 			secondName gives [self.readThrough(self.lentName())]
+			lazyMethod gives [self.making("v")]
+			lazyCall gives [self.from("v")]
 			called gives [calledValue]
 			calledOwner gives ["{met}()"]
 			calledBorrower gives ["g()"]
@@ -2108,6 +2190,7 @@ type HeldText
 	function carried() returns StringList
 		// What keeps a value that is read through a lent var holds the same of the record that the var was bound to already.
 		if cell.relends() then return [self.readThrough("{helper}Relend(ha)")]
+		if cell.lazily() then return [self.madeOf("own")]
 		// A cursor and a record move out of a name once.
 		if cell.source == HeldOrigin.named or (cell.source == HeldOrigin.tupleMember and (cell.held != HeldKind.view or cell.conflict == HeldConflict.ended)) then return [self.madeOf("a")]
 		return self.value(false)
@@ -2435,6 +2518,34 @@ type HeldText
 		return out
 	end 'outlivedLines'
 
+	// lazyReadLines give a callee a lazy parameter whose argument is made in the call, and is a variable where calmed.
+	function lazyReadLines() returns StringList
+		let given = self.met(self.ends())
+		if cell.destination == HeldDestination.returned then return ["{kwLet} r = {helper}Lazy({given}, pick: pick)", self.read("r")]
+		if cell.destination != HeldDestination.parameterField then return ["{helper}Lazy({given}, pick: pick)"]
+		return ["{kwVar} h = {helper}Slot.make({self.madeOf("a")})", "{helper}Lazy(h, v: {given}, pick: pick)", self.read("h.item")]
+	end 'lazyReadLines'
+
+	// lazyCallee reads its lazy parameter once and puts what it borrows of it in the destination.
+	function lazyCallee() returns StringList
+		let name = "{helper}Lazy"
+		let value = self.value(false)
+		var taken = "{kwLazy} v Texts, pick Tag"
+		var returned = ""
+		var body = StringList.create(0)
+		if cell.destination == HeldDestination.returned 'returned'
+			returned = " {kwReturns} {"{kwBorrowed} " if cell.isLentPlace() else ""}{self.heldType()}"
+			body = spliced("{kwReturn} ", lines: value, after: "")
+		end 'returned' else if cell.destination == HeldDestination.parameterField 'stored'
+			taken = "{kwMutates} h {helper}Slot, {taken}"
+			body = spliced("h.item = ", lines: value, after: "")
+		end 'stored' else 'kept'
+			if cell.destination == HeldDestination.assigned or cell.destination == HeldDestination.fieldAssigned then body.push("{kwVar} own = textsOf(pick)")
+			body.append(self.placed())
+		end 'kept'
+		return block("{kwFunction} {name}({taken}){returned}", label: name, body: body)
+	end 'lazyCallee'
+
 	// relentOutlivedLines give what outlives a block what is read through a lent var of that block. The lender and its record
 	// outlive both, so the block ends nothing but the var and what it keeps.
 	function relentOutlivedLines() returns StringList
@@ -2453,6 +2564,7 @@ type HeldText
 	// lines are the statements of the case over the lenders a, b and c.
 	function lines() returns StringList
 		if cell.conflict == HeldConflict.scopeEnded then return self.relentOutlivedLines() if cell.relends() else self.outlivedLines()
+		if cell.lazily() then return self.lazyReadLines()
 		// A function that gives or throws the value binds what the source names itself.
 		if cell.destination == HeldDestination.returned or cell.destination == HeldDestination.thrown then return self.placed()
 		var out = self.before()
@@ -2498,18 +2610,18 @@ type HeldText
 	end 'body'
 
 	// making is the body of a function that makes what is held of the array it is lent.
-	function making() returns String
-		let item = tried("a.get(0)", fallback: panicking("empty"))
+	function making(array String) returns String
+		let item = tried("{array}.get(0)", fallback: panicking("empty"))
 		return match cell.held 'held'
-			promise gives "{kwAsync} {helper}Slow(a)"
-			boxed gives "a"
-			element gives "a.current()"
+			promise gives "{kwAsync} {helper}Slow({array})"
+			boxed gives array.clone()
+			element gives "{array}.current()"
 			place gives item
-			view gives slice("a", count: 1)
-			cursor gives tried("a.createIterator()", fallback: panicking("empty"))
-			holder gives "{helper}Holder.make({slice("a", count: 1)})"
+			view gives slice(array, count: 1)
+			cursor gives tried("{array}.createIterator()", fallback: panicking("empty"))
+			holder gives "{helper}Holder.make({slice(array, count: 1)})"
 			function or
-			mutatingFunction gives self.from("a")
+			mutatingFunction gives self.from(array)
 		end 'held'
 	end 'making'
 
@@ -2546,7 +2658,7 @@ type HeldText
 		all.append(self.sourceTypes(held))
 		if isFunction or cell.held == HeldKind.promise or cell.source == HeldOrigin.started then all.push(block("{kwFunction} {helper}Slow(a Texts) {kwReturns} Tag", label: "{helper}Slow", body: ["{kwLet} v = ({tried("a.get(0)", fallback: quoted("emptied"))}).trim()", "sleep(2)", "{kwReturn} digestText(v)"]))
 		if self.throughBinding() then all.push(block("{kwFunction} {helper}Borrow(v Texts) {kwReturns} {kwBorrowed} Texts", label: "{helper}Borrow", body: ["{kwReturn} v"]))
-		all.push(block("{kwFunction} {helper}Of(a {taken}) {kwReturns} {given}", label: "{helper}Of", body: ["{kwReturn} {self.making()}"]))
+		all.push(block("{kwFunction} {helper}Of(a {taken}) {kwReturns} {given}", label: "{helper}Of", body: ["{kwReturn} {self.making("a")}"]))
 		all.push(block("{kwFunction} {helper}Read({self.taken("v")}) {kwReturns} Tag", label: "{helper}Read", body: self.readingBody()))
 		all.push(block("{kwFunction} {helper}Lend(v {held}) {kwReturns} {kwBorrowed} {held}", label: "{helper}Lend", body: ["{kwReturn} v"]))
 		all.push(block("{kwFunction} {helper}Same(v {held}, no bool) {kwReturns} {kwBorrowed} {held} {kwThrows} Boom", label: "{helper}Same", body: ["{kwIf} no {kwThen} {kwThrow} Boom.bang", "{kwReturn} v"]))
@@ -2575,6 +2687,7 @@ type HeldText
 		// The lender that is moved is the field itself, but for a parameter's, which is refused.
 		all.push(block("{kwFunction} {helper}End({kwConsumes} gone {lent})", label: "{helper}End", body: ["{kwLet} last = gone"]))
 		all.append(self.destinationTypes())
+		if cell.lazily() then all.push(self.lazyCallee())
 		if self.lentToRun() then all.push(block("{kwFunction} {helper}Run({kwMutates} a {self.ownerType()}, {kwMutates} b {self.ownerType()}, c {self.ownerType()}, pick Tag)", label: "{helper}Run", body: self.lines()))
 		return namedBlocks(all, by: self.body())
 	end 'helpers'
@@ -2591,7 +2704,7 @@ type HeldText
 		var body = ["{kwExport} {kwVar} rec {kwAs} {record}", "{kwExport} {kwVar} own {kwAs} Texts", ""]
 		body.append(block("{kwStatic} {kwFunction} make({kwConsumes} rec {record}, {kwConsumes} own Texts) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("rec: rec, own: own")}"]))
 		all.push(block("{kwType} {shelf}", label: shelf, body: body))
-		let made = self.making() if cell.held == HeldKind.holder else "{record}.make({self.making()})"
+		let made = self.making("a") if cell.held == HeldKind.holder else "{record}.make({self.making("a")})"
 		all.push(block("{kwFunction} {helper}Make(a Texts) {kwReturns} {record}", label: "{helper}Make", body: ["{kwReturn} {made}"]))
 		all.push(block("{kwFunction} {helper}Record(a Texts) {kwReturns} {shelf}", label: "{helper}Record", body: ["{kwReturn} {shelf}.make({helper}Make(a), own: textsOf(5))"]))
 		all.push(block("{kwFunction} {helper}Relend(v {shelf}) {kwReturns} {kwBorrowed} {record}", label: "{helper}Relend", body: ["{kwReturn} v.rec"]))
@@ -2818,10 +2931,10 @@ type HeldText
 			place or
 			view or
 			boxed or
-			element gives block("{kwFunction} {name}(a {taken}) {kwReturns} {kwBorrowed} ({held}, Tag)", label: name, body: ["{kwReturn} ({self.making()}, 1)"])
+			element gives block("{kwFunction} {name}(a {taken}) {kwReturns} {kwBorrowed} ({held}, Tag)", label: name, body: ["{kwReturn} ({self.making("a")}, 1)"])
 			cursor or
 			holder or
-			promise gives block("{kwFunction} {name}(a {taken}) {kwReturns} ({held}, Tag)", label: name, body: ["{kwReturn} ({self.making()}, 1)"])
+			promise gives block("{kwFunction} {name}(a {taken}) {kwReturns} ({held}, Tag)", label: name, body: ["{kwReturn} ({self.making("a")}, 1)"])
 			function or
 			mutatingFunction gives block("{kwFunction} {name}(f {held}) {kwReturns} {kwBorrowed} ({held}, Tag)", label: name, body: ["{kwReturn} (f, 1)"])
 		end 'held'
