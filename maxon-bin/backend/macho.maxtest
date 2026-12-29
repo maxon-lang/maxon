@@ -220,10 +220,8 @@ end 'mach o names its signal trampoline'
 // An image whose program C calls has the frames of its code (frametable.maxon) as __TEXT's third section, where Apple's unwinder looks for them by
 // the name, and is signed and runs as any other.
 test 'mach o holds the frames of its code'
-	let slots = 256 as Count
-	let codeBytes = target.sum(slots, b: slotPersonalityOffset + 512)
-	let steps = [SlotFrameStep.make(SlotFrameChange.recordPushed, past: 4), SlotFrameStep.make(SlotFrameChange.recordPointed, past: 8)] as SlotFrameSteps
-	let frames = FrameTable.of(ast.TargetArch.arm64, codeBytes: codeBytes, slots: slots, starts: [CodeSpan.make(32, bytes: 16)] as CodeSpans, entrySteps: steps)
+	let codeBytes = framedCodeBytes()
+	let frames = testFrames()
 	var code = machoExitProgram(framedImage(1, frames: frames.clone()))
 	code.append(ByteArray.create(try codeBytes - code.count() otherwise panic("the exit program is longer than the slots' place")))
 	var image = framedImage(codeBytes, frames: frames.clone())
@@ -238,6 +236,88 @@ test 'mach o holds the frames of its code'
 	expectSection(file, header: section, name: "__eh_frame", offset: offset, contents: expected)
 	runAfterCodesign(image, name: "maxon_macho_frames_run", codesigns: [["--verify", "--strict"]] as CodesignCalls, label: "the executable that has its frames")
 end 'mach o holds the frames of its code'
+
+// The code of a framed image: the section of the slots after some of the program's code, and some past the slots' personality.
+let framedSlotsAt = 256 as Count
+
+function framedCodeBytes() returns Count
+	return target.sum(framedSlotsAt, b: slotPersonalityOffset + 512)
+end 'framedCodeBytes'
+
+function testFrames() returns FrameTable
+	let steps = [SlotFrameStep.make(SlotFrameChange.recordPushed, past: 4), SlotFrameStep.make(SlotFrameChange.recordPointed, past: 8)] as SlotFrameSteps
+	return FrameTable.of(ast.TargetArch.arm64, codeBytes: framedCodeBytes(), slots: framedSlotsAt, starts: [CodeSpan.make(32, bytes: 16)] as CodeSpans, entrySteps: steps)
+end 'testFrames'
+
+// The images that the writer lays out today: one with no import, one that binds, one with data of two pages, and one with the
+// frames of its code.
+test 'mach o lays its segments out in one order and hashes every page'
+	let none = project.CountList.create(0)
+	let images = [testImage(1, dataBytes: 0, relocated: none, imports: NameList.create(0)), testImage(1, dataBytes: 0, relocated: none, imports: libSystemImports(1)), testImage(1, dataBytes: machoRebasedData().count(), relocated: positionsOf(machoRebasedPointers(0)), imports: libSystemImports(2)), framedImage(framedCodeBytes(), frames: testFrames())] as Array with Image
+	for image in images 'images'
+		let file = target.signedMachO(image.file.clone(), identifier: "maxon_macho_segments", attachable: false)
+		expectSegmentsInOneOrder(file)
+		expectPageHashes(file)
+	end 'images'
+end 'mach o lays its segments out in one order and hashes every page'
+
+// The fields of a segment's command, by their offset in it.
+let segmentNameField = 8 as Count
+
+let segmentAddressField = 24 as Count
+
+// segmentCommandsOf are the segments of a file, in the order of its commands.
+function segmentCommandsOf(file ByteArray) returns target.MachOCommands
+	var segments = target.MachOCommands.create(0)
+	for command in target.machoCommandsOf(file) 'commands'
+		if command.kind == target.lcSegment64 then segments.push(command.clone())
+	end 'commands'
+	return segments
+end 'segmentCommandsOf'
+
+function dataSegmentNumberOf(file ByteArray) returns Count
+	for (i, segment) in segmentCommandsOf(file).enumerated() 'segments'
+		if target.machoNameAt(file, at: target.sum(segment.start, b: segmentNameField)) == machoDataSegment then return i
+	end 'segments'
+	panic("the file has no {machoDataSegment}")
+end 'dataSegmentNumberOf'
+
+// expectSegmentsInOneOrder is that the order of the segments' commands is that of their addresses and of their offsets in the
+// file, that each starts where the one before it ends, in memory as in the file, on a page, and that the last ends the file.
+function expectSegmentsInOneOrder(file ByteArray)
+	var address = 0 as Count
+	var offset = 0 as Count
+	for segment in segmentCommandsOf(file) 'segments'
+		let name = target.machoNameAt(file, at: target.sum(segment.start, b: segmentNameField))
+		let at = target.readLittle(file, at: target.sum(segment.start, b: segmentAddressField), width: target.machoU64Bytes)
+		let size = target.readLittle(file, at: target.sum(segment.start, b: target.segVmsizeField), width: target.machoU64Bytes)
+		let fileAt = target.readLittle(file, at: target.sum(segment.start, b: target.segFileoffField), width: target.machoU64Bytes)
+		expectValue(at, expected: address, label: "{name}'s address")
+		expectValue(fileAt, expected: offset, label: "{name}'s offset")
+		expectValue(size mod target.machoPageBytes, expected: 0, label: "{name}'s memory in pages")
+		expectValue(fileAt mod target.machoPageBytes, expected: 0, label: "{name}'s offset in pages")
+		address = target.sum(at, b: size)
+		offset = target.sum(fileAt, b: target.readLittle(file, at: target.sum(segment.start, b: target.segFilesizeField), width: target.machoU64Bytes))
+	end 'segments'
+	expectValue(offset, expected: file.count(), label: "the end of the last segment")
+end 'expectSegmentsInOneOrder'
+
+// expectPageHashes is that the CodeDirectory of a signed file covers it up to the signature, and that each of its hashes is the
+// one of its page of the file.
+function expectPageHashes(file ByteArray)
+	let cd = codeDirectoryOf(file)
+	let hashes = target.sum(cd, b: readU32BE(file, at: target.sum(cd, b: 16)))
+	let slots = readU32BE(file, at: target.sum(cd, b: 28))
+	let limit = readU32BE(file, at: target.sum(cd, b: 32))
+	expectValue(limit, expected: signatureOffsetOf(file), label: "code limit")
+	expectValue(slots, expected: target.alignUp(limit, alignment: target.csPageBytes) / target.csPageBytes, label: "code slots")
+	for slot in 0 upto slots 'pages'
+		let pageStart = target.product(slot, b: target.csPageBytes)
+		let pageEnd = target.sum(pageStart, b: target.csPageBytes)
+		let digest = target.rangeDigest(file, start: pageStart, stop: pageEnd if pageEnd < limit else limit)
+		expectBytes(file, at: target.sum(hashes, b: target.product(slot, b: target.csSha256Len)), expected: digest, count: target.csSha256Len, label: "page {slot}'s hash")
+	end 'pages'
+end 'expectPageHashes'
 
 // framedImage is testImage of an image with no data that has the frames of its code.
 function framedImage(codeBytes Count, frames FrameTable) returns Image
@@ -425,22 +505,9 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	let text = target.machoSegmentNamed(file, commands: commands, name: target.machoTextSegment)
 	let data = target.machoSegmentNamed(file, commands: commands, name: machoDataSegment)
 	let linkedit = target.machoSegmentNamed(file, commands: commands, name: target.machoLinkeditSegment)
-	let base = target.readLittle(file, at: target.sum(text.start, b: 24), width: target.machoU64Bytes)
+	expectValue(target.readLittle(file, at: target.sum(text.start, b: segmentAddressField), width: target.machoU64Bytes), expected: machoTextVmAddr, label: "__TEXT's address")
 	expectValue(target.readLittle(file, at: target.sum(text.start, b: target.segFileoffField), width: target.machoU64Bytes), expected: 0, label: "__TEXT's offset")
-	var segments = target.MachOCommands.create(0)
-	segments.push(text.clone())
-	segments.push(data.clone())
-	segments.push(linkedit.clone())
-	for i in 0 upto segments.count() 'segments'
-		let s = segments.get(i).clone()
-		let fileoff = target.readLittle(file, at: target.sum(s.start, b: target.segFileoffField), width: target.machoU64Bytes)
-		expectValue(target.readLittle(file, at: target.sum(s.start, b: 24), width: target.machoU64Bytes), expected: target.sum(base, b: fileoff), label: "segment {i}'s address")
-		expectValue(fileoff mod target.machoPageBytes, expected: 0, label: "segment {i}'s offset in pages")
-		if i > 0 'follows'
-			let before = segments.get(i - 1).clone()
-			expectValue(fileoff, expected: target.sum(target.readLittle(file, at: target.sum(before.start, b: target.segFileoffField), width: target.machoU64Bytes), b: target.readLittle(file, at: target.sum(before.start, b: target.segFilesizeField), width: target.machoU64Bytes)), label: "segment {i} follows the one before")
-		end 'follows'
-	end 'segments'
+	expectSegmentsInOneOrder(file)
 	let linkeditEnd = target.sum(target.readLittle(file, at: target.sum(linkedit.start, b: target.segFileoffField), width: target.machoU64Bytes), b: target.readLittle(file, at: target.sum(linkedit.start, b: target.segFilesizeField), width: target.machoU64Bytes))
 	expectValue(linkeditEnd, expected: file.count(), label: "__LINKEDIT ends the file")
 	let signature = target.machoCommandOfKind(commands, kind: target.lcCodeSignature)
@@ -470,9 +537,11 @@ function checkChainedFixups(file ByteArray, commands target.MachOCommands, dataO
 		expectValue(entry and 0xFF, expected: machoLibSystemOrdinal, label: "import {i}'s dylib")
 		table.assertEqStr(readCString(file, at: target.sum(symbolsAt, b: entry shr dyldChainedImportNameShift)), expected: imports.get(i), label: "import {i}'s name")
 	end 'imports'
-	expectValue(target.readLittle(file, at: startsAt, width: target.machoU32Bytes), expected: machoSegmentCount, label: "segments with starts")
-	for segment in 0 upto machoSegmentCount 'segments'
-		if segment != machoDataSegmentIndex 'none'
+	let segmentCount = segmentCommandsOf(file).count()
+	let dataNumber = dataSegmentNumberOf(file)
+	expectValue(target.readLittle(file, at: startsAt, width: target.machoU32Bytes), expected: segmentCount, label: "segments with starts")
+	for segment in 0 upto segmentCount 'segments'
+		if segment != dataNumber 'none'
 			expectValue(target.readLittle(file, at: target.sum(startsAt, b: target.product(target.sum(segment, b: 1), b: 4)), width: target.machoU32Bytes), expected: 0, label: "segment {segment}'s starts")
 		end 'none'
 	end 'segments'
@@ -511,7 +580,7 @@ end 'chainedStartsAt'
 // dataStartsAt is where the starts of the pages of __DATA are in a file.
 function dataStartsAt(file ByteArray, commands target.MachOCommands) returns Count
 	let startsAt = chainedStartsAt(file, fixups: chainedFixupsAt(file, commands: commands))
-	return target.sum(startsAt, b: target.readLittle(file, at: target.sum(startsAt, b: target.product(target.sum(machoDataSegmentIndex, b: 1), b: 4)), width: target.machoU32Bytes))
+	return target.sum(startsAt, b: target.readLittle(file, at: target.sum(startsAt, b: target.product(target.sum(dataSegmentNumberOf(file), b: 1), b: 4)), width: target.machoU32Bytes))
 end 'dataStartsAt'
 
 function chainedPagesAt(file ByteArray, seg Count) returns Count
@@ -589,17 +658,9 @@ function checkSignature(file ByteArray, commands target.MachOCommands, identifie
 	end 'blobs'
 	let identAt = target.sum(cd, b: readU32BE(file, at: target.sum(cd, b: 20)))
 	table.assertEqStr(readCString(file, at: identAt), expected: identifier, label: "identifier")
-	let slots = readU32BE(file, at: target.sum(cd, b: 28))
-	expectValue(readU32BE(file, at: target.sum(cd, b: 32)), expected: at, label: "code limit")
 	expectValue(codeByte(file, at: target.sum(cd, b: 36)), expected: target.csSha256Len, label: "hash size")
 	expectValue(codeByte(file, at: target.sum(cd, b: 37)), expected: target.csHashTypeSha256, label: "hash type")
 	expectValue(codeByte(file, at: target.sum(cd, b: 39)), expected: target.csPageSizeLog2, label: "page size")
 	expectValue(readU64BE(file, at: target.sum(cd, b: 72)), expected: execSegLimit, label: "exec segment limit")
-	expectValue(slots, expected: target.alignUp(at, alignment: target.csPageBytes) / target.csPageBytes, label: "code slots")
-	for slot in 0 upto slots 'pages'
-		let pageStart = target.product(slot, b: target.csPageBytes)
-		let pageEnd = target.sum(pageStart, b: target.csPageBytes)
-		let digest = target.rangeDigest(file, start: pageStart, stop: pageEnd if pageEnd < at else at)
-		expectBytes(file, at: target.sum(hashes, b: target.product(slot, b: target.csSha256Len)), expected: digest, count: target.csSha256Len, label: "page {slot}'s hash")
-	end 'pages'
+	expectPageHashes(file)
 end 'checkSignature'
