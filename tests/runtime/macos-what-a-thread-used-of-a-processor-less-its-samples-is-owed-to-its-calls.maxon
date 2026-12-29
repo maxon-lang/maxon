@@ -3,10 +3,12 @@
 // thread is owed past them is lost samples, a sample a period. A
 // thread that the ticker of the next profile meets owes and is owed nothing.
 //
-// Where the ticker left ticks out, the whole periods that the thread has come to owe since the last question are lost samples too, one for each of those
-// ticks at most and each tick once, but for one period that the tick that asks samples in a call. A tick left out before the last tick is told then,
-// whether the thread used that time or slept; what the system has not said yet of the ones since is told at the next question. What the thread was owed
-// before stays owed. Ticks that have come due by the question count too where the ticker has not counted them yet, and are not told again once it has.
+// Where the ticker left ticks out, each of them would have sampled a period that the thread is owed, had it run at that tick. So as many of those periods are lost
+// samples too: one for each period that it has used since the last question, a begun one too, and each tick once, but for one period that the tick that asks samples
+// in a call. However the questions lie in their periods, the calls of a thread that computes are owed less than two periods then, less the samples outside
+// calls that the account takes at the next question. A tick left out before the last tick is told then,
+// whether the thread used that time or slept; what the system has not said yet of the ones since is told at the next question. What the thread is owed
+// beyond that stays owed. Ticks that have come due by the question count too where the ticker has not counted them yet, and are not told again once it has.
 //
 // The ticker counts the lost ones without the profile's spin word, whose holder may have no processor. Only the profile whose ticker it was takes them,
 // and once.
@@ -39,16 +41,26 @@
 //> nothing, seven left out: owed 2300, sampled 0, lost 44, no more
 //> 1900 more, the same seven: owed 4200, sampled 0, lost 44, more
 //> 3000 in a call, nine left out: owed 5200, sampled 0, lost 46, more
-//> 800 in a call, ten left out: owed 6000, sampled 0, lost 46, more
-//> 1000, twelve left out, two of them since the last tick: owed 6000, sampled 0, lost 47, more
-//> 2000 more, the same twelve: owed 7000, sampled 0, lost 48, more
+//> 800 in a call, ten left out: owed 5000, sampled 0, lost 47, more
+//> 1000, twelve left out, two of them since the last tick: owed 5000, sampled 0, lost 48, more
+//> 2000 more, the same twelve: owed 6000, sampled 0, lost 49, more
 //> 50000, fifteen left out: owed 10000, sampled 0, lost 95, more
 //> met with twenty left out: owed 0, sampled 0, lost 95
 //> 3000 more, the same twenty: owed 3000, sampled 0, lost 95, more
 //> 3000 more, three ticks due since that are not counted: owed 3000, sampled 0, lost 98, more
 //> 2000 more, those three counted: owed 5000, sampled 0, lost 98, more
 //> 3000 more, fewer left out than the thread was told of: owed 8000, sampled 0, lost 98, more
-//> the next profile takes 0, the ticker's own 98, and then 0
+//> met for a call: owed 0, sampled 0, lost 98
+//> 600 in the call: owed 600, sampled 0, lost 98, more
+//> 3750 to late in a period, two left out: owed 2350, sampled 0, lost 100, more
+//> 2500 to early in one, two more: owed 1850, sampled 0, lost 102, more
+//> 750 to a tick on time: owed 1600, sampled 0, lost 102, more
+//> 3750 to late in a period, two more: owed 2350, sampled 0, lost 104, more
+//> 2500 to early in one, two more: owed 1850, sampled 0, lost 106, more
+//> 750 to a tick on time: owed 1600, sampled 0, lost 106, more
+//> 7700 and a sample out of the call, five more: owed 2300, sampled 0, lost 111, more
+//> 3500 in it and the sample of the tick before, three more: owed 1800, sampled 0, lost 114, more
+//> the next profile takes 0, the ticker's own 114, and then 0
 //> taken at once: a sample, sampled 1000
 //> taken late: no sample, sampled 1000
 //> not the ticker's: a sample, sampled 1000
@@ -118,6 +130,19 @@ end 'main'
 		testUsed("3000 more, three ticks due since that are not counted", used: used, samples: 0, micros: 3000, leftOut: 20, leftBefore: 20, dueSince: 3000 * testMicro)
 		testUsed("2000 more, those three counted", used: used, samples: 0, micros: 2000, leftOut: 23, leftBefore: 20)
 		testUsed("3000 more, fewer left out than the thread was told of", used: used, samples: 0, micros: 3000, leftOut: 20, leftBefore: 20)
+		ticksCounted(0)
+		_ = meetThread(context, mark: testMark)
+		print("met for a call: {testDebts(context)}\n")
+		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
+		testUsedInCall("600 in the call", used: used, micros: 600, leftOut: 0, leftBefore: 0)
+		for i in 0 upto 2 'rounds'
+			let before = i * 4
+			testUsedInCall("3750 to late in a period, two {"left out" if i == 0 else "more"}", used: used, micros: 3750, leftOut: before + 2, leftBefore: before)
+			testUsedInCall("2500 to early in one, two more", used: used, micros: 2500, leftOut: before + 4, leftBefore: before + 2)
+			testUsedInCall("750 to a tick on time", used: used, micros: 750, leftOut: before + 4, leftBefore: before + 4)
+		end 'rounds'
+		testUsed("7700 and a sample out of the call, five more", used: used, samples: 1, micros: 7700, leftOut: 13, leftBefore: 11)
+		testUsedInCall("3500 in it and the sample of the tick before, three more", used: used, samples: 1, micros: 3500, leftOut: 16, leftBefore: 13)
 		// The mark of the test's ticker is of a profile before the first.
 		__Raw.storeWord(profile, offset: cpuProfileCountOffset, value: 1)
 		let next = ticksLostTaken(profile)
@@ -148,6 +173,15 @@ end 'main'
 		let more = settleUse(context, profile: __Raw.cpuProfileAddress(), used: __Raw.wrappingAdd(__Raw.atomicAdd(used, offset: 0, value: nanos), right: nanos), period: tickPeriod(testMark), leftBefore: leftBefore, spares: spares)
 		print("{name}: {testDebts(context)}, {"more" if more else "no more"}\n")
 	end 'testUsed'
+
+	// testUsedInCall is testUsed of a tick that finds the thread in a call, and samples it where it is owed a period.
+	function testUsedInCall(name String, used Count, micros Count, leftOut Count, leftBefore Count, samples Count = 0)
+		testUsed(name, used: used, samples: samples, micros: micros, leftOut: leftOut, leftBefore: leftBefore, spares: 1)
+		let context = __Raw.threadContext()
+		let period = tickPeriod(testMark) as Count
+		let owed = __Raw.loadWord(context, offset: contextOwedOffset)
+		if owed >= period then __Raw.storeWord(context, offset: contextOwedOffset, value: __Raw.wrappingSub(owed, right: period))
+	end 'testUsedInCall'
 
 	function testTaken(name String, sent Count)
 		let context = __Raw.threadContext()

@@ -218,7 +218,7 @@
 	// a period at a time, wherever a tick finds the thread.
 	//
 	// Two kinds of whole periods are lost samples, since the system said that the thread used that time and nobody saw where. The first are those that
-	// it has come to owe since the last question, as many as ticks were left out meanwhile (missedPeriods): kept as owed, they would be charged to a
+	// the ticks left out meanwhile would have sampled (missedPeriods): kept as owed, they would be charged to a
 	// later call. spares is how many of them the tick that asks may still sample, 1 in a call and else 0, since a thread in no call is
 	// signalled whatever it is owed. The other kind is what is past the most that may be owed.
 	function settleUse(context Count, profile Count, used Count, period ProfilePeriod, leftBefore Count, spares Count) returns bool
@@ -236,7 +236,7 @@
 		_ = __Raw.atomicAdd(context, offset: contextSampledOffset, value: __Raw.wrappingSub(kept, right: sampled))
 		let left = __Raw.wrappingSub(owed, right: paid)
 		let whole = left / (period as Count)
-		let missed = missedPeriods(context, owed: whole, before: before / (period as Count), leftOut: leftOut, leftBefore: leftBefore, spares: spares)
+		let missed = missedPeriods(context, owed: whole, used: periodsBegun(more, period: period), leftOut: leftOut, leftBefore: leftBefore, spares: spares)
 		let behind = __Raw.wrappingSub(whole, right: missed)
 		let lost = __Raw.wrappingAdd(missed, right: __Raw.wrappingSub(behind, right: lesser(behind, right: mostOwedPeriods)))
 		let dropped = try lost * (period as Count) otherwise panic("whole periods of a time are no longer than it")
@@ -250,15 +250,23 @@
 		return more != 0
 	end 'settleUse'
 
-	// missedPeriods is how many of the periods that a thread is owed, where it was owed before at the last question, fell to ticks that were left out,
-	// and takes those ticks as told. It takes the older ones as told whatever the thread used, and of the ones since the last tick no more than it
+	// missedPeriods is how many of the periods that a thread is owed fell to ticks that were left out, where it has used so many since the last question,
+	// and takes those ticks as told. Each would have sampled a period that the thread was owed as it ran, and it ran at no more of them than it has begun
+	// periods since. By the whole periods that it has come to owe, a question early in its period would have one tick too few, and that period would stay owed.
+	//
+	// It takes the older ticks as told whatever the thread used, and of the ones since the last tick no more than it
 	// has periods for: the system may know the rest of what it used in them only at the next. Where more are told than were left out, none is left to tell.
-	function missedPeriods(context Count, owed Count, before Count, leftOut Count, leftBefore Count, spares Count) returns Count
+	function missedPeriods(context Count, owed Count, used Count, leftOut Count, leftBefore Count, spares Count) returns Count
 		let told = __Raw.loadWord(context, offset: contextLeftOutOffset)
-		let since = __Raw.wrappingSub(owed, right: lesser(owed, right: before))
-		let missed = lesser(__Raw.wrappingSub(since, right: lesser(since, right: spares)), right: leftUntil(leftOut, now: told))
+		let loses = __Raw.wrappingSub(owed, right: lesser(owed, right: spares))
+		let missed = lesser(lesser(used, right: loses), right: leftUntil(leftOut, now: told))
 		let tells = __Raw.wrappingAdd(told, right: missed)
 		__Raw.storeWord(context, offset: contextLeftOutOffset, value: tells if tells > leftBefore else leftBefore)
 		return missed
 	end 'missedPeriods'
+
+	// periodsBegun is how many periods a time takes up, a part of one as a whole.
+	function periodsBegun(nanos Count, period ProfilePeriod) returns Count
+		return __Raw.wrappingAdd(nanos, right: __Raw.wrappingSub(period as Count, right: 1)) / (period as Count)
+	end 'periodsBegun'
 #endif

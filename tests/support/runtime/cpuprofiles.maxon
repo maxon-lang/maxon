@@ -144,6 +144,8 @@
 
 		let tickNever = u64.max as Count
 
+		let awaitWork = 100 as Count
+
 		// tickTallied adds to a column of a thread's row where there is a table, in which the ticker alone writes: the rows are taken as threads
 		// come, and one that finds none left is not counted.
 		function tickTallied(context Count, column Count, value Count)
@@ -195,7 +197,7 @@
 				if thread == noThread then return
 				let outside = periodsOf(__Raw.wrappingAdd(__Raw.loadWord(row, offset: tallyOffset(tallySettled)), right: __Raw.loadWord(thread, offset: contextSampledOffset)), period: period)
 				let dropped = __Raw.wrappingSub(__Raw.loadWord(row, offset: tallyOffset(tallyOutside)), right: outside)
-				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWord(row, offset: tallyOffset(tallyInside))}; dropped late {dropped}; owed {periodsOf(__Raw.loadWord(thread, offset: contextOwedOffset), period: period)}, lost {__Raw.loadWord(row, offset: tallyOffset(tallyLost))}\n")
+				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWord(row, offset: tallyOffset(tallyInside))}; dropped late {dropped}; owed {ticksOwed(thread, period: period)}, lost {__Raw.loadWord(row, offset: tallyOffset(tallyLost))}\n")
 			end 'rows'
 		end 'printTicks'
 
@@ -217,6 +219,37 @@
 			end 'rows'
 			return 0
 		end 'tallyOf'
+
+		// ticksOwed is how many whole periods the calls of a thread are owed. The account takes a sample outside them at the ticker's next question, so until then the
+		// period that it stands for is not owed any more, though the word still has it. The two words are of one moment only while the ticker is held or
+		// has ended.
+		export function ticksOwed(thread Count, period Count) returns Count
+			return periodsOf(leftUntil(__Raw.loadWord(thread, offset: contextOwedOffset), now: __Raw.loadAcquire(thread, offset: contextSampledOffset)), period: period)
+		end 'ticksOwed'
+
+		// ticksOwedAsked is ticksOwed of the running thread, once the ticker has asked the system about it in a call.
+		export function ticksOwedAsked(scheduler Count, period Count) returns Count
+			testHoldsChange(scheduler, clear: 0, add: testHoldTickAsk)
+			awaitTickerHeld(scheduler, mark: testTickAskHeld)
+			testHoldsChange(scheduler, clear: testTickAskHeld, add: 0)
+			awaitTickerHeld(scheduler, mark: testTickAskHeld)
+			let owed = ticksOwed(__Raw.threadContext(), period: period)
+			testHoldsChange(scheduler, clear: testHoldTickAsk or testTickAskHeld, add: 0)
+			return owed
+		end 'ticksOwedAsked'
+
+		// awaitTickerHeld comes back once the ticker is held, before a question about the running thread where it is held there. The thread makes calls
+		// meanwhile, since the ticker asks about one in a call.
+		export function awaitTickerHeld(scheduler Count, mark Count)
+			while true 'ticks'
+				if testHeld(scheduler, bits: mark) 'held'
+					if mark != testTickAskHeld or __Raw.loadAcquire(__Raw.threadContext(), offset: contextTickHoldOffset) == set then return
+					testHoldsChange(scheduler, clear: mark, add: 0)
+				end 'held'
+				_ = threadCpuTime()
+				procyield(awaitWork)
+			end 'ticks'
+		end 'awaitTickerHeld'
 
 		export function periodsOf(nanos Count, period Count) returns Count
 			return try nanos / period otherwise panic("a profile's period is above 0")
