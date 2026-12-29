@@ -5589,8 +5589,9 @@ option of that kind is one row of the roster.
   past its countdown. The form is copied into the heap's door, but the function it calls calls `__Raw.onWorkerStack`, which
   means its own frame, so it is never inlined and is listed among the sidecar's functions, and every program reaches the door.
   `heap` refuses an executable whose sidecar lists no such function, before it runs anything, naming `maxon build --heap-profile`.
-- **A stack is trimmed offline.** The profile holds the return addresses above the sampled allocation's own frame record, the
-  allocator's and the array growth's frames among them. The report drops the runtime's frames at the leaf, so the first frame
+- **A stack is trimmed offline.** The profile holds the return addresses from the call of the heap's door out, the array growth's
+  frames among them; the door's own and what it called for the box are left off as the stack is taken ("The sanitizer"), so
+  they are no part of what a box is grouped by. The report drops the runtime's frames at the leaf, so the first frame
   of a stack is the code that allocated, and keeps a stack of nothing but runtime frames whole. Stacks that trim to the same
   frames are one stack of the report, their figures summed. A return address that is no address inside a function of the sidecar
   is refused, not named.
@@ -10290,7 +10291,11 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   of the map, as a slot that a trim of the central record drops does (`sanitizeForgetSlot`), whose other page may stay. The stacks
   are up to `sanitizerMostFrames` return addresses by the frame walk of the heap profile, interned in a stack depot (a chained table of the
   runtime's memory, read without a lock and inserted into under one, whose bucket is chosen by Go's `stkbucket` hash of the frames), so a
-  record holds one word for each. A state changes by
+  record holds one word for each. A stack starts at the call of the heap's door: the door reads where it returns to and hands that to the hook,
+  and the walk skips every frame below it, so what the door called for the box (a popped slot, a fresh one, a thread's first) is in no stack
+  and one line of a program has one stack, whatever the heap held. The frames of the runtime above the door stay, an array's growth among
+  them. A large box that grows in place takes the growth's stack as its allocation's, as a moved one has it, so the report does not tell
+  whether the pages beside it were free. A state changes by
   compare-exchange (`live` to `quarantined` at a free), and a change that fails is the report. The runtime's own hooks (`sanitizeKind`,
   the alloc doors', `pageFree`'s, the free door's, the count doors', the start's, the leak doors', an outgrown array's and those of the
   ranges and buffers that the runtime reads) are empty functions that a plain build
@@ -10772,9 +10777,9 @@ none on another counts as one, and its difference with an address counts as one 
 addresses on every way is none. So that no finding needs a second look at another function, it trusts no callee: nothing comes back
 from a call that was given nothing. The one address that lies in the frame with no store of the function's own is the caller's frame
 pointer in the frame record, so a load of that word gives an address too. Every compile holds every allocated function to it, with no exception and with no flag asked for (`requireHomes`): a function
-that breaks a rule is an internal error that names the function, the instruction and the rule. Only a test of the runtime reads its
-frame pointer (`__Raw.framePointer`), and one that hands a frame on gets it from the door to the worker's stack
-(`tests/support/runtime/frames.maxon`). The routines written in `RoutineOp` are held where they are written:
+that breaks a rule is an internal error that names the function, the instruction and the rule. Only a test of the runtime takes its
+frame pointer (`__Raw.framePointer`; `__Raw.returnAddress` only loads through it), and one that hands a frame on gets it from the door
+to the worker's stack (`tests/support/runtime/frames.maxon`). The routines written in `RoutineOp` are held where they are written:
 `RoutineOp.emit` refuses an op that takes the frame pointer or the stack pointer as a value.
 
 **The homes of a frame's objects.** What keeps those rules is `settleHomes` (`homes.maxon`), which runs between the removal of dead code
@@ -11065,6 +11070,7 @@ are a `Count`:
 | `__Raw.standsForC()` | makes no code: the function it is written in stands in the place of a stub in the worker of a foreign library, for a test of the runtime (see "Foreign types") |
 | `__Raw.wipeStack(depths)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change and what `rt.moreStack` last kept of the registers in the thread's block, then the words below the caller's stack pointer from the top down to that pointer less the low half of `depths`, and 16 KiB further in a run of `MAXON_MOVE_STACKS` ("The growth of a stack"), but no further than the stack's low end, which it reads from the record of the stack in use (`switchStackLowOffset`, past the guard), then as many bytes above the area's top as its high half says, so that `wipeStack(calleeStackDepth())` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it (see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
 | `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`InstrShape.ownFrame`, as for `calleeStackDepth`). Only the runtime's tests read it; the runtime's own walks start from the record that `rt.onWorkerStack` gives the function it runs ("The worker's stack") |
+| `__Raw.returnAddress()` | where the function it is written in returns to, a load of the return slot of its own frame record, so such a function keeps a record and is never copied into a caller, as for `framePointer`. A code address, which a stack that moves leaves as it is; a stop that was asked for may have changed it to `rt.returnPreempt`, which `returnHeld` reads through. A door of the heap reads it for the stack that is recorded ("The sanitizer") |
 | `__Raw.heapProfilePathAddress()` | the address of `rt.heapProfilePath`, the NUL-terminated path of the `.mxheap` file, which the start unit defines only in a build given `--heap-profile`: only the form of the runtime that such a build settles names it |
 | `__Raw.emptyArrayAddress()` | the address of `rt.array.empty`, the shared empty array ("The shared empty array") |
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
@@ -11158,7 +11164,7 @@ green thread's stack holds no more of one than the call of the door: the fatal d
 `fatalTracebackAlone`), the heap profile's sample (`heapProfileSample`) and the sanitizer's stack of a box
 (`capturedStack`), as Go takes a sample and prints a panic on g0. No function of the runtime takes the address of its own frame
 record (`runtimestacks.maxtest`, which also lists the functions that read a stack pointer, a frame pointer or a bound from a
-record). On Windows a fault's vectored handler runs on the stack that failed, below what the system's dispatch took of it, so
+record); `__Raw.returnAddress` loads from it and hands no address on. On Windows a fault's vectored handler runs on the stack that failed, below what the system's dispatch took of it, so
 `rt.fault` and `rt.lastFault` leave for the worker's stack too before they claim the exit (in `rt.faultExit`, the one
 routine both go on in, run by `rt.onWorkerStack`), and use little of the failing stack; the door's record, whose frame pointer is the
 faulting code's, leaves the listing on the green thread's stack to go on from the fault's registers.

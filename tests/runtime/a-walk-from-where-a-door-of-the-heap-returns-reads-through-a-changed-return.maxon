@@ -1,0 +1,76 @@
+// A door of the heap reads where it returns to (__Raw.returnAddress) and has the running stack listed from there (runningFrames). A stop that
+// was asked for may have changed that return to rt.returnPreempt before the door reads it or after: the list starts at the call of the door
+// all the same, and is the one of an unchanged return. It does too where the door read the changed return and the return was put back before
+// the walk. The door here is a function of the test's, whose return the test changes.
+// with: runtime/frames
+// with: runtime/returns
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> the walk starts at the call of the door: yes
+//> a changed return reads as rt.returnPreempt: yes
+//> read changed: yes
+//> read before the change: yes
+//> read changed, put back: yes
+
+// testFrames is how many return addresses a walk keeps, more than the calls of the test.
+let testFrames = 8 as Count
+
+let testFramesBytes = 64 as Count
+
+// The words that testListed hands to the worker's stack.
+let testCallerOffset = 0 as Count
+
+let testIntoOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	holdMonitor(scheduler)
+	exitBlocking()
+	stackStands()
+	testDoor()
+	releaseMonitor(scheduler)
+	return 0
+end 'main'
+
+function testDoor()
+	let own = callersFrame()
+	let returned = __Raw.loadWord(own, offset: frameReturnOffset)
+	let wanted = __Raw.frameBuffer(testFramesBytes)
+	let unchanged = __Raw.returnAddress()
+	let found = testListed(unchanged, into: wanted)
+	report("the walk starts at the call of the door", ok: unchanged == returned and __Raw.loadWord(wanted, offset: 0) == returned)
+	stopAsReturned(own)
+	let changed = __Raw.returnAddress()
+	report("a changed return reads as rt.returnPreempt", ok: changed == __Raw.returnPreemptAddress())
+	report("read changed", ok: testListsAs(changed, wanted: wanted, count: found))
+	report("read before the change", ok: testListsAs(unchanged, wanted: wanted, count: found))
+	__Raw.storeWord(own, offset: frameReturnOffset, value: returned)
+	__Raw.storeRelease(greenCurrent(), offset: greenReturnSlotOffset, value: noReturnSlot)
+	report("read changed, put back", ok: testListsAs(changed, wanted: wanted, count: found))
+end 'testDoor'
+
+// testListsAs is whether the walk from caller gives the count return addresses at wanted.
+function testListsAs(caller Count, wanted Count, count Count) returns bool
+	let into = __Raw.frameBuffer(testFramesBytes)
+	return testListed(caller, into: into) == count and bytesEqual(into, other: wanted, count: frameWordsBytes(count))
+end 'testListsAs'
+
+// testListed is the walk from caller, made on the worker's stack as a door's hook makes it (capturedStack).
+function testListed(caller Count, into Count) returns Count
+	let words = __Raw.frameBuffer(testWordsBytes)
+	__Raw.storeWord(words, offset: testCallerOffset, value: caller)
+	__Raw.storeWord(words, offset: testIntoOffset, value: into)
+	return __Raw.onWorkerStack(__Raw.codeAddress("testWalk"), arg1: words)
+end 'testListed'
+
+function testWalk(words Count, frame Count) returns Count
+	return runningFrames(frame, into: __Raw.loadWord(words, offset: testIntoOffset), most: testFrames, caller: __Raw.loadWord(words, offset: testCallerOffset))
+end 'testWalk'
+
+function report(name String, ok bool)
+	print("{name}: {"yes" if ok else "no"}\n")
+end 'report'

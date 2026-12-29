@@ -1,0 +1,218 @@
+// Where the stack that a door of the heap records starts (the sanitizer's freed at and allocated at, and the heap profile's): at the
+// call of the door, whatever the door did for the box, so that one line of a program has one stack.
+
+// emptiedQuarantine has a freed slot go back to its heap at once, so that the next box of its size pops it.
+let emptiedQuarantine = "quarantine=0"
+
+// reusedLeakSource frees a box and then leaks a thousand from one line, the first of which pops the freed slot and the others not.
+let reusedLeakSource = "function main() returns ExitCode\n\tfree(alloc(40))\n\tfor _ in 0 upto 1000 'boxes'\n\t\t_ = alloc(40)\n\tend 'boxes'\n\treturn 0\nend 'main'\n"
+
+// heaplessLeakSource leaks a box on a thread that has no heap and one on a thread that has one, from one line: main spins without
+// yielding while the first green thread runs, so that another thread runs it.
+let heaplessLeakSource = "let doneOffset = 0 as Count\n\nlet heaplessOffset = 8 as Count\n\nfunction main() returns ExitCode\n\tlet words = alloc(16)\n\tlet first = leaving(words)\n\twhile __Raw.loadAcquire(words, offset: doneOffset) == 0 'spin'\n\t\tosyield()\n\tend 'spin'\n\t_ = greenAwait(first)\n\tif __Raw.loadWord(words, offset: heaplessOffset) == 0 then panic(\"the first box was made by a thread that had a heap\")\n\t_ = greenAwait(leaving(words))\n\tfree(words)\n\treturn 0\nend 'main'\n\nfunction leaving(words Count) returns Count\n\tlet g = greenSpawn(__Raw.codeAddress(\"leaves\"))\n\tgreenSetArgument(g, index: 0, value: words)\n\tgreenReady(g)\n\treturn g\nend 'leaving'\n\nfunction leaves(g Count) returns Count\n\tlet words = greenArgument(g, index: 0)\n\t__Raw.storeWord(words, offset: heaplessOffset, value: 1 if __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset) == noHeap else 0)\n\t_ = alloc(40)\n\t__Raw.storeRelease(words, offset: doneOffset, value: 1)\n\treturn 0\nend 'leaves'\n"
+
+// doorsSource makes one box by the door that its first argument names, on a green thread, and frees it twice, which the sanitizer
+// reports with both stacks, or once where it has a third argument `once`. Its second argument is the state that the door finds the
+// heap in: `fresh`, `popped` (a box of this door was made and freed before) or `heapless` (the thread has no heap, main spinning
+// while another runs the green thread). The box of allocUncountedUnzeroed is held to the sanitizer's poison, a thread's first too.
+let doorsSource = "let doneOffset = 0 as Count\n\nlet heaplessOffset = 8 as Count\n\nlet oldOffset = 16 as Count\n\nlet boxOffset = 24 as Count\n\nlet wordsBytes = 32 as Count\n\nlet smallBytes = 40 as Count\n\nlet movedBytes = 200 as Count\n\nlet largeBytes = 100000 as Count\n\nlet grownBytes = 100001 as Count\n\nlet deepCalls = 20 as Count\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args()\n\tlet door = try args.get(1) otherwise panic(\"no door\")\n\tlet state = try args.get(2) otherwise panic(\"no state\")\n\tlet words = alloc(wordsBytes)\n\tif state == \"popped\" then dropped(door, box: madeBy(door, words: words, spins: false))\n\tlet box = madeBy(door, words: words, spins: state == \"heapless\")\n\tdropped(door, box: box)\n\tif not args.contains(\"once\") then dropped(door, box: box)\n\tfree(words)\n\treturn 0\nend 'main'\n\n// A large box's run is whole pages, so it holds one byte more than the box asked and grows in place whatever lies after it.\nfunction madeBy(door String, words Count, spins bool) returns Count\n\tvar old = noBox\n\tif door == \"movedSmall\" or door == \"movedLarge\" then old = alloc(smallBytes)\n\tif door == \"grownInPlace\" then old = alloc(largeBytes)\n\t__Raw.storeWord(words, offset: oldOffset, value: old)\n\t__Raw.storeWord(words, offset: doneOffset, value: 0)\n\tlet g = greenSpawn(makerOf(door))\n\tgreenSetArgument(g, index: 0, value: words)\n\tgreenReady(g)\n\twhile spins and __Raw.loadAcquire(words, offset: doneOffset) == 0 'spin'\n\t\tosyield()\n\tend 'spin'\n\t_ = greenAwait(g)\n\tif spins and __Raw.loadWord(words, offset: heaplessOffset) == 0 then panic(\"the box was made by a thread that had a heap\")\n\tlet box = __Raw.loadWord(words, offset: boxOffset)\n\tif old != noBox and (door == \"grownInPlace\") != (box == old) then panic(\"the box was not grown the way its door's name says\")\n\tif box != old then free(old)\n\treturn box\nend 'madeBy'\n\nfunction makerOf(door String) returns Count\n\tif door == \"alloc\" or door == \"string\" then return __Raw.codeAddress(\"byAlloc\")\n\tif door == \"large\" then return __Raw.codeAddress(\"byLargeAlloc\")\n\tif door == \"unzeroed\" then return __Raw.codeAddress(\"byAllocUnzeroed\")\n\tif door == \"uncounted\" then return __Raw.codeAddress(\"byAllocUncounted\")\n\tif door == \"uncountedUnzeroed\" then return __Raw.codeAddress(\"byAllocUncountedUnzeroed\")\n\tif door == \"typed\" then return __Raw.codeAddress(\"byAllocTyped\")\n\tif door == \"movedSmall\" then return __Raw.codeAddress(\"bySmallGrowth\")\n\tif door == \"movedLarge\" then return __Raw.codeAddress(\"byLargeGrowth\")\n\tif door == \"grownInPlace\" then return __Raw.codeAddress(\"byGrowthInPlace\")\n\tif door == \"deep\" then return __Raw.codeAddress(\"byDeepCalls\")\n\tpanic(\"no such door\")\nend 'makerOf'\n\nfunction dropped(door String, box Count)\n\tif door == \"uncounted\" or door == \"uncountedUnzeroed\" 'uncounted'\n\t\tdropUncounted(box)\n\t\treturn\n\tend 'uncounted'\n\tif door == \"string\" 'string'\n\t\tdropString(box)\n\t\treturn\n\tend 'string'\n\tdropCounted(box)\nend 'dropped'\n\nfunction dropCounted(box Count)\n\tfree(box)\nend 'dropCounted'\n\nfunction dropUncounted(box Count)\n\tfreeUncounted(box)\nend 'dropUncounted'\n\nfunction dropString(box Count)\n\tsanitizeFreeString(box, word: 0)\nend 'dropString'\n\nfunction entered(g Count) returns Count\n\tlet words = greenArgument(g, index: 0)\n\t__Raw.storeWord(words, offset: heaplessOffset, value: 1 if __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset) == noHeap else 0)\n\treturn words\nend 'entered'\n\nfunction left(words Count, box Count) returns Count\n\tfillBytes(box, count: 16, value: 0)\n\t__Raw.storeWord(words, offset: boxOffset, value: box)\n\t__Raw.storeRelease(words, offset: doneOffset, value: 1)\n\treturn 0\nend 'left'\n\nfunction byAlloc(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: alloc(smallBytes))\nend 'byAlloc'\n\nfunction byLargeAlloc(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: alloc(largeBytes))\nend 'byLargeAlloc'\n\nfunction byAllocUnzeroed(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: allocUnzeroed(smallBytes))\nend 'byAllocUnzeroed'\n\nfunction byAllocUncounted(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: allocUncounted(smallBytes))\nend 'byAllocUncounted'\n\nfunction byAllocUncountedUnzeroed(g Count) returns Count\n\tlet words = entered(g)\n\tlet box = allocUncountedUnzeroed(smallBytes)\n\tif __Raw.loadWord(box, offset: __Raw.wrappingSub(smallBytes, right: wordBytes)) != poisonedWord then panic(\"the unzeroed box is not poisoned\")\n\treturn left(words, box: box)\nend 'byAllocUncountedUnzeroed'\n\nfunction byAllocTyped(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: allocTyped(smallBytes, kind: recordBoxKind, typeDatum: noTypeDatum))\nend 'byAllocTyped'\n\nfunction bySmallGrowth(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: grownBox(__Raw.loadWord(words, offset: oldOffset), held: smallBytes, kept: smallBytes, bytes: movedBytes))\nend 'bySmallGrowth'\n\nfunction byLargeGrowth(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: grownBox(__Raw.loadWord(words, offset: oldOffset), held: smallBytes, kept: smallBytes, bytes: largeBytes))\nend 'byLargeGrowth'\n\nfunction byGrowthInPlace(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: grownBox(__Raw.loadWord(words, offset: oldOffset), held: largeBytes, kept: largeBytes, bytes: grownBytes))\nend 'byGrowthInPlace'\n\nfunction byDeepCalls(g Count) returns Count\n\tlet words = entered(g)\n\treturn left(words, box: deeper(deepCalls))\nend 'byDeepCalls'\n\nfunction deeper(calls Count) returns Count\n\tif calls == 0 then return bottom()\n\tlet box = deeper(__Raw.wrappingSub(calls, right: 1))\n\tif box == noBox then panic(\"no box\")\n\treturn box\nend 'deeper'\n\nfunction bottom() returns Count\n\tlet box = alloc(smallBytes)\n\tif box == noBox then panic(\"no box\")\n\treturn box\nend 'bottom'\n"
+
+let doorsName = "heap-doors"
+
+// DoorCase is one box of doorsSource: the door it is asked for by, and the functions whose calls of a door its stacks start at.
+type DoorCase
+	export var door as String
+	export var maker as String
+	export var dropper as String
+
+	static function make(consumes door String, consumes maker String, consumes dropper String) returns Self
+		return Self{door: door, maker: maker, dropper: dropper}
+	end 'make'
+end 'DoorCase'
+
+typealias DoorCases = Array with DoorCase
+
+function doorCases() returns DoorCases
+	var cases = DoorCases.create(0)
+	cases.push(DoorCase.make("alloc", maker: "byAlloc", dropper: "dropCounted"))
+	cases.push(DoorCase.make("large", maker: "byLargeAlloc", dropper: "dropCounted"))
+	cases.push(DoorCase.make("unzeroed", maker: "byAllocUnzeroed", dropper: "dropCounted"))
+	cases.push(DoorCase.make("uncounted", maker: "byAllocUncounted", dropper: "dropUncounted"))
+	cases.push(DoorCase.make("uncountedUnzeroed", maker: "byAllocUncountedUnzeroed", dropper: "dropUncounted"))
+	cases.push(DoorCase.make("typed", maker: "byAllocTyped", dropper: "dropCounted"))
+	cases.push(DoorCase.make("movedSmall", maker: "bySmallGrowth", dropper: "dropCounted"))
+	cases.push(DoorCase.make("movedLarge", maker: "byLargeGrowth", dropper: "dropCounted"))
+	cases.push(DoorCase.make("grownInPlace", maker: "byGrowthInPlace", dropper: "dropCounted"))
+	cases.push(DoorCase.make("string", maker: "byAlloc", dropper: "dropString"))
+	cases.push(DoorCase.make("deep", maker: "bottom", dropper: "dropCounted"))
+	return cases
+end 'doorCases'
+
+let freshState = "fresh"
+
+let poppedState = "popped"
+
+let heaplessState = "heapless"
+
+let otherStates = [poppedState, heaplessState]
+
+// DoorStacks are the two lines of a double free's report that list calls.
+type DoorStacks
+	export var freed as String
+	export var allocated as String
+
+	static function make(consumes freed String, consumes allocated String) returns Self
+		return Self{freed: freed, allocated: allocated}
+	end 'make'
+end 'DoorStacks'
+
+// doorEnvironment is what a run of doorsSource in a state is given. One processor keeps the green thread on main's thread, whose
+// heap holds what main freed; a second one, with no preemption, runs it on another thread while main spins.
+function doorEnvironment(state String) returns StringArray
+	var environment = StringArray.create(0)
+	environment.push("{ir.maxProcsVariable}{assignedValueSeparator}{2 if state == heaplessState else 1}")
+	environment.push("{ir.preemptVariable}{assignedValueSeparator}off")
+	return environment
+end 'doorEnvironment'
+
+function doorArguments(door String, state String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push(door.clone())
+	arguments.push(state.clone())
+	return arguments
+end 'doorArguments'
+
+// doorStacks runs the sanitized build for one door in one state.
+function doorStacks(exe String, door String, state String) returns DoorStacks
+	var environment = doorEnvironment(state)
+	environment.push("{ir.sanitizeVariable}{assignedValueSeparator}{emptiedQuarantine}")
+	let out = ranProgram(exe, environment: environment, arguments: doorArguments(door, state: state), what: "heap stacks: {door} {state}")
+	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode or not out.stderr.startsWith("sanitizer: double free") then panic("heap stacks: {door} {state} ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	var freed = ""
+	var allocated = ""
+	for line in out.stderr.lines() 'lines'
+		if line.startsWith(freedAtHead) then freed = line.clone()
+		if line.startsWith(allocatedAtHead) then allocated = line.clone()
+	end 'lines'
+	if freed.isEmpty() or allocated.isEmpty() then panic("heap stacks: the report of {door} {state} has not both stacks: {out.stderr}")
+	return DoorStacks.make(freed, allocated: allocated)
+end 'doorStacks'
+
+// innermostName is the function of the innermost body at a call, which namedReturns gives last.
+function innermostName(reader mxdbg.MxdbgReader, offset Count) returns String
+	var name = ""
+	for frame in debugger.namedReturns(reader, callers: [offset] as mxdbg.MxheapFrames) 'bodies'
+		name = frame.name.clone()
+	end 'bodies'
+	return name
+end 'innermostName'
+
+// listedNames are the functions of the calls that a line of a report lists, each the innermost body at its call, in the line's order.
+function listedNames(reader mxdbg.MxdbgReader, line String) returns StringArray
+	var listed as TraceItems
+	match consumes traceListOf(line) 'list'
+		calls(items) then listed = items
+		wrong(word) then panic("heap stacks: `{word}` in `{line}` is no call of a list")
+	end 'list'
+	var names = StringArray.create(0)
+	for item in listed 'items'
+		match item 'item'
+			call(offset, _) then names.push(innermostName(reader, offset: offset))
+			outside or
+			missing or
+			leftOut then panic("heap stacks: `{line}` lists more than calls of the program's code")
+		end 'item'
+	end 'items'
+	return names
+end 'listedNames'
+
+// requireInnermost holds the stack of a line to start in the function named name.
+function requireInnermost(reader mxdbg.MxdbgReader, line String, name String, door String)
+	let names = listedNames(reader, line: line)
+	let first = try names.get(0) otherwise panic("heap stacks: {door}: `{line}` lists no call")
+	if not first.endsWith("{moduleQualifier}{name}") then panic("heap stacks: {door}: the stack starts in {first}, not in {name}: {names.joined(separator: " ")}")
+end 'requireInnermost'
+
+test 'a stack that a door of the heap records starts at the call of the door, whatever the state of the heap'
+	let built = NamingProgram.ofRuntime(doorsName, source: doorsSource, sanitizes: true)
+	for which in doorCases() 'doors'
+		let fresh = doorStacks(built.exe, door: which.door, state: freshState)
+		requireInnermost(built.reader, line: fresh.allocated, name: which.maker, door: which.door)
+		requireInnermost(built.reader, line: fresh.freed, name: which.dropper, door: which.door)
+		for state in otherStates 'states'
+			let other = doorStacks(built.exe, door: which.door, state: state)
+			table.assertEqStr(other.allocated, expected: fresh.allocated, label: "where the {state} box of {which.door} was allocated")
+			table.assertEqStr(other.freed, expected: fresh.freed, label: "where the {state} box of {which.door} was freed")
+		end 'states'
+	end 'doors'
+	built.ended()
+end 'a stack that a door of the heap records starts at the call of the door, whatever the state of the heap'
+
+test 'a stack keeps as many calls of the program as it has room for, none of them given to the allocator'
+	let built = NamingProgram.ofRuntime("{doorsName}-depth", source: doorsSource, sanitizes: true)
+	let stacks = doorStacks(built.exe, door: "deep", state: freshState)
+	let names = listedNames(built.reader, line: stacks.allocated)
+	if names.count() != ir.sanitizerMostFrames then panic("heap stacks: a deep stack lists {names.count()} calls, not {ir.sanitizerMostFrames}: {names.joined(separator: " ")}")
+	for i in 1 upto names.count() 'callers'
+		let name = names.get(i)
+		if not name.endsWith("{moduleQualifier}deeper") then panic("heap stacks: call {i} of the deep stack is in {name}: {names.joined(separator: " ")}")
+	end 'callers'
+	built.ended()
+end 'a stack keeps as many calls of the program as it has room for, none of them given to the allocator'
+
+// expectOneGroup holds the leak report of source to one group, of the boxes of its one line: bytes in all.
+function expectOneGroup(name String, source String, options String, consumes environment StringArray, boxes Count, bytes Count)
+	let out = probeRun(name, source: source, sanitizes: true, options: options, environment: environment)
+	expectReport(out, name: name, start: "sanitizer: leak at the end of the program: {boxes} boxes are still live, which no owner freed\n{boxes} record of {bytes} bytes, allocated at: 0x", sections: StringArray.create(0))
+end 'expectOneGroup'
+
+test 'a box that pops a freed slot is of the leak group of its line'
+	expectOneGroup("reused-leak", source: reusedLeakSource, options: emptiedQuarantine, environment: StringArray.create(0), boxes: 1000, bytes: 40000)
+end 'a box that pops a freed slot is of the leak group of its line'
+
+test 'a box that a thread with no heap allocates is of the leak group of its line'
+	var environment = StringArray.create(0)
+	environment.push("{ir.maxProcsVariable}{assignedValueSeparator}2")
+	environment.push("{ir.preemptVariable}{assignedValueSeparator}off")
+	expectOneGroup("heapless-leak", source: heaplessLeakSource, options: "", environment: environment, boxes: 2, bytes: 80)
+end 'a box that a thread with no heap allocates is of the leak group of its line'
+
+// countedDropper frees the boxes of the counted doors, which alone the heap profile records.
+let countedDropper = "dropCounted"
+
+// typedDoor is allocTyped, a door of a sanitized build alone.
+let typedDoor = "typed"
+
+// expectProfiled runs the profiled build for one door in one state and holds each bucket of its heap profile that names the door's
+// maker to start there, and those buckets to hold the maker's boxes, one for each time it was called.
+function expectProfiled(built NamingProgram, which DoorCase, state String)
+	var environment = doorEnvironment(state)
+	environment.push("{ir.heapProfileRateVariable}{assignedValueSeparator}{everyBoxRate}")
+	var arguments = doorArguments(which.door, state: state)
+	arguments.push("once")
+	let out = ranProgram(built.exe, environment: environment, arguments: arguments, what: "heap stacks: the profile of {which.door} {state}")
+	if target.shellExitCodeOf(out.status) != 0 then panic("heap stacks: the profiled {which.door} {state} ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	let data = heapProfileOf(built.exe, reader: built.reader)
+	var boxes = 0 as Count
+	for bucket in data.buckets 'buckets'
+		if not framesName(built.reader, bucket: bucket, name: which.maker) then continue 'buckets'
+		let innermost = try bucket.frames.get(0) otherwise panic("heap stacks: a bucket of no frame")
+		let first = innermostName(built.reader, offset: innermost)
+		if not first.endsWith("{moduleQualifier}{which.maker}") then panic("heap stacks: {which.door} {state}: a stack of the profile starts in {first}, not in {which.maker}")
+		boxes = try boxes + bucket.allocatedObjects otherwise panic("heap stacks: the boxes past a word")
+	end 'buckets'
+	let made = 2 if state == poppedState else 1
+	if boxes != made then panic("heap stacks: {which.door} {state}: the profile holds {boxes} boxes of {which.maker}, which made {made}")
+end 'expectProfiled'
+
+test 'a heap profile holds a box on a stack that starts at the call of its door, whatever the state of the heap'
+	let built = NamingProgram.ofRuntime("{doorsName}-profile", source: doorsSource, profiles: true)
+	for which in doorCases() 'doors'
+		if which.dropper != countedDropper or which.door == typedDoor then continue 'doors'
+		expectProfiled(built, which: which, state: freshState)
+		for state in otherStates 'states'
+			expectProfiled(built, which: which, state: state)
+		end 'states'
+	end 'doors'
+	built.ended()
+end 'a heap profile holds a box on a stack that starts at the call of its door, whatever the state of the heap'

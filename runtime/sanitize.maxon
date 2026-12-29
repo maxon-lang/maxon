@@ -546,9 +546,9 @@ function giveSpares(root Count, offset Count, first Count, last Count, link Coun
 	unlock(root, offset: rootSpareLockOffset)
 end 'giveSpares'
 
-// sanitizeAllocated is the alloc doors' hook of a box of bytes that heap, the running thread's, gives: nothing, settled as
-// sanitizeRecordAlloc.
-function sanitizeAllocated(heap Count, box Count, bytes Count, kind Count)
+// sanitizeAllocated is the alloc doors' hook of a box of bytes that heap, the running thread's, gives to caller: nothing,
+// settled as sanitizeRecordAlloc.
+function sanitizeAllocated(heap Count, box Count, bytes Count, kind Count, caller Count)
 end 'sanitizeAllocated'
 
 // sanitizeRecordAlloc makes the box's record live, of the kind its door gives until its maker tags it with a truer one. The door
@@ -557,7 +557,7 @@ end 'sanitizeAllocated'
 // keeps its class until a trim drops it, which takes its record off the map (sanitizeSlotDropped), so the record of a slot start is
 // reused each time the slot is given again. A counted door's box may already hold a live record of allocUncounted's,
 // which allocFresh's refill takes inside the door: the outer door writes the record again, so its kind and stack are the box's.
-function sanitizeRecordAlloc(heap Count, box Count, bytes Count, kind Count)
+function sanitizeRecordAlloc(heap Count, box Count, bytes Count, kind Count, caller Count)
 	let root = sanitizerRoot(heapPages(heap))
 	let place = mapPlace(root, address: box)
 	var record = __Raw.loadWord(place, offset: 0)
@@ -565,7 +565,7 @@ function sanitizeRecordAlloc(heap Count, box Count, bytes Count, kind Count)
 	if fresh then record = carveRecord(heap, root: root)
 	__Raw.storeWord(record, offset: recordTypeOffset, value: noTypeDatum)
 	__Raw.storeWord(record, offset: recordBytesOffset, value: bytes)
-	__Raw.storeWord(record, offset: recordAllocStackOffset, value: capturedStack(root))
+	__Raw.storeWord(record, offset: recordAllocStackOffset, value: capturedStack(root, caller: caller))
 	__Raw.storeWord(record, offset: recordFreeStackOffset, value: noDepotStack)
 	__Raw.storeWord(record, offset: recordLinkOffset, value: noBoxRecord)
 	__Raw.storeWord(record, offset: recordHolderOffset, value: noHeap)
@@ -612,21 +612,27 @@ function tagRecord(box Count, kind Count, typeDatum Count)
 end 'tagRecord'
 
 // allocTyped is the allocation of a build given --sanitize, which passes the box's kind and the address of its type's name datum.
+// It is a door of its own, so that the box's stack starts at its caller.
 function allocTyped(bytes Count, kind Count, typeDatum Count) returns Count
-	let box = alloc(bytes)
+	let caller = __Raw.returnAddress()
+	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	let box = countedBoxFor(heap, bytes: bytes, zeroed: true, caller: caller)
 	tagRecord(box, kind: kind, typeDatum: typeDatum)
 	return box
 end 'allocTyped'
 
-// sanitizeResized is growInPlace's hook of a large box that now holds bytes: nothing, settled as sanitizeResize.
-function sanitizeResized(box Count, bytes Count)
+// sanitizeResized is growInPlace's hook of a large box that now holds bytes for caller: nothing, settled as sanitizeResize.
+function sanitizeResized(box Count, bytes Count, caller Count)
 end 'sanitizeResized'
 
-function sanitizeResize(box Count, bytes Count)
+// sanitizeResize gives the record of a box grown in place the growth's stack, as a box that moved to grow has: which of the two a
+// growth is depends on what pages lie free after the box. ASan's realloc, which always moves, records the growth's stack.
+function sanitizeResize(box Count, bytes Count, caller Count)
 	let root = sanitizerRoot(heapPages(runningHeap()))
 	let record = sanitizerRecordOf(root, address: box)
 	if record == noBoxRecord then runtimeFatal("the sanitizer resizes a box that no alloc door gave")
 	__Raw.storeWord(record, offset: recordBytesOffset, value: bytes)
+	__Raw.storeWord(record, offset: recordAllocStackOffset, value: capturedStack(root, caller: caller))
 	tagLaterPages(root, box: box, record: record)
 end 'sanitizeResize'
 
@@ -737,13 +743,13 @@ function sanitizeClearRun(pages Count, run Count, count Count)
 	giveSpares(root, offset: rootSpareTablesOffset, first: firstTable, last: lastTable, link: spareTableLinkOffset)
 end 'sanitizeClearRun'
 
-// capturedStack is the depot's stack of the running code above the caller, or noDepotStack before the sanitizer's start and on a
-// thread whose stack bounds are not set yet, whose walk runningFrames would refuse.
-function capturedStack(root Count) returns Count
+// capturedStack is the depot's stack of the running code from caller, where a door of the heap returns to, or noDepotStack before
+// the sanitizer's start and on a thread whose stack bounds are not set yet, whose walk runningFrames would refuse.
+function capturedStack(root Count, caller Count) returns Count
 	if __Raw.loadAcquire(root, offset: rootStartedOffset) == unset then return noDepotStack
 	if __Raw.loadWord(__Raw.threadContext(), offset: contextStackRootOffset) == unset then return noDepotStack
 	#if os(Windows) or os(Linux) or os(macOS)
-		return __Raw.onWorkerStack(__Raw.codeAddress("depotCallersStack"), arg1: root)
+		return __Raw.onWorkerStack(__Raw.codeAddress("depotCallersStack"), arg1: caller)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -751,11 +757,11 @@ function capturedStack(root Count) returns Count
 end 'capturedStack'
 
 // depotCallersStack is capturedStack on the worker's stack, given the frame record of capturedStack.
-function depotCallersStack(root Count, caller Count) returns Count
+function depotCallersStack(caller Count, frame Count) returns Count
 	let room = __Raw.frameBuffer(sanitizerStackRoomBytes)
-	let found = runningFrames(caller, into: room, most: sanitizerMostFrames)
+	let found = runningFrames(frame, into: room, most: sanitizerMostFrames, caller: caller)
 	let depth = found if found < sanitizerMostFrames else sanitizerMostFrames
-	return depotStack(root, frames: room, depth: depth)
+	return depotStack(sanitizerRoot(heapPages(runningHeap())), frames: room, depth: depth)
 end 'depotCallersStack'
 
 // depotStack is the depot's entry of depth frames at frames, added where it has none.
@@ -820,17 +826,18 @@ function depotFind(table Count, bucket Count, hash Count, frames Count, depth Co
 	return noDepotStack
 end 'depotFind'
 
-// sanitizeFree is the free doors' check, which says whether it took the box: false, settled as sanitizeFreeTaken.
-function sanitizeFree(box Count, counted bool) returns bool
+// sanitizeFree is the free doors' check, given where the door returns to, which says whether it took the box: false, settled as
+// sanitizeFreeTaken.
+function sanitizeFree(box Count, counted bool, caller Count) returns bool
 	return false
 end 'sanitizeFree'
 
 // sanitizeFreeTaken is the free door of a build given --sanitize: the record's state goes from live to quarantined by a
 // compare-exchange, whose failure is the report (ASan's chunk_state), and the door then counts, logs, poisons and quarantines the
 // box. The heap profile's hook reads the box's mark before the box is poisoned.
-function sanitizeFreeTaken(box Count, counted bool) returns bool
+function sanitizeFreeTaken(box Count, counted bool, caller Count) returns bool
 	if not counted and leftQuarantine(box) then return false
-	freeThroughDoor(box, counted: counted, logged: counted)
+	freeThroughDoor(box, counted: counted, logged: counted, caller: caller)
 	return true
 end 'sanitizeFreeTaken'
 
@@ -846,7 +853,7 @@ end 'leftQuarantine'
 
 // freeThroughDoor is the door's work of sanitizeFreeTaken, which writes the free log's line where logged says. A box that the other
 // pair of doors gave is reported: the counts and the free log would be wrong by it.
-function freeThroughDoor(box Count, counted bool, logged bool)
+function freeThroughDoor(box Count, counted bool, logged bool, caller Count)
 	let heap = runningHeap()
 	let root = sanitizerRoot(heapPages(heap))
 	let site = freeSite if counted else freeUncountedSite
@@ -861,7 +868,7 @@ function freeThroughDoor(box Count, counted bool, logged bool)
 	if (word and stateMask) != stateLive or __Raw.compareExchange(record, offset: recordStateOffset, expected: word, desired: desired) != word 'raced'
 		reportFreed(doubleFreeViolationName, site: site, record: record, text: "", tail: alreadyFreedTail)
 	end 'raced'
-	__Raw.storeWord(record, offset: recordFreeStackOffset, value: capturedStack(root))
+	__Raw.storeWord(record, offset: recordFreeStackOffset, value: capturedStack(root, caller: caller))
 	if ((word shr doorShift) and doorMask) != (doorCounted if counted else doorUncounted) 'otherDoor'
 		reportFreed(ownershipViolationName, site: site, record: record, text: foreignFreeText, tail: otherUncountedDoorTail if counted else otherDoorTail)
 	end 'otherDoor'
@@ -923,6 +930,7 @@ end 'drainQuarantine'
 // sanitizeFreeString is the free of the bytes of an owned String in a build given --sanitize; word is the String's word, which
 // gives their length. The free log names the String by its text.
 function sanitizeFreeString(bytes Count, word Count)
+	let caller = __Raw.returnAddress()
 	if bytes == noBox then return
 	let root = sanitizerRoot(heapPages(runningHeap()))
 	if logsFrees(root) 'logged'
@@ -932,7 +940,7 @@ function sanitizeFreeString(bytes Count, word Count)
 		writeQuoted(slot, text: __Raw.stringOfWords(bytes, second: word and not stringOwnedBit))
 		writeText(slot, text: sanitizerLineEnd)
 	end 'logged'
-	freeThroughDoor(bytes, counted: true, logged: false)
+	freeThroughDoor(bytes, counted: true, logged: false, caller: caller)
 end 'sanitizeFreeString'
 
 // logsFrees is whether a free of the program's is written to the free log.

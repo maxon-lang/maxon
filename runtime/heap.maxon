@@ -166,22 +166,32 @@ let largeKeptWasteShift = 2 as Count
 // noSlot is no slot of a heap's kept large blocks: every slot's offset is past the start of the record.
 let noSlot = 0 as Count
 
+// A door of the heap that records a stack (an allocation's, a free's) reads where it returns to and hands that to the hook that
+// records: the stack starts at the call that returns there (runningFrames), so it holds the door's callers alone. What the door
+// calls for the box differs by the heap's state (a popped slot, a fresh one, a thread's first), and with it in the stack one line
+// of the program would have several. Go's writeHeapProto (runtime/pprof) leaves the leading runtime frames out of a heap
+// profile's stack, which it knows by name; here the runtime above a door, a growing array's, stays. So a door takes its box
+// itself or by a function that is given the caller; where allocFresh takes it by allocUncounted, the outer door records over that
+// one's record. An alloc door reads its caller in each branch that hands it on: read once before the first box's branch, which
+// keeps it, it would be computed on every allocation.
+
 // alloc is a new zeroed box of a number of bytes: a fixed-size box, whose builder relies on the zero (an owner count, an
 // empty array's box, a record a system call reads).
 function alloc(bytes Count) returns Count
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	if heap == noHeap then return allocFirst(bytes)
+	if heap == noHeap then return allocFirst(bytes, zeroed: true, caller: __Raw.returnAddress())
 	countAlloc(heap, bytes: bytes)
 	let box = classPop(heap, bytes: bytes)
+	let caller = __Raw.returnAddress()
 	if box == noBox 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: true)
-		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: recordBoxKind)
-		heapProfileAlloc(heap, box: missed, bytes: bytes)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: recordBoxKind, caller: caller)
+		heapProfileAlloc(heap, box: missed, bytes: bytes, caller: caller)
 		return missed
 	end 'miss'
 	zeroSlot(box, bytes: bytes)
-	sanitizeAllocated(heap, box: box, bytes: bytes, kind: recordBoxKind)
-	heapProfileAlloc(heap, box: box, bytes: bytes)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: recordBoxKind, caller: caller)
+	heapProfileAlloc(heap, box: box, bytes: bytes, caller: caller)
 	return box
 end 'alloc'
 
@@ -190,24 +200,26 @@ end 'alloc'
 // fresh slot of a chunk and new pages still read zero.
 function allocUnzeroed(bytes Count) returns Count
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	if heap == noHeap then return allocFirst(bytes)
+	if heap == noHeap then return allocFirst(bytes, zeroed: false, caller: __Raw.returnAddress())
 	countAlloc(heap, bytes: bytes)
 	let box = classPop(heap, bytes: bytes)
+	let caller = __Raw.returnAddress()
 	if box == noBox 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: false)
-		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: recordBoxKind)
-		heapProfileAlloc(heap, box: missed, bytes: bytes)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: recordBoxKind, caller: caller)
+		heapProfileAlloc(heap, box: missed, bytes: bytes, caller: caller)
 		return missed
 	end 'miss'
-	sanitizeAllocated(heap, box: box, bytes: bytes, kind: recordBoxKind)
-	heapProfileAlloc(heap, box: box, bytes: bytes)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: recordBoxKind, caller: caller)
+	heapProfileAlloc(heap, box: box, bytes: bytes, caller: caller)
 	return box
 end 'allocUnzeroed'
 
 // classPop is a slot of the linear class of a number of bytes popped off its stack in heap, the running thread's, or noBox
 // where the class is not linear or its stack is empty, for classMiss. It and zeroSlot are leaves, so each allocator's hit path
 // is straight-line in its own frame, and its one call, classMiss, ends its path, so the frame saves no register: the heap
-// profile's hook after it is nothing but in a build given --heap-profile, which keeps heap and bytes across it.
+// profile's hook after it is nothing but in a build given --heap-profile, which keeps heap, bytes and the door's caller
+// across it.
 function classPop(heap Count, bytes Count) returns Count
 	if bytes > linearLimitBytes then return noBox
 	return popSlot(heap, key: linearKey(bytes))
@@ -249,11 +261,36 @@ function zeroSlot(box Count, bytes Count)
 	end 'zero'
 end 'zeroSlot'
 
-// allocFirst is the first alloc of a thread, which makes its heap.
-function allocFirst(bytes Count) returns Count
-	_ = newHeapRecord()
-	return alloc(bytes)
+// countedBoxFor is a counted door's box for caller, off the path that a door keeps in its own frame: counted, popped or carved,
+// and recorded.
+function countedBoxFor(heap Count, bytes Count, zeroed bool, caller Count) returns Count
+	countAlloc(heap, bytes: bytes)
+	var box = classPop(heap, bytes: bytes)
+	if box == noBox 'miss'
+		box = classMiss(heap, bytes: bytes, zeroed: zeroed)
+	end 'miss' else if zeroed 'reused'
+		zeroSlot(box, bytes: bytes)
+	end 'reused'
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: recordBoxKind, caller: caller)
+	heapProfileAlloc(heap, box: box, bytes: bytes, caller: caller)
+	return box
+end 'countedBoxFor'
+
+// allocFirst is a thread's first box of a counted door, whose heap it makes. It stays apart so that the doors keep nothing across
+// a call.
+function allocFirst(bytes Count, zeroed bool, caller Count) returns Count
+	return countedBoxFor(newHeapRecord(), bytes: bytes, zeroed: zeroed, caller: caller)
 end 'allocFirst'
+
+// allocUncountedFirst is allocFirst of an uncounted door. A new heap's stacks are empty, so there is no slot to pop; an unzeroed
+// box is poisoned as its door poisons every box.
+function allocUncountedFirst(bytes Count, zeroed bool, caller Count) returns Count
+	let heap = newHeapRecord()
+	let box = classMiss(heap, bytes: bytes, zeroed: zeroed)
+	if not zeroed then poisonFreed(box)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
+	return box
+end 'allocUncountedFirst'
 
 // The uncounted doors: allocUncounted and freeUncounted are alloc and free of a record that is the runtime's own scaffolding,
 // which the counters that HeapStats reads leave out. The counted doors are for the program's boxes, those it allocates and those the
@@ -280,18 +317,16 @@ end 'allocFirst'
 // allocUncounted is alloc of a box that no counter counts.
 function allocUncounted(bytes Count) returns Count
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	if heap == noHeap 'first'
-		_ = newHeapRecord()
-		return allocUncounted(bytes)
-	end 'first'
+	if heap == noHeap then return allocUncountedFirst(bytes, zeroed: true, caller: __Raw.returnAddress())
 	let box = classPop(heap, bytes: bytes)
+	let caller = __Raw.returnAddress()
 	if box == noBox 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: true)
-		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
 		return missed
 	end 'miss'
 	zeroSlot(box, bytes: bytes)
-	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
 	return box
 end 'allocUncounted'
 
@@ -302,26 +337,25 @@ end 'allocUncounted'
 // does, so that a word left unwritten shows in a build given --poison-freed or --sanitize, whichever slot the box is.
 function allocUncountedUnzeroed(bytes Count) returns Count
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
-	if heap == noHeap 'first'
-		_ = newHeapRecord()
-		return allocUncountedUnzeroed(bytes)
-	end 'first'
+	if heap == noHeap then return allocUncountedFirst(bytes, zeroed: false, caller: __Raw.returnAddress())
 	let box = classPop(heap, bytes: bytes)
+	let caller = __Raw.returnAddress()
 	if box == noBox 'miss'
 		let missed = classMiss(heap, bytes: bytes, zeroed: false)
 		poisonFreed(missed)
-		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind)
+		sanitizeAllocated(heap, box: missed, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
 		return missed
 	end 'miss'
 	poisonFreed(box)
-	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind)
+	sanitizeAllocated(heap, box: box, bytes: bytes, kind: runtimeRecordBoxKind, caller: caller)
 	return box
 end 'allocUncountedUnzeroed'
 
 // freeUncounted is free of a box that no counter counts.
 function freeUncounted(box Count)
+	let caller = __Raw.returnAddress()
 	if box == noBox then return
-	if sanitizeFree(box, counted: false) then return
+	if sanitizeFree(box, counted: false, caller: caller) then return
 	poisonFreed(box)
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)
 	let header = __Raw.loadWord(__Raw.wrappingSub(box, right: boxHeaderBytes), offset: 0)
@@ -343,25 +377,18 @@ end 'freeUncounted'
 // counters are a function of the program's requests, not of which pages happened to be free after a run. The heap profile's
 // hooks follow the counters: in place the free's hook comes before the allocation's, since both act on the box's one mark.
 function grownBox(box Count, held Count, kept Count, bytes Count) returns Count
-	if kept == 0 then return allocUnzeroed(bytes)
-	var moved = noBox
-	if bytes <= largestSmallBytes 'small'
-		moved = allocUnzeroed(bytes)
-	end 'small' else 'large'
-		let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	let caller = __Raw.returnAddress()
+	let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
+	if kept != 0 and held > largestSmallBytes and bytes > largestSmallBytes and growInPlace(box, bytes: bytes) 'inPlace'
 		countAlloc(heap, bytes: bytes)
-		if held > largestSmallBytes and growInPlace(box, bytes: bytes) 'inPlace'
-			countFree(heap)
-			sanitizeResized(box, bytes: bytes)
-			heapProfileFree(box)
-			heapProfileAlloc(heap, box: box, bytes: bytes)
-			return box
-		end 'inPlace'
-		moved = allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: false)
-		sanitizeAllocated(heap, box: moved, bytes: bytes, kind: recordBoxKind)
-		heapProfileAlloc(heap, box: moved, bytes: bytes)
-	end 'large'
-	copyBytes(box, target: moved, count: kept)
+		countFree(heap)
+		sanitizeResized(box, bytes: bytes, caller: caller)
+		heapProfileFree(box)
+		heapProfileAlloc(heap, box: box, bytes: bytes, caller: caller)
+		return box
+	end 'inPlace'
+	let moved = countedBoxFor(heap, bytes: bytes, zeroed: false, caller: caller)
+	if kept != 0 then copyBytes(box, target: moved, count: kept)
 	return moved
 end 'grownBox'
 
@@ -390,8 +417,9 @@ end 'heapPages'
 // free gives a box back to its class, or a large one's block back (freeLarge). An empty place is skipped. The heap
 // profile's hook reads and clears the box's mark before the box is on a stack, whence another thread may take it.
 function free(box Count)
+	let caller = __Raw.returnAddress()
 	if box == noBox then return
-	if sanitizeFree(box, counted: true) then return
+	if sanitizeFree(box, counted: true, caller: caller) then return
 	poisonFreed(box)
 	heapProfileFree(box)
 	let heap = __Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset)

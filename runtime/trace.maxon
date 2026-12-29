@@ -1020,25 +1020,36 @@ function isRecord(record Count, low Count, high Count) returns bool
 	return __Raw.wrappingAdd(record, right: frameRecordBytes) <= high
 end 'isRecord'
 
+// everyRecord, as runningFrames' caller, lists the chain from its start: no return address is 0.
+let everyRecord = 0 as Count
+
 // runningFrames writes the return address of each record of the chain from fp, a frame record of the running thread's code,
 // innermost first, to the words from into, at most most of them, and gives how many records the chain holds, counting at most
 // one past most, which says the stack was deeper. The walk reads only above fp, which is live, in the stack that holds it
 // (runningStack). A record in neither stack is a broken stack, a fatal error.
-function runningFrames(fp Count, into Count, most Count) returns Count
+//
+// With a caller, the list starts at the first record that returns to it, and a chain with none is fatal too. caller is what a
+// function above fp read in its own record's return slot, which a stop that was asked for may have changed to
+// rt.returnPreempt: the walk then looks for where that goes on to, as it reads each slot (returnHeld).
+function runningFrames(fp Count, into Count, most Count, caller Count = everyRecord) returns Count
 	var low as Count
 	var high as Count
 	_ = runningStack(fp, low: low, high: high)
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	var wanted = caller
+	if g != noGreen and inReturnStub(caller) then wanted = __Raw.loadWord(g, offset: greenReturnToOffset)
 	var frame = fp
 	var found = 0 as Count
 	var slot = 0 as Count
 	while found <= most 'frames'
 		if not nextFrameRecord(context, g: g, frame: frame, low: low, high: high, slot: slot) then break 'frames'
-		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: returnHeld(g, slot: slot))
+		let returned = returnHeld(g, slot: slot)
+		if found == 0 and wanted != everyRecord and returned != wanted then continue 'frames'
+		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: returned)
 		found = __Raw.wrappingAdd(found, right: 1)
 	end 'frames'
-	if found == 0 then runtimeFatal("a frame record outside the running thread's stacks")
+	if found == 0 then runtimeFatal("no frame record of the running thread's stacks, or none that returns to the caller a walk starts at")
 	return found
 end 'runningFrames'
 
