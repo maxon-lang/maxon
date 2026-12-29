@@ -1,0 +1,177 @@
+// A value read through a var that is lent something and assigned anywhere borrows the var, not what its initializer borrows: an assignment may
+// give it a value that its own block keeps. So it is stored in nothing that outlives the var, whatever the var holds there.
+typealias Names = Array with String
+
+typealias View = ArrayView with String
+
+enum Miss implements Error
+	miss
+end 'Miss'
+
+type Rec
+	export var names as View
+
+	static function make(consumes names View) returns Self
+		return Self{names: names}
+	end 'make'
+end 'Rec'
+
+type Shelf
+	export var rec as Rec
+	export var own as Names
+
+	static function over(a Names) returns Self
+		return Self{rec: Rec.make(cut(a)), own: fresh(7)}
+	end 'over'
+end 'Shelf'
+
+function cut(a Names) returns View
+	return try a.slice(0, endIndex: 1) otherwise panic("empty")
+end 'cut'
+
+function held(s Shelf) returns borrowed Rec
+	return s.rec
+end 'held'
+
+function heldOr(s Shelf, no bool) returns borrowed Rec throws Miss
+	if no then throw Miss.miss
+	return s.rec
+end 'heldOr'
+
+function namesOr(s Shelf, no bool) returns borrowed Names throws Miss
+	if no then throw Miss.miss
+	return s.own
+end 'namesOr'
+
+function same(r Rec) returns borrowed Rec
+	return r
+end 'same'
+
+function show(what String, r Rec)
+	print("{what} {try r.names.get(0) otherwise "none"}\n")
+end 'show'
+
+function fresh(n Count) returns Names
+	return ["name {n}"]
+end 'fresh'
+
+function put(mutates c Rec, r Rec)
+	c.names = r.names
+end 'put'
+
+function stored(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		let b = try namesOr(s, no: true) otherwise fresh(2)
+		var r = held(s)
+		r = try heldOr(s, no: true) otherwise Rec.make(cut(b))
+		c = Rec.make(r.names)
+	end 'inner'
+	show("c", r: c)
+end 'stored'
+
+function storedOfAMadeValue(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		var r = held(s)
+		r = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+		c = Rec.make(r.names)
+	end 'inner'
+	show("c", r: c)
+end 'storedOfAMadeValue'
+
+function storedInAField(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		var r = held(s)
+		r = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+		c.names = r.names
+	end 'inner'
+	show("c", r: c)
+end 'storedInAField'
+
+function storedByACall(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		var r = held(s)
+		r = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+		put(c, r: r)
+	end 'inner'
+	show("c", r: c)
+end 'storedByACall'
+
+function storedThroughALet(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		var r = held(s)
+		r = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+		let q = same(r)
+		c = Rec.make(q.names)
+	end 'inner'
+	show("c", r: c)
+end 'storedThroughALet'
+
+function storedOnceAssignedBack(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		var r = held(s)
+		r = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+		let q = same(r)
+		r = held(s)
+		show("r", r: r)
+		c = Rec.make(q.names)
+	end 'inner'
+	show("c", r: c)
+end 'storedOnceAssignedBack'
+
+function storedAboveTheAssignment(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		var r = held(s)
+		for i in 0 upto 2 'each'
+			c = Rec.make(r.names)
+			r = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+			print("{i}\n")
+		end 'each'
+	end 'inner'
+	show("c", r: c)
+end 'storedAboveTheAssignment'
+
+function storedOfALetThatKeeps(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		let q = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+		c = Rec.make(q.names)
+	end 'inner'
+	show("c", r: c)
+end 'storedOfALetThatKeeps'
+
+function filled(s Shelf, mutates c Rec)
+	var r = held(s)
+	r = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+	c.names = r.names
+end 'filled'
+
+function returnedThroughALet(s Shelf) returns View
+	var r = held(s)
+	r = try heldOr(s, no: true) otherwise Rec.make(cut(try namesOr(s, no: true) otherwise fresh(2)))
+	let q = same(r)
+	r = held(s)
+	show("r", r: r)
+	return q.names
+end 'returnedThroughALet'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 68:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 78:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 88:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 98:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 109:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 122:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 132:4 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 144:3 containing a value that borrows 'fresh(2)' in 'c'
+// expect-error: E3927 at 152:2 containing borrows what 'r' borrows
+// expect-error: E3927 at 161:11 containing borrows 'fresh(2)'
