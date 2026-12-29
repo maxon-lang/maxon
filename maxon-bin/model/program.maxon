@@ -7,6 +7,21 @@ typealias FunctionPath = Array with Count
 
 typealias FunctionPaths = Array with FunctionPath
 
+// FunctionNumbers are functions of a ProgramIndex, by their numbers there.
+export typealias FunctionNumbers = Array with Count
+
+// WrittenFunction is a function of the program's own source by the name that the source writes it by (ast.writtenName).
+type WrittenFunction
+	var name as String
+	var at as Count
+
+	static function make(consumes name String, at Count) returns WrittenFunction
+		return WrittenFunction{name: name, at: at}
+	end 'make'
+end 'WrittenFunction'
+
+typealias WrittenFunctions = Array with WrittenFunction
+
 typealias Flags = Array with bool
 
 typealias Symbols = table.IntMap with String
@@ -170,6 +185,7 @@ export type ProgramIndex
 	var throwing as Flags
 	var definitions as backend.DefAtLists
 	var byName as table.StringMap with Count
+	var written as WrittenFunctions
 	var starts as Words
 	var parts as CodeParts
 	var routines as Routines
@@ -181,7 +197,7 @@ export type ProgramIndex
 	var places as ir.SourcePlaces
 
 	export static function of(p ast.Project, lowered opt.LoweredLists, linked backend.Linked) returns ProgramIndex
-		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), ownWords: WordPlanList.create(0), calleeWords: CalleeWords.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
+		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), written: WrittenFunctions.create(0), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), ownWords: WordPlanList.create(0), calleeWords: CalleeWords.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
 		let ms = ast.ModuleState.ofProject()
 		// In the order the link lays the units out, so that of two copies of an instance the index runs the one it keeps.
 		for m in ast.modulesInOutputOrder(p) 'modules'
@@ -190,6 +206,10 @@ export type ProgramIndex
 				let f = functions.get(i)
 				let symbol = ast.funcLinkName(p, fid: f.decl)
 				index.addTree(p, ms: ms, f: f, path: [m as Count, i as Count] as FunctionPath, symbol: symbol, closure: false)
+				match ast.writtenName(p, ms: ms, f: f.decl) 'written'
+					some(name) then index.written.push(WrittenFunction.make(name.clone(), at: index.numberOf(symbol)))
+					none then continue 'functions'
+				end 'written'
 			end 'functions'
 		end 'modules'
 		for section in linked.sections() 'sections'
@@ -199,6 +219,22 @@ export type ProgramIndex
 		end 'sections'
 		return index
 	end 'of'
+
+	function numberOf(symbol String) returns Count
+		var slot as Count
+		if not byName.find(symbol, slot: slot) then panic("model: the index holds no function {symbol}")
+		return byName.valueAt(slot)
+	end 'numberOf'
+
+	// functionsWritten are the functions that the program's source writes by name, several where it is generic, none where the
+	// program has no such function.
+	export function functionsWritten(name String) returns FunctionNumbers
+		var found = FunctionNumbers.create(0)
+		for entry in written 'written'
+			if entry.name == name and not found.contains(entry.at) then found.push(entry.at)
+		end 'written'
+		return found
+	end 'functionsWritten'
 
 	// addTree adds a function and the bodies inside it, each named as the backend names it (backend.bodySymbol), and the
 	// names of what it names by a handle. Where two modules lower one instance, the link keeps one copy, and the first is the

@@ -1,0 +1,55 @@
+// lateMeeting is a test of the runtime with a long start that main makes alone, then a meeting: main starts a second thread,
+// which opens a window for a few switch points, and looks at the window once after work of its own that is many times as long. It
+// exits with metInTheWindow where it saw the window open, which needs the second thread held inside it until then.
+let lateMeeting = "let startTurns = 4000 as Count\nlet windowTurns = 20 as Count\nlet otherTurns = 200 as Count\n\nfunction opener(context Count)\n\tlet record = __Raw.loadWord(context, offset: contextSchedulerOffset)\n\t_ = __Raw.atomicExchange(record, offset: 0, value: 1)\n\tturns(record, count: windowTurns)\n\t_ = __Raw.atomicExchange(record, offset: 0, value: 0)\nend 'opener'\n\nfunction turns(record Count, count Count)\n\tfor _ in 0 upto count 'each'\n\t\t_ = __Raw.loadAcquire(record, offset: 8)\n\tend 'each'\nend 'turns'\n\nfunction meet(record Count, context Count) returns bool\n\tstartThread(context)\n\tturns(record, count: otherTurns)\n\treturn __Raw.loadAcquire(record, offset: 0) != 0\nend 'meet'\n\nfunction main() returns ExitCode\n\tlet record = keep(16)\n\tlet context = newContext()\n\t__Raw.storeWord(context, offset: contextSchedulerOffset, value: record)\n\t__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"opener\"))\n\tturns(record, count: startTurns)\n\tif meet(record, context: context) then return 3\n\treturn 0\nend 'main'\n"
+
+let metInTheWindow = 3 as Count
+
+// meetingSeeds are the seeds below past whose search of test, as planned, meets in the window, each other of which must end clean.
+function meetingSeeds(test ModelTest, plan ModelPlan, past Count) returns project.CountList
+	var met = project.CountList.create(0)
+	for seed in 0 upto past 'seeds'
+		let outcome = plan.run(test.program, seed: seed, races: model.RaceMode.ends)
+		let code = outcome.ending.exitCode()
+		if code.holds(metInTheWindow) 'met'
+			met.push(seed)
+		end 'met' else 'clean'
+			if not code.holds(0) then panic("model searched from: seed {seed} of {test.file} ran to {outcome.text()}")
+		end 'clean'
+	end 'seeds'
+	return met
+end 'meetingSeeds'
+
+// pctAmong are those of seeds whose search of test draws PCT, the change points of which are what the start of a search places.
+function pctAmong(plan ModelPlan, seeds project.CountList) returns project.CountList
+	var drawn = project.CountList.create(0)
+	for seed in seeds 'seeds'
+		if plan.schedule.text(interp.seedOf(seed)).startsWith("pct ") then drawn.push(seed)
+	end 'seeds'
+	return drawn
+end 'pctAmong'
+
+test 'a search that starts at a function meets what comes after a long start in many times the seeds, and each of them again'
+	var made = TestDirectory.make("model-searched-from", of: "meeting")
+	let whole = startedHarness(made, name: "whole", source: lateMeeting, from: "")
+	let marked = startedHarness(made, name: "marked", source: lateMeeting, from: "meet")
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	let wholePlan = whole.planned(pins, runSeed: 1, searched: true)
+	let markedPlan = marked.planned(pins, runSeed: 1, searched: true)
+	let seeds = 2000 as Count
+	let fromTheStart = meetingSeeds(whole, plan: wholePlan, past: seeds)
+	let fromTheMark = meetingSeeds(marked, plan: markedPlan, past: seeds)
+	let pctFromTheStart = pctAmong(wholePlan, seeds: fromTheStart)
+	let pctFromTheMark = pctAmong(markedPlan, seeds: fromTheMark)
+	let figures = "of {seeds} seeds, {fromTheMark.count()} meet in the window from the mark, {pctFromTheMark.count()} of them under PCT, and {fromTheStart.count()} from the start, {pctFromTheStart.count()} of them under PCT"
+	Expect.isTrue(fromTheMark.count() > fromTheStart.count(), message: figures)
+	Expect.isTrue(pctFromTheMark.count() > 3 * pctFromTheStart.count(), message: figures)
+	let seed = try pctFromTheMark.get(0) otherwise panic("model searched from: no seed of PCT met")
+	let line = markedPlan.schedule.text(interp.seedOf(seed))
+	Expect.isTrue(line.contains(", searched from the first entry of meet, which the calibration run came to after "), message: line)
+	let first = markedPlan.run(marked.program, seed: seed, races: model.RaceMode.ends)
+	let again = startedHarness(made, name: "marked", source: lateMeeting, from: "meet")
+	let replayed = again.planned(pins, runSeed: seed, searched: true).run(again.program, seed: seed, races: model.RaceMode.ends)
+	Expect.isTrue(replayed.scheduleDigest.hex() == first.scheduleDigest.hex() and replayed.steps == first.steps and replayed.text() == first.text(), message: "seed {seed} replays as {replayed.text()}, not as {first.text()}")
+	made.ended()
+end 'a search that starts at a function meets what comes after a long start in many times the seeds, and each of them again'

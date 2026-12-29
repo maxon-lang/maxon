@@ -76,6 +76,8 @@ typealias HeldWords = Array with HeldWord
 // hold stores at a time than the process has processors (holdsRelease).
 type StoreBuffers
 	var on as bool
+	// deferred is whether the buffers hold nothing until the search begins (begins), and stores from then on.
+	var deferred as bool
 	var processors as ProcessorCount
 	var draws as interp.Rng
 	var outRate as OneIn
@@ -86,7 +88,7 @@ type StoreBuffers
 	var words as HeldWords
 
 	static function none() returns StoreBuffers
-		return StoreBuffers{on: false, processors: oneProcessor, draws: interp.Rng.stream(calibrationSeed, of: interp.DrawStream.heldStores), outRate: fairOneIn, longest: 0, step: 0, due: highestAddress, held: HeldStores.create(0), words: HeldWords.create(0)}
+		return StoreBuffers{on: false, deferred: false, processors: oneProcessor, draws: interp.Rng.stream(calibrationSeed, of: interp.DrawStream.heldStores), outRate: fairOneIn, longest: 0, step: 0, due: highestAddress, held: HeldStores.create(0), words: HeldWords.create(0)}
 	end 'none'
 
 	// drawn is the buffers of a searched run, which hold stores by a fair coin of the seed's. The threads of a process that has one
@@ -107,6 +109,17 @@ type StoreBuffers
 		buffers.longest = logUniform(buffers.draws, least: shortestAge, most: longestAge)
 		return buffers
 	end 'holding'
+
+	// defers holds the buffers off until the search begins (begins).
+	function defers(mutates self)
+		deferred = on
+		on = false
+	end 'defers'
+
+	function begins(mutates self)
+		if deferred then on = true
+		deferred = false
+	end 'begins'
 
 	// note is what the line that describes a search says of the buffers, after its knobs.
 	function note() returns String
@@ -236,6 +249,7 @@ extension Memory
 			self.drains(table.itemAt(stores.held, at: 0).thread)
 		end 'threads'
 		stores.on = false
+		stores.deferred = false
 		races.stop()
 	end 'endRaces'
 

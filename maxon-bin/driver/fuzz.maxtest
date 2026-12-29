@@ -814,7 +814,7 @@ end 'the scheduler lane refuses --native, --sanitize and --dump, each refusal na
 
 test 'a failing seed of the scheduler lane says its seed, harness, end, search and the command that replays it, on one line where its end is'
 	let path = "tests/runtime/scheduler.maxon"
-	let search = model.Schedule.searched(100, processors: model.ProcessorChoices.every()).text(interp.seedOf(7))
+	let search = model.Schedule.searched(100, processors: model.ProcessorChoices.every(), start: model.SearchStart.wholeRun).text(interp.seedOf(7))
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierAesName, hostTier: ir.hashTierAesName)
 	let replay = modelReplayCommand(path, pins: pins, seed: Option.some(7 as Count), races: model.RaceMode.ends)
 	let line = schedulerFailureLine(7, harness: "scheduler", kind: ModelVerdictKind.failed, ended: "the hang oracle\nfailed", schedule: search, replay: replay, runtimeNote: "")
@@ -957,7 +957,7 @@ end 'harnessRead'
 
 // processorsDrawn is which of the counts from 1 to 4 the searches of the seeds draw for a harness, as text.
 function processorsDrawn(harness ModelHarness) returns String
-	let schedule = model.Schedule.searched(100, processors: harness.processors.clone())
+	let schedule = model.Schedule.searched(100, processors: harness.processors.clone(), start: model.SearchStart.wholeRun)
 	var drawn = ""
 	for count in 1 to 4 'counts'
 		for seed in 0 upto 64 'seeds'
@@ -989,18 +989,23 @@ test 'a model-harness directive names the processors of its seeds, the steps of 
 	if judging.checks.joined(separator: " ") != "still park" or not judging.judgesStops or not held.checks.isEmpty() then panic("fuzz: the checks that a harness tells of are not read")
 	let grouped = harnessRead("processors 1, holds 7, groups, judges still, stops")
 	if not grouped.groups or grouped.checks.isEmpty() or not grouped.judgesStops or judging.groups then panic("fuzz: the word of a harness of control groups is not read")
+	let started = harnessRead("processors 1, steps 5, share 7, moves 3, searched from Gate.open, groups, judges still, stops")
+	if not started.searchedFrom.holds("Gate.open") or not started.groups or not started.judgesStops or whole.searchedFrom.isSome() then panic("fuzz: the function that a harness's search starts at is not read")
+	if not harnessRead("processors 1, holds 2, searched from meet").searchedFrom.holds("meet") then panic("fuzz: the function after the holds is not read")
 	let marked = expectationOfLine("// model-harness: processors 2, steps 9")
 	if marked.refusals.count() != 0 or not marked.modelHarness.isSome() then panic("fuzz: the directive line is not read")
 	if expectationOfLine("//> one").modelHarness.isSome() then panic("fuzz: a program with no directive is a harness")
 end 'a model-harness directive names the processors of its seeds, the steps of its baseline and its share of the seeds'
 
 test 'a malformed model-harness directive is a refusal that names its line, and never a panic'
-	for value in ["", "processors", "1 2", "processors 0", "processors 5", "processors 2 2", "processors two", "processors -1", "processors 1,", "processors 1, steps", "processors 1, steps 0", "processors 1, steps x", "processors 1, steps 18446744073709551615", "processors 1, steps 5 6", "processors 1, steps 5, steps 6", "processors 1, share 0", "processors 1, share 101", "processors 1, share 5, steps 6", "processors 1, share 5, share 6", "processors 1, seeds 5", "steps 5, processors 1", "processors 1, stops 5", "processors 1, stops, stops", "processors 1, stops, steps 5", "stops, processors 1", "processors 1, moves", "processors 1, moves 0", "processors 1, moves x", "processors 1, moves -1", "processors 1, moves 9223372036854775808", "processors 1, moves 18446744073709551615", "processors 1, moves 1 2", "processors 1, moves 1, moves 2", "processors 1, moves 1, steps 5", "processors 1, moves 1, share 5", "processors 1, stops, moves 1", "processors 1, groups 2", "processors 1, groups, groups", "processors 1, groups, steps 5", "processors 1, stops, groups", "processors 1, holds", "processors 1, holds 0", "processors 1, holds 1001", "processors 1, holds x", "processors 1, holds 1, holds 2", "processors 1, holds 1, moves 1", "processors 1, holds 1, steps 5", "processors 1, holds 1, share 5", "processors 1, stops, holds 1", "processors 1, judges", "processors 1, judges a a", "processors 1, judges a, judges b", "processors 1, judges a, holds 1", "processors 1, stops, judges a"] 'values'
+	for value in ["", "processors", "1 2", "processors 0", "processors 5", "processors 2 2", "processors two", "processors -1", "processors 1,", "processors 1, steps", "processors 1, steps 0", "processors 1, steps x", "processors 1, steps 18446744073709551615", "processors 1, steps 5 6", "processors 1, steps 5, steps 6", "processors 1, share 0", "processors 1, share 101", "processors 1, share 5, steps 6", "processors 1, share 5, share 6", "processors 1, seeds 5", "steps 5, processors 1", "processors 1, stops 5", "processors 1, stops, stops", "processors 1, stops, steps 5", "stops, processors 1", "processors 1, moves", "processors 1, moves 0", "processors 1, moves x", "processors 1, moves -1", "processors 1, moves 9223372036854775808", "processors 1, moves 18446744073709551615", "processors 1, moves 1 2", "processors 1, moves 1, moves 2", "processors 1, moves 1, steps 5", "processors 1, moves 1, share 5", "processors 1, stops, moves 1", "processors 1, groups 2", "processors 1, groups, groups", "processors 1, groups, steps 5", "processors 1, stops, groups", "processors 1, holds", "processors 1, holds 0", "processors 1, holds 1001", "processors 1, holds x", "processors 1, holds 1, holds 2", "processors 1, holds 1, moves 1", "processors 1, holds 1, steps 5", "processors 1, holds 1, share 5", "processors 1, stops, holds 1", "processors 1, judges", "processors 1, judges a a", "processors 1, judges a, judges b", "processors 1, judges a, holds 1", "processors 1, stops, judges a", "processors 1, searched", "processors 1, searched from", "processors 1, searched f", "processors 1, searched at f", "processors 1, searched from f g", "processors 1, searched from f, searched from g", "processors 1, searched from f, steps 5", "processors 1, searched from f, holds 1", "processors 1, groups, searched from f", "processors 1, judges a, searched from f", "processors 1, stops, searched from f"] 'values'
 		let line = "// model-harness: {value}"
 		let expect = expectationOfLine(line)
 		if expect.modelHarness.isSome() then panic("fuzz: `{line}` is read as a harness")
 		requireRefusal(expect, fragments: fragmentsOf("p.maxon: malformed `{line}`", second: "write `// model-harness: processors"), what: line)
 	end 'values'
+	let starts = "// model-harness: processors 1, searched from first, searched from second"
+	requireRefusal(expectationOfLine(starts), fragments: fragmentsOf("`searched from second` follows `searched from first`", second: "starts at one function"), what: starts)
 	let twice = twoLines("// model-harness: processors 1", second: "// model-harness: processors 2")
 	requireRefusal(twice, fragments: fragmentsOf("// model-harness: processors 2", second: "one"), what: "a second model-harness line")
 end 'a malformed model-harness directive is a refusal that names its line, and never a panic'

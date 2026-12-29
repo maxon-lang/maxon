@@ -545,8 +545,31 @@ test 'a search describes its strategy, its processors and the knobs it turns on 
 	let preempting = Search.make(interp.seedOf(4), strategy: Strategy.random(37), knobs: allKnobs())
 	Expect.equal(preempting.describe(), expected: "random p=1/37, processors {preempting.processors()}, knobs on: clock jumps, spurious futex, spurious epoll, signal delay, preemption, broken calls, late looks")
 	let drawn = Search.drawn(interp.seedOf(4), calibrated: fakePoints, processors: ProcessorChoices.every())
-	Expect.equal(Schedule.searched(fakePoints, processors: ProcessorChoices.every()).text(interp.seedOf(4)), expected: "{drawn.describe()}{StoreBuffers.drawn(interp.seedOf(4), processors: drawn.processors()).note()}")
+	Expect.equal(Schedule.searched(fakePoints, processors: ProcessorChoices.every(), start: SearchStart.wholeRun).text(interp.seedOf(4)), expected: "{drawn.describe()}{StoreBuffers.drawn(interp.seedOf(4), processors: drawn.processors()).note()}")
 end 'a search describes its strategy, its processors and the knobs it turns on in a line'
+
+test 'a search from a mark turns no knob on and places no change point until its entry, and from there is one over the switch points left'
+	let mark = SearchMark.make("meet", functions: FunctionNumbers.create(0))
+	let beforeEntry = 1000 as Count
+	for seed in 0 upto 64 'seeds'
+		var marked = Search.drawn(interp.seedOf(seed), calibrated: fakePoints + beforeEntry, processors: ProcessorChoices.every(), start: SearchStart.atEntry(mark.clone(), before: beforeEntry))
+		var whole = Search.drawn(interp.seedOf(seed), calibrated: fakePoints, processors: ProcessorChoices.every())
+		Expect.equal(marked.describe(), expected: whole.describe())
+		Expect.equal(marked.knobs.text(), expected: "none")
+		let all = madeThreads(marked, threads: 3)
+		_ = madeThreads(whole, threads: 3)
+		let top = marked.pick(all, running: mainThread)
+		Expect.isTrue(heldThrough(marked, runnable: all, running: top, held: top), message: "seed {seed} switches before its entry")
+		marked.searchBegins()
+		Expect.equal(marked.knobs.text(), expected: whole.knobs.text())
+		var running = top
+		for at in 0 upto fakePoints 'points'
+			let wanted = pickAt(whole, runnable: all, running: running)
+			running = pickAt(marked, runnable: all, running: running)
+			Expect.equal(running, expected: wanted, message: "seed {seed} picks another thread {at} switch points after its entry")
+		end 'points'
+	end 'seeds'
+end 'a search from a mark turns no knob on and places no change point until its entry, and from there is one over the switch points left'
 
 test 'a seed draws the processors from 1 to 4, each of them'
 	var drawn = Flags.filled(5, value: false)

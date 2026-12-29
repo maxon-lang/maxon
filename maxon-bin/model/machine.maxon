@@ -125,6 +125,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var thread as ModelThread
 	var current as ThreadIndex
 	var switchPoints as Count
+	// awaited are the functions of the index whose first entry begins the run's search (Schedule.mark): none in a run that has no
+	// mark, and none once one was entered, when markedAt holds the switch points that the run had reached.
+	var awaited as FunctionNumbers
+	var markedAt as Option with Count
 	var schedule as ScheduleFold
 	var ending as Ending
 	var rootEnd = Ending.none
@@ -159,7 +163,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		whole.tree.holds(working)
 		let process = Process.make(firstProcessId, main: mainThread, memory: firstMemory, fds: FdTable.ofStreams(), image: image, working: working)
 		let main = ModelThread.make(id, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, schedule: ScheduleFold.new(), ending: Option.none, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
+		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, awaited: FunctionNumbers.create(0), markedAt: Option.none, schedule: ScheduleFold.new(), ending: Option.none, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
 	end 'make'
 
 	function imageSystem() returns ast.TargetSystem
@@ -180,6 +184,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let how = self.takeEnding()
 		var outcome = ModelOutcome.make(how, out: system.files.written(backend.linuxStdoutFd), err: system.files.written(backend.linuxStderrFd), switchPoints: switchPoints, steps: retired)
 		outcome.scheduleDigest = schedule.digest()
+		outcome.markedAt = markedAt.clone()
 		outcome.probes = tally.clone()
 		outcome.stops = stops.clone()
 		outcome.holds = holding.tally.clone()

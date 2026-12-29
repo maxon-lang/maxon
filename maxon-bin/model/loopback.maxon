@@ -179,6 +179,8 @@ type Loopback
 	var draws as interp.Rng
 	var drawing as bool
 	var delayRate as Option with OneIn
+	// deferredDelayRate is the delayRate of a run whose search has not begun (begins), which holds no segment up before it does.
+	var deferredDelayRate as Option with OneIn
 	var segmentBytes as Count
 	var sendBuffer as Count
 	var window as Count
@@ -186,7 +188,7 @@ type Loopback
 
 	// still is the network of a run in turn: every segment arrives as it is sent.
 	static function still() returns Loopback
-		return Loopback{segments: Segments.create(0), now: 0, delivering: false, holders: PortHolders.create(0), freed: Words.create(0), nextPort: 0, draws: interp.Rng.stream(calibrationSeed, of: interp.DrawStream.network), drawing: false, delayRate: Option.none, segmentBytes: loopbackSegmentBytes as Count, sendBuffer: loopbackSendBuffer as Count, window: loopbackWindow as Count, reusesEarly: false}
+		return Loopback{segments: Segments.create(0), now: 0, delivering: false, holders: PortHolders.create(0), freed: Words.create(0), nextPort: 0, draws: interp.Rng.stream(calibrationSeed, of: interp.DrawStream.network), drawing: false, delayRate: Option.none, deferredDelayRate: Option.none, segmentBytes: loopbackSegmentBytes as Count, sendBuffer: loopbackSendBuffer as Count, window: loopbackWindow as Count, reusesEarly: false}
 	end 'still'
 
 	static function drawn(seed ir.Word) returns Loopback
@@ -201,6 +203,15 @@ type Loopback
 		net.draws = draws
 		return net
 	end 'drawn'
+
+	// defers holds off the drawn delays of segments until the search begins (begins).
+	function defers(mutates self)
+		deferredDelayRate = exchange(delayRate, value: Option.none as Option with OneIn)
+	end 'defers'
+
+	function begins(mutates self)
+		if deferredDelayRate.isSome() then delayRate = exchange(deferredDelayRate, value: Option.none as Option with OneIn)
+	end 'begins'
 
 	// wayNanos is how long the next segment is on its way.
 	function wayNanos(mutates self) returns Count

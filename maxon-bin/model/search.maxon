@@ -140,6 +140,11 @@ type Knobs
 	var brokenCalls as bool
 	var lateLooks as bool
 
+	// none is every knob off.
+	static function none() returns Knobs
+		return Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false, brokenCalls: false, lateLooks: false)
+	end 'none'
+
 	static function make(clockJumps bool, spuriousFutex bool, spuriousEpoll bool, signalDelay bool, preemption bool, brokenCalls bool, lateLooks bool) returns Knobs
 		return Knobs{clockJumps: clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption, brokenCalls: brokenCalls, lateLooks: lateLooks}
 	end 'make'
@@ -290,8 +295,50 @@ end 'Debt'
 
 typealias Debts = Array with Debt
 
+// SearchMark is the function of a program that a harness's line has its search begin at (`searched from`): the name that the line
+// writes, and the functions of the index that it names.
+export type SearchMark
+	export var name as String
+	export var functions as FunctionNumbers
+
+	export static function make(consumes name String, consumes functions FunctionNumbers) returns SearchMark
+		return SearchMark{name: name, functions: functions}
+	end 'make'
+end 'SearchMark'
+
+// SearchStart is where a search begins to draw the places of its change points, its preemptions and its other knobs: at the run's
+// first switch point, or at the first entry of a marked function by any thread of any process, which the calibration run came to
+// after `before` switch points. Until that entry the schedule is that of a run with every knob off and no change point.
+export union SearchStart
+	wholeRun
+	atEntry(mark SearchMark, before Count)
+
+	// drawnOver is how many of the calibrated switch points the change points of PCT are drawn over.
+	function drawnOver(calibrated Count) returns Count
+		return match self 'start'
+			wholeRun gives calibrated
+			atEntry(_, before) gives try calibrated - before otherwise panic("model: a function entered past the switch points of its calibration")
+		end 'start'
+	end 'drawnOver'
+
+	function mark() returns Option with SearchMark
+		return match self 'start'
+			wholeRun gives Option.none
+			atEntry(mark, _) gives Option.some(mark.clone())
+		end 'start'
+	end 'mark'
+
+	// note is what the line that describes a search says of its start, after the rest.
+	function note() returns String
+		return match self 'start'
+			wholeRun gives ""
+			atEntry(mark, before) gives ", searched from the first entry of {mark.name}, which the calibration run came to after {before} switch points"
+		end 'start'
+	end 'note'
+end 'SearchStart'
+
 // Search is the scheduler of a search's run: the strategy, knobs and processors a seed draws, with the streams it draws the
-// rest from as the run asks. A seed and the calibrated count of switch points name every answer it gives.
+// rest from as the run asks. A seed, the calibrated count of switch points and the start of the search name every answer it gives.
 type Search implements Scheduler
 	var strategy as Strategy
 	var knobs as Knobs
@@ -315,13 +362,28 @@ type Search implements Scheduler
 	var gaveUp as Option with ThreadIndex
 	var yielding as bool
 	var debts as Debts
+	// deferred are the knobs that the search turns on once it begins, none once it has: until then every knob is off and no switch
+	// point is counted towards a change point.
+	var deferred as Option with Knobs
 
-	// drawn is the search of a seed over the count of switch points of the program's calibration run (calibratedSwitchPoints).
-	static function drawn(seed ir.Word, calibrated Count, processors ProcessorChoices) returns Search
+	// drawn is the search of a seed over the count of switch points of the program's calibration run (calibrationRun).
+	static function drawn(seed ir.Word, calibrated Count, processors ProcessorChoices, start SearchStart = SearchStart.wholeRun) returns Search
 		let knobs = Knobs.drawn(seed)
-		let strategy = Strategy.drawn(seed, calibrated: calibrated, preemption: knobs.preemption)
-		return Search.make(seed, strategy: strategy, knobs: knobs, processors: processors)
+		let strategy = Strategy.drawn(seed, calibrated: start.drawnOver(calibrated), preemption: knobs.preemption)
+		var search = Search.make(seed, strategy: strategy, knobs: knobs, processors: processors)
+		if start.mark().isSome() then search.defers()
+		return search
 	end 'drawn'
+
+	// defers holds the search off until it begins (searchBegins).
+	function defers(mutates self)
+		deferred = Option.some(exchange(knobs, value: Knobs.none()))
+	end 'defers'
+
+	function searchBegins(mutates self)
+		if not deferred.isSome() then return
+		knobs = exchange(deferred, value: Option.none as Option with Knobs).unwrap()
+	end 'searchBegins'
 
 	static function make(seed ir.Word, consumes strategy Strategy, consumes knobs Knobs, processors ProcessorChoices = ProcessorChoices.every()) returns Search
 		var clock = interp.Rng.stream(seed, of: interp.DrawStream.clockJumps)
@@ -336,12 +398,13 @@ type Search implements Scheduler
 		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
-		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0), deferred: Option.none}
 	end 'make'
 
 	// describe is the search in a line: its strategy, its processors and the knobs it turns on.
 	function describe() returns String
-		return "{strategy.text(knobs.preemption)}, processors {processorCount}, knobs on: {knobs.text()}"
+		let turned = deferred.clone().unwrap() if deferred.isSome() else knobs.clone()
+		return "{strategy.text(turned.preemption)}, processors {processorCount}, knobs on: {turned.text()}"
 	end 'describe'
 
 	function isPct() returns bool
@@ -352,7 +415,7 @@ type Search implements Scheduler
 	end 'isPct'
 
 	function beforeSwitchPoint(mutates self, point SwitchPoint, running ThreadIndex)
-		if not isTick(point) 'counted'
+		if not isTick(point) and not deferred.isSome() 'counted'
 			step = try step + 1 otherwise panic("model: more switch points than a word counts")
 			for level in strategy.levelsAt(step) 'changes'
 				self.fallTo(running, level: Level.changed(level))
@@ -540,65 +603,98 @@ function othersThan(runnable ThreadIndexes, running ThreadIndex) returns ThreadI
 	return others
 end 'othersThan'
 
-// searchText is the search of a seed in a line, with how its run holds the stores.
-function searchText(seed ir.Word, calibrated Count, processors ProcessorChoices) returns String
-	let search = Search.drawn(seed, calibrated: calibrated, processors: processors)
-	return "{search.describe()}{StoreBuffers.drawn(seed, processors: search.processors()).note()}"
+// searchText is the search of a seed in a line, with how its run holds the stores and where the search starts.
+function searchText(seed ir.Word, calibrated Count, processors ProcessorChoices, start SearchStart) returns String
+	let search = Search.drawn(seed, calibrated: calibrated, processors: processors, start: start)
+	return "{search.describe()}{StoreBuffers.drawn(seed, processors: search.processors()).note()}{start.note()}"
 end 'searchText'
 
-// Schedule is how a run decides which thread runs: round robin, as a calibration run does, round robin with each thread that ends left at
-// its exit for as long as another can run, or the search a seed draws over the program's calibrated count of switch points.
+// searchedStores are the store buffers of a search's run, which hold nothing until the search begins.
+function searchedStores(seed ir.Word, processors ProcessorCount, start SearchStart) returns StoreBuffers
+	var buffers = StoreBuffers.drawn(seed, processors: processors)
+	if start.mark().isSome() then buffers.defers()
+	return buffers
+end 'searchedStores'
+
+// searchedNetwork is the loopback of a search's run, which holds no segment up until the search begins.
+function searchedNetwork(seed ir.Word, start SearchStart) returns Loopback
+	var net = Loopback.drawn(seed)
+	if start.mark().isSome() then net.defers()
+	return net
+end 'searchedNetwork'
+
+// Schedule is how a run decides which thread runs: round robin, as a run in turn does; round robin as a calibration run does, which
+// notes the first entry of a marked function; round robin with each thread that ends left at its exit for as long as another can
+// run; or the search a seed draws over the program's calibrated count of switch points.
 export union Schedule
 	roundRobin
+	calibrating(mark Option with SearchMark)
 	lingering(calibrated Count)
-	searched(calibrated Count, processors ProcessorChoices)
+	searched(calibrated Count, processors ProcessorChoices, start SearchStart)
 
 	export function text(seed ir.Word) returns String
 		return match self 'schedule'
-			roundRobin gives "round robin"
+			roundRobin or
+			calibrating gives "round robin"
 			lingering gives "round robin, with a thread's exit last"
-			searched(calibrated, processors) gives searchText(seed, calibrated: calibrated, processors: processors)
+			searched(calibrated, processors, start) gives searchText(seed, calibrated: calibrated, processors: processors, start: start)
 		end 'schedule'
 	end 'text'
 
 	function scheduler(seed ir.Word) returns Scheduler
 		match self 'schedule'
-			roundRobin then return RoundRobin.new()
+			roundRobin or
+			calibrating then return RoundRobin.new()
 			lingering then return RoundRobin.new(true)
-			searched(calibrated, processors) then return Search.drawn(seed, calibrated: calibrated, processors: processors)
+			searched(calibrated, processors, start) then return Search.drawn(seed, calibrated: calibrated, processors: processors, start: start)
 		end 'schedule'
 	end 'scheduler'
 
-	// stores are the store buffers of a run of seed on a number of processors, which hold nothing in a round robin.
-	function stores(seed ir.Word, processors ProcessorCount) returns StoreBuffers
+	// mark is the function whose first entry the run notes and a search starts at, none where it has none.
+	function mark() returns Option with SearchMark
 		return match self 'schedule'
 			roundRobin or
-			lingering gives StoreBuffers.none()
-			searched gives StoreBuffers.drawn(seed, processors: processors)
+			lingering gives Option.none
+			calibrating(mark) gives mark.clone()
+			searched(_, _, start) gives start.mark()
+		end 'schedule'
+	end 'mark'
+
+	// stores are the store buffers of a run of seed on a number of processors, which hold nothing in a round robin.
+	function stores(seed ir.Word, processors ProcessorCount) returns StoreBuffers
+		match self 'schedule'
+			roundRobin or
+			calibrating or
+			lingering then return StoreBuffers.none()
+			searched(_, _, start) then return searchedStores(seed, processors: processors, start: start)
 		end 'schedule'
 	end 'stores'
 
 	// network is the loopback of a run of seed, on which every segment of a run in turn arrives as it is sent.
 	function network(seed ir.Word) returns Loopback
-		return match self 'schedule'
+		match self 'schedule'
 			roundRobin or
-			lingering gives Loopback.still()
-			searched gives Loopback.drawn(seed)
+			calibrating or
+			lingering then return Loopback.still()
+			searched(_, _, start) then return searchedNetwork(seed, start: start)
 		end 'schedule'
 	end 'network'
 
-	// holds are the holds of a run of seed, which a round robin has none of: they are drawn over the switch points that it counts.
+	// holds are the holds of a run of seed, which a round robin has none of: they are drawn over the switch points that it counts,
+	// wherever a search starts.
 	function holds(consumes holding Holding, seed ir.Word) returns Holds
 		return match self 'schedule'
-			roundRobin gives Holds.none()
+			roundRobin or
+			calibrating gives Holds.none()
 			lingering(calibrated) gives Holds.ofRun(holding, seed: seed, calibrated: calibrated)
-			searched(calibrated, _) gives Holds.ofRun(holding, seed: seed, calibrated: calibrated)
+			searched(calibrated, _, _) gives Holds.ofRun(holding, seed: seed, calibrated: calibrated)
 		end 'schedule'
 	end 'holds'
 end 'Schedule'
 
-// calibratedSwitchPoints is the count of switch points of a program's calibration run, round robin with every knob off at
-// calibrationSeed, which PCT draws its change points over (Schedule.searched).
-export function calibratedSwitchPoints(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, steps Count) returns Count
-	return run(program, linked: linked, lowered: lowered, input: input, args: args, env: env, seed: calibrationSeed, schedule: Schedule.roundRobin, steps: steps, races: RaceMode.unwatched).switchPoints
-end 'calibratedSwitchPoints'
+// calibrationRun is a program's calibration run, round robin with every knob off at calibrationSeed. PCT draws its change points
+// over its count of switch points (Schedule.searched), and a search from a mark starts after those that the run had reached at the
+// first entry of the mark (ModelOutcome.markedAt).
+export function calibrationRun(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, steps Count, consumes mark Option with SearchMark) returns ModelOutcome
+	return run(program, linked: linked, lowered: lowered, input: input, args: args, env: env, seed: calibrationSeed, schedule: Schedule.calibrating(mark), steps: steps, races: RaceMode.unwatched)
+end 'calibrationRun'

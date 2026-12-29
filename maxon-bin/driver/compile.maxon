@@ -1035,6 +1035,7 @@ function takeOptions(mutates p ast.Project, options Options)
 	p.missesLetFields = options.missesLetFields
 	p.refusesForeignLentParts = options.refusesForeignLentParts
 	p.judgesClosureWaits = options.judgesClosureWaits
+	p.searchedFrom = options.searchedFrom.clone()
 end 'takeOptions'
 
 // sameSwitches is whether switches and other prepare the same runtime, by the digest every compile's key holds of them, which
@@ -1212,9 +1213,10 @@ type ModelProgram
 		return model.run(share(index), linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, seed: seed, schedule: schedule, steps: steps, races: races, holding: holding, group: group)
 	end 'run'
 
-	// calibrated is the count of switch points that a search of the program's run with these arguments draws over.
-	function calibrated(args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count) returns Count
-		return model.calibratedSwitchPoints(share(index), linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, steps: steps)
+	// calibrated is the calibration run of the program with these arguments, whose switch points a search of its run draws over
+	// (model.calibrationRun).
+	function calibrated(args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, consumes mark Option with model.SearchMark = Option.none) returns model.ModelOutcome
+		return model.calibrationRun(share(index), linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, steps: steps, mark: mark)
 	end 'calibrated'
 end 'ModelProgram'
 
@@ -1244,7 +1246,9 @@ end 'compileForModel'
 function modelOptions(given Options, expect Expectation, target String = commandline.modelTargetName) returns Options
 	var options = modelBuildOptions(given, target: target)
 	// Under `moves` every function keeps its entry check, so that a stack moves at any.
-	options.runtimeSwitches.keepsEntryChecks = modelStackMoves(expect).isSome()
+	let asks = expect.harnessAsks()
+	options.runtimeSwitches.keepsEntryChecks = asks.stackMoves.isSome()
+	options.searchedFrom = asks.searchedFrom.clone()
 	return options
 end 'modelOptions'
 

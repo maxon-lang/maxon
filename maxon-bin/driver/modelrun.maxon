@@ -29,8 +29,10 @@ type ModelPlan
 	// and its environment, so each byte of them moves its schedule: its one argument is the file's name alone, which no checkout or
 	// temporary directory changes, and its environment is modelSearchPath, the pins and, for a harness that says `moves`, the runtime's
 	// variable of that name alone. Its standard input is the text of its `// stdin:` directive. Its schedule is round robin, or, where
-	// searched, the search that a seed draws over the switch points of its calibration run, with a harness's processors.
-	static function of(program ModelProgram, file String, expect Expectation, pins HashPins, searched bool) returns ModelPlan
+	// searched, the search that a seed draws over the switch points of its calibration run, with a harness's processors, from
+	// the entry that its `searched from` names. A search is refused where the program has no function of that name or its
+	// calibration run never enters it.
+	static function of(program ModelProgram, file String, expect Expectation, pins HashPins, searched bool) returns ModelPlan throws ModelPlanFault
 		let args = [ast.lastComponent(file).clone()] as ast.StringList
 		var env = [modelSearchPath.clone()] as ast.StringList
 		for assignment in programAssignments(pins, token: "", assignments: StringArray.create(0), runner: TargetRunner.native, arms: false) 'pins'
@@ -43,20 +45,24 @@ type ModelPlan
 			steps = harness.stepLimit()
 			processors = harness.processors.clone()
 		end 'harness'
-		let moves = modelStackMoves(expect)
+		let asks = expect.harnessAsks()
+		let moves = asks.stackMoves.clone()
 		if moves.isSome() then env.push("{ir.moveStacksVariable}={moves.clone().unwrap()}")
 		var schedule = model.Schedule.roundRobin
-		if searched then schedule = model.Schedule.searched(program.calibrated(args, env: env, input: expect.stdin.toByteArray(), steps: steps), processors: processors)
+		if searched 'search'
+			let calibration = try ModelCalibration.of(program, file: file, args: args, env: env, input: expect.stdin.toByteArray(), steps: steps, from: asks.searchedFrom.clone())
+			schedule = try calibration.searchedSchedule(processors)
+		end 'search'
 		var holds = Option.none as Option with PlannedHolds
-		let asked = modelHolds(expect)
+		let asked = asks.holds.clone()
 		if searched and asked.isSome() then holds = Option.some(PlannedHolds.of(program, count: asked.clone().unwrap()))
-		return ModelPlan{args: args, env: env, pins: pins.clone(), stdin: expect.stdin.clone(), schedule: schedule, steps: steps, holds: holds, groups: searched and expect.modelHarness.isSome() and expect.modelHarness.clone().unwrap().groups}
+		return ModelPlan{args: args, env: env, pins: pins.clone(), stdin: expect.stdin.clone(), schedule: schedule, steps: steps, holds: holds, groups: searched and asks.groups}
 	end 'of'
 
 	// ofCorpus is the plan of the corpus's job: in turn, under the pins of the corpus's model runs (corpusModelPins), which the
 	// run's own pins and the environment's do not reach.
 	static function ofCorpus(program ModelProgram, file String, expect Expectation) returns ModelPlan
-		return ModelPlan.of(program, file: file, expect: expect, pins: corpusModelPins(), searched: false)
+		return try ModelPlan.of(program, file: file, expect: expect, pins: corpusModelPins(), searched: false) otherwise panic("model plan: a run in turn has no search to refuse")
 	end 'ofCorpus'
 
 	// run is the run of program under the search of seed, or in turn where the plan is round robin, which does with a race of the raw memory
@@ -69,6 +75,46 @@ type ModelPlan
 		return program.run(args, env: env, input: stdin.toByteArray(), seed: interp.seedOf(seed), schedule: schedule, steps: steps, races: races, holding: holding, group: model.ControlGroup.drawn(interp.seedOf(seed)) if groups else model.ControlGroup.none())
 	end 'run'
 end 'ModelPlan'
+
+// ModelPlanFault is why no search of a test of the runtime can be planned.
+union ModelPlanFault implements Error
+	unsearchable(reason String)
+end 'ModelPlanFault'
+
+// ModelCalibration is the calibration run of a test of the runtime, with the function that its search starts at, none where it
+// starts with the run.
+type ModelCalibration
+	var file as String
+	var from as Option with model.SearchMark
+	var run as model.ModelOutcome
+
+	// of is the calibration run of program, the test of the runtime at file, under the inputs of its plan, which notes the first
+	// entry of the function that from names.
+	static function of(program ModelProgram, file String, args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, from Option with String) returns ModelCalibration throws ModelPlanFault
+		var mark = Option.none as Option with model.SearchMark
+		if from.isSome() 'marked'
+			let name = from.clone().unwrap()
+			let functions = program.index.functionsWritten(name)
+			if functions.isEmpty() then throw ModelPlanFault.unsearchable("{file}: its harness says `{harnessSearchedFromWords} {name}`, and the program has no function written `{name}`: name a function of the test as the source writes it, `f` or `Type.f`")
+			mark = Option.some(model.SearchMark.make(name.clone(), functions: functions))
+		end 'marked'
+		let run = program.calibrated(args, env: env, input: input, steps: steps, mark: mark.clone())
+		return ModelCalibration{file: file.clone(), from: mark, run: run}
+	end 'of'
+
+	// searchedSchedule is the search that a seed draws over the switch points of the calibration, on one of the processors.
+	function searchedSchedule(processors model.ProcessorChoices) returns model.Schedule throws ModelPlanFault
+		var start = model.SearchStart.wholeRun
+		if from.isSome() 'marked'
+			let mark = from.clone().unwrap()
+			match run.markedAt 'entered'
+				some(before) then start = model.SearchStart.atEntry(mark.clone(), before: before)
+				none then throw ModelPlanFault.unsearchable("{file}: its harness says `{harnessSearchedFromWords} {mark.name}`, and the calibration run never enters `{mark.name}` (it ended: {run.ending.text()}): name a function that the test calls")
+			end 'entered'
+		end 'marked'
+		return model.Schedule.searched(run.switchPoints, processors: processors.clone(), start: start)
+	end 'searchedSchedule'
+end 'ModelCalibration'
 
 // ModelTest is a test of the runtime that `interp --model` and the scheduler lane run: its file, compiled for the machine model,
 // and the directives it carries.
@@ -84,17 +130,18 @@ type ModelTest
 		if expect.refusals.count() > 0 then return ModelTestRead.refused(expect.refusals.joined(separator: newlineText))
 		let options = modelOptions(given, expect: expect, target: target)
 		if not corpusRunsOn(expect, target: options.target) then return ModelTestRead.refused("{file}: {unsupportedTargetsPrefix} lists {target}. Choose a model target the test supports")
-		let reader = ModelReader.holds if modelHolds(expect).isSome() and heldHere() else ModelReader.runs
+		let held = expect.harnessAsks().holds.isSome()
+		let reader = ModelReader.holds if held and heldHere() else ModelReader.runs
 		let compiled = compileForModel(file, options: options, reader: reader, errs: errs)
 		if not compiled.isSome() or errs.count() > 0 then return ModelTestRead.broken
-		if modelHolds(expect).isSome() and not heldHere() then return ModelTestRead.refused("{file}: its harness says `{harnessHoldsWord}`, which asks the debugger and the profiler of what they say, and a compiler on Wasi has neither: run it with a compiler for another system")
+		if held and not heldHere() then return ModelTestRead.refused("{file}: its harness says `{harnessHoldsWord}`, which asks the debugger and the profiler of what they say, and a compiler on Wasi has neither: run it with a compiler for another system")
 		return ModelTestRead.loaded(ModelTest{file: file.clone(), program: compiled.unwrap(), expect: expect})
 	end 'load'
 
 	// planned is the plan of the runs of the test under the pins of the command's run (ModelPlan.of), of which it takes what was
 	// named and derives the rest from runSeed (HashPins.modelled).
-	function planned(pins HashPins, runSeed Count, searched bool) returns ModelPlan
-		return ModelPlan.of(program, file: file, expect: expect, pins: pins.modelled(runSeed), searched: searched)
+	function planned(pins HashPins, runSeed Count, searched bool) returns ModelPlan throws ModelPlanFault
+		return try ModelPlan.of(program, file: file, expect: expect, pins: pins.modelled(runSeed), searched: searched)
 	end 'planned'
 end 'ModelTest'
 
@@ -129,8 +176,9 @@ typealias HoldsPerRun = int(1 to 1000)
 // harness, and fails a harness with a run of more than twice it: HarnessTally.outgrown), its share of the seeds, none for a
 // harness that has an equal part of those that no share takes, the checks between
 // two moves of a stack of its runs, none for runs that move none, how many times each of its runs is held to judge what the debugger and
-// the profiler say of it, none for runs that are not, whether each of its seeds chooses a control group, the checks that a run may end without having made (judgedPrefix), and whether it
-// is there to have the oracle stopOwed judge stops. A lane fails a harness none of whose runs had what one of these asks for
+// the profiler say of it, none for runs that are not, the function that its search starts at, none where it starts with the run,
+// whether each of its seeds chooses a control group, the checks that a run may end without having made (judgedPrefix), and whether
+// it is there to have the oracle stopOwed judge stops. A lane fails a harness none of whose runs had what one of these asks for
 // (HarnessTally.unjudged).
 type ModelHarness
 	var processors as model.ProcessorChoices
@@ -139,12 +187,13 @@ type ModelHarness
 	var share as Option with PercentShare
 	var stackMoves as Option with ChecksPerMove
 	var holds as Option with HoldsPerRun
+	var searchedFrom as Option with String
 	var groups as bool
 	var checks as ast.StringList
 	var judgesStops as bool
 
-	static function make(consumes processors model.ProcessorChoices, largestSteps Option with Count, share Option with PercentShare, stackMoves Option with ChecksPerMove, holds Option with HoldsPerRun, groups bool, consumes checks ast.StringList, judgesStops bool) returns ModelHarness
-		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), stepsOnTarget: false, share: share.clone(), stackMoves: stackMoves.clone(), holds: holds.clone(), groups: groups, checks: checks, judgesStops: judgesStops}
+	static function make(consumes processors model.ProcessorChoices, largestSteps Option with Count, share Option with PercentShare, stackMoves Option with ChecksPerMove, holds Option with HoldsPerRun, consumes searchedFrom Option with String, groups bool, consumes checks ast.StringList, judgesStops bool) returns ModelHarness
+		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), stepsOnTarget: false, share: share.clone(), stackMoves: stackMoves.clone(), holds: holds.clone(), searchedFrom: searchedFrom, groups: groups, checks: checks, judgesStops: judgesStops}
 	end 'make'
 
 	// stepLimit is the steps a run of the test may take before it ends as a livelock.
@@ -162,6 +211,13 @@ type ModelHarness
 end 'ModelHarness'
 
 extension Expectation
+	// harnessAsks is what the test's harness line asks of the machine model, one that asks for nothing where it has none: what
+	// its compile (modelOptions) and its plan (ModelPlan.of) both read.
+	function harnessAsks() returns ModelHarness
+		if modelHarness.isSome() then return modelHarness.clone().unwrap()
+		return ModelHarness.make(model.ProcessorChoices.every(), largestSteps: Option.none, share: Option.none, stackMoves: Option.none, holds: Option.none, searchedFrom: Option.none, groups: false, checks: ast.StringList.create(0), judgesStops: false)
+	end 'harnessAsks'
+
 	function harnessFor(windows bool) returns ModelHarness
 		var harness = modelHarness.clone().unwrap()
 		if windows and modelsWindows and CorpusImage.linux.runs(self) 'dual'
@@ -171,19 +227,6 @@ extension Expectation
 		return harness
 	end 'harnessFor'
 end 'Expectation'
-
-// modelStackMoves is the checks between two moves of a stack of the runs of a test on the machine model, none where they move none:
-// what both its compile (compileForModel) and its plan (ModelPlan.of) ask.
-function modelStackMoves(expect Expectation) returns Option with ChecksPerMove
-	if not expect.modelHarness.isSome() then return Option.none
-	return expect.modelHarness.clone().unwrap().stackMoves.clone()
-end 'modelStackMoves'
-
-// modelHolds is how many times a run of a test on the machine model is held, none where it is not.
-function modelHolds(expect Expectation) returns Option with HoldsPerRun
-	if not expect.modelHarness.isSome() then return Option.none
-	return expect.modelHarness.clone().unwrap().holds.clone()
-end 'modelHolds'
 
 // ModelHarnessRead is what the value of a model-harness directive says, or why it says nothing.
 union ModelHarnessRead
@@ -200,6 +243,15 @@ let harnessShareWord = "share"
 let harnessMovesWord = "moves"
 
 let harnessHoldsWord = "holds"
+
+// The clause of the function that a search starts at is two words and the function's name.
+let harnessSearchedWord = "searched"
+
+let harnessFromWord = "from"
+
+let harnessSearchedFromWords = "searched from"
+
+let harnessSearchedFromClauseWords = 3 as Count
 
 let harnessGroupsWord = "groups"
 
@@ -231,14 +283,15 @@ end 'besideChecks'
 let owedCheck = "owed"
 
 // readModelHarness reads value, the text of a model-harness directive after modelHarnessPrefix: the processors, then the steps,
-// the share, the checks between moves of a stack, the holds, the word of the control groups, the checks that a run tells of and the word of a harness of stops, each
-// after a comma and at most once.
+// the share, the checks between moves of a stack, the holds, the function that the search starts at, the word of the control
+// groups, the checks that a run tells of and the word of a harness of stops, each after a comma and at most once.
 function readModelHarness(value String) returns ModelHarnessRead
 	var processors = model.ProcessorChoices.empty()
 	var largestSteps = Option.none as Option with Count
 	var share = Option.none as Option with PercentShare
 	var stackMoves = Option.none as Option with ChecksPerMove
 	var holds = Option.none as Option with HoldsPerRun
+	var searchedFrom = Option.none as Option with String
 	var groups = false
 	var checks = ast.StringList.create(0)
 	var judgesStops = false
@@ -271,7 +324,14 @@ function readModelHarness(value String) returns ModelHarnessRead
 			continue 'clauses'
 		end 'groups'
 		if groups then return ModelHarnessRead.refused("`{trimSpace(clause)}` follows `{harnessGroupsWord}`, which only `{harnessJudgesWord}` and `{harnessStopsWord}` do")
-		if words.count() != 2 then return ModelHarnessRead.refused("`{trimSpace(clause)}` is none of `{harnessStepsWord} <n>`, `{harnessShareWord} <percent>`, `{harnessMovesWord} <checks>`, `{harnessHoldsWord} <n>`, `{harnessGroupsWord}`, `{harnessJudgesWord} <check>...` and `{harnessStopsWord}`")
+		if not words.isEmpty() and words.get(0) == harnessSearchedWord 'searched'
+			if words.count() != harnessSearchedFromClauseWords or words.get(1) != harnessFromWord then return ModelHarnessRead.refused("`{trimSpace(clause)}` names no function: write `{harnessSearchedFromWords} <function>`")
+			if searchedFrom.isSome() then return ModelHarnessRead.refused("`{harnessSearchedFromWords} {words.get(2)}` follows `{harnessSearchedFromWords} {searchedFrom.clone().unwrap()}`, and a search starts at one function")
+			searchedFrom = Option.some(words.get(2).clone())
+			continue 'clauses'
+		end 'searched'
+		if searchedFrom.isSome() then return ModelHarnessRead.refused("`{trimSpace(clause)}` follows `{harnessSearchedFromWords}`, which only `{harnessGroupsWord}`, `{harnessJudgesWord}` and `{harnessStopsWord}` do")
+		if words.count() != 2 then return ModelHarnessRead.refused("`{trimSpace(clause)}` is none of `{harnessStepsWord} <n>`, `{harnessShareWord} <percent>`, `{harnessMovesWord} <checks>`, `{harnessHoldsWord} <n>`, `{harnessSearchedFromWords} <function>`, `{harnessGroupsWord}`, `{harnessJudgesWord} <check>...` and `{harnessStopsWord}`")
 		let name = words.get(0)
 		let number = parseCount(words.get(1))
 		if name == harnessStepsWord and not largestSteps.isSome() and not share.isSome() and not stackMoves.isSome() and not holds.isSome() 'steps'
@@ -288,10 +348,10 @@ function readModelHarness(value String) returns ModelHarnessRead
 			holds = holdsPerRun(number)
 			if not holds.isSome() then return ModelHarnessRead.refused("`{harnessHoldsWord}` takes a number of holds from 1, at most a thousand")
 		end 'holds' else 'other'
-			return ModelHarnessRead.refused("`{name}` is unknown, given twice or out of order: the processors come first, then `{harnessStepsWord}`, `{harnessShareWord}`, `{harnessMovesWord}`, `{harnessHoldsWord}`, `{harnessGroupsWord}`, `{harnessJudgesWord}` and `{harnessStopsWord}`")
+			return ModelHarnessRead.refused("`{name}` is unknown, given twice or out of order: the processors come first, then `{harnessStepsWord}`, `{harnessShareWord}`, `{harnessMovesWord}`, `{harnessHoldsWord}`, `{harnessSearchedFromWords}`, `{harnessGroupsWord}`, `{harnessJudgesWord}` and `{harnessStopsWord}`")
 		end 'other'
 	end 'clauses'
-	return ModelHarnessRead.read(ModelHarness.make(processors, largestSteps: largestSteps, share: share, stackMoves: stackMoves, holds: holds, groups: groups, checks: checks, judgesStops: judgesStops))
+	return ModelHarnessRead.read(ModelHarness.make(processors, largestSteps: largestSteps, share: share, stackMoves: stackMoves, holds: holds, searchedFrom: searchedFrom, groups: groups, checks: checks, judgesStops: judgesStops))
 end 'readModelHarness'
 
 // checksPerMove is number as the checks between two moves of a stack, none where it is none or no such count.
@@ -351,7 +411,7 @@ function applyModelHarness(mutates expect Expectation, line String, file String)
 	end 'second'
 	match consumes readModelHarness(trimSpace(afterPrefix(line, prefix: modelHarnessPrefix))) 'read'
 		read(harness) then expect.modelHarness = Option.some(harness)
-		refused(reason) then expect.refusals.push("{file}: malformed `{line}`: {reason}: write `{modelHarnessPrefix} {harnessProcessorsWord} <n> [<n>...][, {harnessStepsWord} <largest baseline steps>][, {harnessShareWord} <percent>][, {harnessMovesWord} <checks>][, {harnessHoldsWord} <n>][, {harnessGroupsWord}][, {harnessJudgesWord} <check>...][, {harnessStopsWord}]`")
+		refused(reason) then expect.refusals.push("{file}: malformed `{line}`: {reason}: write `{modelHarnessPrefix} {harnessProcessorsWord} <n> [<n>...][, {harnessStepsWord} <largest baseline steps>][, {harnessShareWord} <percent>][, {harnessMovesWord} <checks>][, {harnessHoldsWord} <n>][, {harnessSearchedFromWords} <function>][, {harnessGroupsWord}][, {harnessJudgesWord} <check>...][, {harnessStopsWord}]`")
 	end 'read'
 end 'applyModelHarness'
 

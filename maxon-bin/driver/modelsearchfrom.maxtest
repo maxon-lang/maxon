@@ -1,0 +1,58 @@
+// heldMethod calls a method of a generic type once, where the optimizer would put its body in main.
+let heldMethod = "type Gate uses Passed where Passed implements Droppable\n\tvar last as Passed\n\n\tstatic function make(consumes first Passed) returns Self\n\t\treturn Self\{last: first\}\n\tend 'make'\n\n\tfunction pass(mutates self, record Count, consumes next Passed)\n\t\t_ = __Raw.loadAcquire(record, offset: 0)\n\t\tlast = next\n\tend 'pass'\nend 'Gate'\n\ntypealias CountGate = Gate with Count\n\nfunction neverCalled(record Count)\n\t_ = __Raw.loadAcquire(record, offset: 0)\nend 'neverCalled'\n\nfunction main() returns ExitCode\n\tlet record = keep(8)\n\tvar gate = CountGate.make(0 as Count)\n\tif __Raw.loadAcquire(record, offset: 0) != 0 then neverCalled(record)\n\tgate.pass(record, next: 1)\n\treturn 0\nend 'main'\n"
+
+// startedHarness is the test of the runtime source in made, searched on two processors from the function that from names, and
+// from the start of the run where from is empty.
+function startedHarness(made TestDirectory, name String, source String, from String) returns ModelTest
+	let clause = "" if from.isEmpty() else ", searched from {from}"
+	return loadedModelTest(writtenSource(made, name: name, source: "// model-harness: processors 2{clause}\n{source}"))
+end 'startedHarness'
+
+// searchRefusal is why no search of test under pins can be planned, none where one can.
+function searchRefusal(test ModelTest, pins HashPins) returns Option with String
+	_ = try test.planned(pins, runSeed: 1, searched: true) otherwise (fault) 'refused'
+		return match fault 'fault'
+			unsearchable(reason) gives Option.some(reason.clone())
+		end 'fault'
+	end 'refused'
+	return Option.none
+end 'searchRefusal'
+
+// assertSearchRefused has the search of the harness of heldMethod that starts at name refused by that name, saying said, and
+// its run in turn, which the clause says nothing of, end clean.
+function assertSearchRefused(made TestDirectory, name String, said String)
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	let test = startedHarness(made, name: "refused", source: heldMethod, from: name)
+	let reason = match searchRefusal(test, pins: pins) 'reason'
+		some(found) gives found.clone()
+		none gives panic("model searched from: a search from {name} is planned")
+	end 'reason'
+	if not reason.contains("searched from {name}`") or not reason.contains(said) then panic("model searched from: {name} is refused as {reason}")
+	let plan = try test.planned(pins, runSeed: 1, searched: false) otherwise panic("model searched from: no run in turn of {test.file}")
+	let inTurn = plan.run(test.program, seed: 0, races: model.RaceMode.ends)
+	if not inTurn.ending.exitCode().holds(0) then panic("model searched from: a run in turn of a harness that says {name} ran to {inTurn.text()}")
+end 'assertSearchRefused'
+
+test 'a search starts at the entry of a method that the source calls once, which is written after its type'
+	var made = TestDirectory.make("model-searched-from", of: "method")
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	let held = startedHarness(made, name: "held", source: heldMethod, from: "Gate.pass")
+	let plan = held.planned(pins, runSeed: 1, searched: true)
+	let line = plan.schedule.text(interp.seedOf(0))
+	Expect.isTrue(line.contains(", searched from the first entry of Gate.pass, which the calibration run came to after "), message: line)
+	assertSearchRefused(made, name: "pass", said: "has no function written `pass`")
+	made.ended()
+end 'a search starts at the entry of a method that the source calls once, which is written after its type'
+
+test 'a search from a name that the test has no function of, one of the runtime among them, is refused by that name'
+	var made = TestDirectory.make("model-searched-from", of: "names")
+	assertSearchRefused(made, name: "Gate.open", said: "has no function written `Gate.open`")
+	assertSearchRefused(made, name: "keep", said: "has no function written `keep`")
+	made.ended()
+end 'a search from a name that the test has no function of, one of the runtime among them, is refused by that name'
+
+test 'a search from a function that the calibration run never enters is refused by it'
+	var made = TestDirectory.make("model-searched-from", of: "unentered")
+	assertSearchRefused(made, name: "neverCalled", said: "never enters `neverCalled`")
+	made.ended()
+end 'a search from a function that the calibration run never enters is refused by it'
