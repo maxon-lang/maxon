@@ -313,10 +313,15 @@
 		return got
 	end 'readFileHandleAt'
 
-	// Go's internal/poll/fd_unix.go FD.Write waits for room after EAGAIN and retries only the unwritten suffix.
-	// Only program output through a standard slot waits here. The runtime and a child after fork pass no slot.
 	function writeAll(fd Count, data Count, length Count, standard Count = 0) returns Count
 		var done = 0 as Count
+		return writeOn(fd, data: data, length: length, done: done, standard: standard)
+	end 'writeAll'
+
+	// writeOn writes the bytes from done on, adds to done those that went in, also before a failure, and gives 0 or the errno.
+	// Go's internal/poll/fd_unix.go FD.Write waits for room after EAGAIN and retries only the unwritten suffix.
+	// Only program output through a standard slot waits here. The runtime and a child after fork pass no slot.
+	function writeOn(fd Count, data Count, length Count, mutates done Count, standard Count = 0) returns Count
 		while done < length 'write'
 			let written = sysWrite(fd, data: __Raw.wrappingAdd(data, right: done), length: callBytes(length - done))
 			if failed(written) 'failed'
@@ -333,7 +338,7 @@
 			if not advanceWrite(done, written: written) then return eio
 		end 'write'
 		return 0
-	end 'writeAll'
+	end 'writeOn'
 
 	// writeAndClose is the rest of a whole file's write (writeFile, Go's os.WriteFile) once its file is open for writing at an fd:
 	// the write of the bytes at an address, in the blocking bracket, then the close (closeFileHandle), made whatever the write

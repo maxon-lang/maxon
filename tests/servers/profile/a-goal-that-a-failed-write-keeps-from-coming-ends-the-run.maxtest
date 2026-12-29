@@ -3,26 +3,67 @@
 // the program is given with it. Windows has no such limit that a program without privilege can set.
 
 #if not os(Windows)
-	let LimitedFileScript = "ulimit -f 8; exec \"$0\" \"$@\""
-
-	// More samples than a file under the limit has room for.
+	// More samples than a file under any of the limits has room for.
 	let GoalPastTheLimit = 1000000
+
+	// The limits, in the blocks of 512 or 1024 bytes that a shell counts in: one that takes several writes to come to on most hosts, one that the first write
+	// comes to with what a tenth of a second has of samples, and one that leaves no room for the file's header.
+	let BlocksOfSomeWrites = 8
+
+	let BlocksOfPartOfAWrite = 1
+
+	let NoBlocks = 0
 
 	let FailedWriteLine = "PARTIAL: the program failed, or a write of the profile's file did — this profile describes the part that ran"
 
+	let RefusalPrefix = "profile: no profile can be written to "
+
+	let RefusalReason = "so the program was not started"
+
 	test 'a goal that a failed write keeps from coming ends the run, which is partial'
-		let staged = builtFixture("profile-a-goal-past-a-failed-write", fixture: EndlessFixtureName)
-		let what = "`{ProfileRunLabel}` under a limit of a file's size"
-		var arguments = ["-c", LimitedFileScript, "{harness.testedCompilerPath().path}"]
+		try expectPartialAtLimit(BlocksOfSomeWrites, caseLabel: "profile-a-goal-past-a-failed-write")
+	end 'a goal that a failed write keeps from coming ends the run, which is partial'
+
+	test 'a first write that the file has no room for the whole of leaves the samples that fit, and ends the run too'
+		try expectPartialAtLimit(BlocksOfPartOfAWrite, caseLabel: "profile-a-goal-past-a-failed-first-write")
+	end 'a first write that the file has no room for the whole of leaves the samples that fit, and ends the run too'
+
+	test 'a profile whose file has no room for its header is refused with the reason, and its program not started'
+		let staged = builtFixture("profile-no-room-for-a-header", fixture: EndlessFixtureName)
+		let run = limitedRun(staged, blocks: NoBlocks)
+		let what = limitedWords(NoBlocks)
+		try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "{what} answered {run.status.description()}, not {RefusedExitCode}. {printed(run)}")
+		try Expect.isTrue(run.stderr.startsWith(RefusalPrefix) and run.stderr.contains(RefusalReason), message: "{what} does not say that the file cannot be written. {printed(run)}")
+		try Expect.isFalse(run.stderr.contains(ProfiledIdWords), message: "{what} started the program. {printed(run)}")
+		harness.discardStagedDir(staged)
+	end 'a profile whose file has no room for its header is refused with the reason, and its program not started'
+
+	function limitedWords(blocks Count) returns String
+		return "`{ProfileRunLabel}` under a limit of {blocks} blocks for a file"
+	end 'limitedWords'
+
+	function limitedRun(staged FilePath, blocks Count) returns MxCollectedOutput
+		var arguments = ["-c", "ulimit -f {blocks}; exec \"$0\" \"$@\"", "{harness.testedCompilerPath().path}"]
 		for argument in profileArguments(harness.builtExecutable(staged), options: goalOptions(GoalPastTheLimit, options: [FastestSamplingFlag]), programArguments: StringArray.create(0)) 'arguments'
 			arguments.push(argument.clone())
 		end 'arguments'
-		let run = harness.spawnIn(Executable.name("sh"), arguments: arguments, staged: staged, what: what, deadline: ProfileRunDeadlineMs)
-		try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "{what} answered {run.status.description()}, not {RefusedExitCode}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+		return harness.spawnIn(Executable.name("sh"), arguments: arguments, staged: staged, what: limitedWords(blocks), deadline: ProfileRunDeadlineMs)
+	end 'limitedRun'
+
+	function printed(run MxCollectedOutput) returns String
+		return "It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}"
+	end 'printed'
+
+	// expectPartialAtLimit holds a run whose file comes to the limit to end by itself with a report of the samples from before.
+	function expectPartialAtLimit(blocks Count, caseLabel String) throws TestFailure
+		let staged = builtFixture(caseLabel, fixture: EndlessFixtureName)
+		let run = limitedRun(staged, blocks: blocks)
+		let what = limitedWords(blocks)
+		try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "{what} answered {run.status.description()}, not {RefusedExitCode}. {printed(run)}")
 		let lines = harness.outputLines(run.stdout)
-		try Expect.isTrue(lines.contains(FailedWriteLine), message: "{what} does not say that a write of the file failed. It printed:{harness.LineFeed}{run.stdout}")
-		try Expect.isFalse(reportHasLineStartingWith(lines, prefix: TargetExitPrefix), message: "{what} gives an exit code for a program that the profile ended. It printed:{harness.LineFeed}{run.stdout}")
-		try Expect.atLeast(totalSamples(run.stdout), than: 1, message: "{what} has no sample from before the failed write. It printed:{harness.LineFeed}{run.stdout}")
+		try Expect.isTrue(lines.contains(FailedWriteLine), message: "{what} does not say that a write of the file failed. {printed(run)}")
+		try Expect.isFalse(reportHasLineStartingWith(lines, prefix: TargetExitPrefix), message: "{what} gives an exit code for a program that the profile ended. {printed(run)}")
+		try Expect.atLeast(totalSamples(run.stdout), than: 1, message: "{what} has no sample from before the failed write. {printed(run)}")
 		harness.discardStagedDir(staged)
-	end 'a goal that a failed write keeps from coming ends the run, which is partial'
+	end 'expectPartialAtLimit'
 #endif

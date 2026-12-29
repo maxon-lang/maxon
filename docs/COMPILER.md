@@ -12797,7 +12797,8 @@ and `maxon profile run` and `maxon profile report` name its addresses by the pro
   exchange and loads the address after. So a thread that finds none has no mark of any start, and the walk of a start that comes meanwhile finds its word. A thread that ends closes its word before it lets its timer go, and none is given to it after. Nobody waits for what a thread does, which may
   be stopped, asleep or in a handler: only for its hold (below), which each holder has for a few calls that do not wait.
 - **The account of a thread** (`useaccount.maxon`). All that the system says a thread has used of a processor is told, as samples or as lost ones, however short
-  the thread lives. Its account begins as it meets the profile (`useMet`), at its birth or in the walk of the start, so nothing that it used before is told. It ends
+  the thread lives. Its account begins as it meets the profile (`useMet`), at its birth or in the walk of the start, so nothing that it used before is told. The account
+  is whole before the thread has the profile's mark, by which its handler takes samples into it: a sample that it forgot would be told as lost too. It ends
   with the thread or with the profile (`useEnded`). The thread that starts the profile meets it as the start's last act, once the profile's own threads are on their way, and the one that stops it is out of it
   as the stop's first (`setProfileRate`): what either does for the profile is no part of the program's time, though the profile's duration holds it. What the thread used by then and no sample told goes into one word of the profile's, below zero where its samples are
   ahead, and the end of the profile tells the whole periods in it as lost (`useUntold`). Which of the threads that live for less than a period have a sample is chance. On Linux their timers

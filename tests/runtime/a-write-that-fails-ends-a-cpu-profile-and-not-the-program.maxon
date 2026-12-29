@@ -2,6 +2,9 @@
 // Where the file still takes one, its last record says that the profile was aborted, after records that are all whole. Here the first
 // file comes to the limit that the process has set for a file's size, which the writer does not try to pass, and the
 // second is taken from the writer altogether. After either another profile starts, and ends whole.
+//
+// A writer that comes late has more to write than the file has room for. What fits goes in, whole records alone and the header first, wherever the
+// limit falls, also in a write that the system takes a part of, as a full disk does, and in a record that goes over the end of the ring.
 // with: runtime/cpuprofiles
 // with: runtime/frames
 // with: runtime/looks
@@ -17,12 +20,25 @@
 //> a second start meanwhile: runs
 //> a file that takes no write: failed, EBADF yes
 //> its records: 0 samples, 0 ends
+//> room for two samples of three and an end: failed, EFBIG yes, 2 samples, 1 ends, aborted yes
+//> room for two samples of three and no end after them: failed, EFBIG yes, 1 samples, 1 ends, aborted yes
+//> room for an end alone: failed, EFBIG yes, 0 samples, 1 ends, aborted yes
+//> room for the header and no end: failed, EFBIG yes, the header alone
+//> room for less than the header: failed, EFBIG yes, an empty file
+//> room for one sample more after a write that went well: failed, EFBIG yes, 2 samples, 1 ends, aborted yes
+//> a write that the system breaks off in a sample: failed, EFBIG yes, 2 samples, 1 ends, aborted yes
+//> room for a sample that goes over the end of the ring: failed, EFBIG yes, 32767 samples, 1 ends, aborted yes
 //> a profile after them: 1 samples, 1 ends, aborted no
 
 let testPath = "failed.mxcpu"
 
 // testRoomBytes is what the limit leaves past the header: a sample of one frame and an end, but not two such samples.
-let testRoomBytes = mxcpuSampleFramesOffset + wordBytes + mxcpuEndBytes + wordBytes
+let testRoomBytes = testSampleBytes + mxcpuEndBytes + wordBytes
+
+let testSampleBytes = mxcpuSampleFramesOffset + wordBytes
+
+// testRingSamples is how many samples the ring has room for beside the header: the next one goes over its end.
+let testRingSamples = (profileRingBytes - mxcpuHeaderBytes) / testSampleBytes
 
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
@@ -32,12 +48,21 @@ function main() returns ExitCode
 		stackStands()
 		testLimited(scheduler)
 		testRefused(scheduler)
+		testCut(scheduler, label: "room for two samples of three and an end", taken: 0, left: 3, length: mxcpuHeaderBytes + 2 * testSampleBytes + mxcpuEndBytes)
+		testCut(scheduler, label: "room for two samples of three and no end after them", taken: 0, left: 3, length: mxcpuHeaderBytes + 2 * testSampleBytes + mxcpuEndBytes - 1)
+		testCut(scheduler, label: "room for an end alone", taken: 0, left: 1, length: mxcpuHeaderBytes + mxcpuEndBytes)
+		testCut(scheduler, label: "room for the header and no end", taken: 0, left: 1, length: mxcpuHeaderBytes + mxcpuEndBytes - 1)
+		testCut(scheduler, label: "room for less than the header", taken: 0, left: 1, length: mxcpuHeaderBytes - 1)
+		testCut(scheduler, label: "room for one sample more after a write that went well", taken: 1, left: 3, length: mxcpuHeaderBytes + 2 * testSampleBytes + mxcpuEndBytes)
+		// The writer takes the file for shorter than it is by two samples, so the system meets the limit first: it takes three and a half of the four.
+		testCut(scheduler, label: "a write that the system breaks off in a sample", taken: 0, left: 4, length: mxcpuHeaderBytes + 5 * testSampleBytes + testSampleBytes / 2, unseen: 2 * testSampleBytes)
+		testCut(scheduler, label: "room for a sample that goes over the end of the ring", taken: testRingSamples, left: 3, length: mxcpuHeaderBytes + (testRingSamples + 1) * testSampleBytes + mxcpuEndBytes)
 		testHoldsChange(scheduler, clear: testHoldProfileWriter, add: 0)
 		cpuProfileBegun(testPath)
-		testSample()
+		testSamples(1)
 		var osError as Count
 		if stopCpuProfile(osError) != CpuProfileStop.completed then panic("the last profile did not end whole")
-		testRecords("a profile after them")
+		print("a profile after them: {testRecords()}\n")
 		fileRemoved(testPath)
 	#endif
 	return 0
@@ -47,34 +72,65 @@ end 'main'
 	function testLimited(scheduler Count)
 		cpuProfileBegun(testPath)
 		let profile = __Raw.cpuProfileAddress()
-		let limit = __Raw.frameBuffer(fileLimitBytes)
-		if failed(readFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not told")
-		let soft = __Raw.loadWord(limit, offset: 0)
 		awaitWriterHeld(scheduler)
-		testSample()
+		testSamples(1)
 		writerRound(scheduler)
-		__Raw.storeWord(limit, offset: 0, value: mxcpuHeaderBytes + testRoomBytes)
-		if failed(writeFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not set")
-		testSample()
-		testSample()
+		let soft = testFileLimited(mxcpuHeaderBytes + testRoomBytes)
+		testSamples(2)
 		testFailed(scheduler, profile: profile)
 		let written = ringWritten(profile)
 		let lost = __Raw.loadWord(profile, offset: cpuProfileLostOffset)
-		testSample()
+		testSamples(1)
 		signalOwnThread(profileSignal)
 		var refusal as Count
 		let again = startCpuProfile("other.mxcpu", rate: profileRate, osError: refusal)
 		let same = written == ringWritten(profile) and lost == __Raw.loadWord(profile, offset: cpuProfileLostOffset)
 		var osError as Count
 		let stopped = stopCpuProfile(osError)
-		__Raw.storeWord(limit, offset: 0, value: soft)
-		if failed(writeFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not set back")
+		_ = testFileLimited(soft)
 		print("a file at the limit of its size: {stopped.name}, EFBIG {"yes" if osError == efbig else "no"}\n")
-		testRecords("its records")
+		print("its records: {testRecords()}\n")
 		print("a signal after the failure: {"no word" if same else "a word"} of the profile changed\n")
 		print("a second start meanwhile: {again.name}\n")
 		fileRemoved(testPath)
 	end 'testLimited'
+
+	// testCut has the writer come to a file that may be so long while the ring holds so many samples, past those that it has taken and, unseen by
+	// it, bytes of others that the file has already.
+	function testCut(scheduler Count, label String, taken Count, left Count, length Count, unseen Count = 0)
+		cpuProfileBegun(testPath)
+		let profile = __Raw.cpuProfileAddress()
+		awaitWriterHeld(scheduler)
+		if taken != 0 'taken'
+			testSamples(taken)
+			writerRound(scheduler)
+		end 'taken'
+		testSamples(left)
+		if unseen != 0 'unseen'
+			// The header is in the file first.
+			let file = __Raw.loadWord(profile, offset: cpuProfileFileOffset)
+			let ring = __Raw.loadWord(profile, offset: cpuProfileRingOffset)
+			if writeAll(file, data: ring, length: __Raw.wrappingAdd(mxcpuHeaderBytes, right: unseen)) != 0 then panic("the file took no samples beside the writer's")
+			__Raw.storeRelease(profile, offset: cpuProfileTakenOffset, value: mxcpuHeaderBytes)
+		end 'unseen'
+		let soft = testFileLimited(length)
+		testFailed(scheduler, profile: profile)
+		var osError as Count
+		let stopped = stopCpuProfile(osError)
+		_ = testFileLimited(soft)
+		print("{label}: {stopped.name}, EFBIG {"yes" if osError == efbig else "no"}, {testRecords()}\n")
+		fileRemoved(testPath)
+	end 'testCut'
+
+	// testFileLimited sets the process's limit of a file and gives the one that it had.
+	function testFileLimited(length Count) returns Count
+		let limit = __Raw.frameBuffer(fileLimitBytes)
+		if failed(readFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not told")
+		let soft = __Raw.loadWord(limit, offset: 0)
+		__Raw.storeWord(limit, offset: 0, value: length)
+		if failed(writeFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not set")
+		return soft
+	end 'testFileLimited'
 
 	// testRefused has the writer hold a descriptor that is open to read alone.
 	function testRefused(scheduler Count)
@@ -103,17 +159,23 @@ end 'main'
 		if __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) != noProfileMark or __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != noProfileMark then panic("the profile still takes samples")
 	end 'testFailed'
 
-	// testSample takes a sample of one frame.
-	function testSample()
-		_ = profileSignalled(stoppedWith(__Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: wordBytes), stackPointer: callersFrame(), framePointer: callersFrame(), link: 0))
-	end 'testSample'
+	// testSamples takes samples of one frame each.
+	function testSamples(count Count)
+		let registers = stoppedWith(__Raw.wrappingAdd(__Raw.stackSwitchAddress(), right: wordBytes), stackPointer: callersFrame(), framePointer: callersFrame(), link: 0)
+		for _ in 0 upto count 'samples'
+			_ = profileSignalled(registers)
+		end 'samples'
+	end 'testSamples'
 
-	function testRecords(which String)
+	// testRecords is what the profile's file holds, whose records are all whole (recordsOf).
+	function testRecords() returns String
 		var length as Count
 		let file = fileRead(testPath, length: length)
+		if length == 0 then return "an empty file"
+		if length == mxcpuHeaderBytes then return "the header alone"
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
 		let past = __Raw.wrappingAdd(file, right: length)
 		let ended = __Raw.wrappingSub(past, right: mxcpuEndBytes)
-		print("{which}: {recordsOf(first, past: past, tag: mxcpuRecSample)} samples, {recordsOf(first, past: past, tag: mxcpuRecEnd)} ends, aborted {"yes" if __Raw.loadWord(ended, offset: mxcpuEndStatusOffset) == mxcpuStatusAborted else "no"}\n")
+		return "{recordsOf(first, past: past, tag: mxcpuRecSample)} samples, {recordsOf(first, past: past, tag: mxcpuRecEnd)} ends, aborted {"yes" if __Raw.loadWord(ended, offset: mxcpuEndStatusOffset) == mxcpuStatusAborted else "no"}"
 	end 'testRecords'
 #endif

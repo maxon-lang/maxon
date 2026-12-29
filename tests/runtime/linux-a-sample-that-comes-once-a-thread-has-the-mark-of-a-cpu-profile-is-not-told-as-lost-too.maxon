@@ -1,0 +1,123 @@
+// A thread is sampled from the moment that the walk of a start has given it the mark of a CPU profile, and each sample is taken from what the
+// thread is told to have used. The walk is held where it has given the mark, the thread takes a few samples there, and then it uses ten periods
+// with its signals blocked, which come to the lost samples: ten less those that it took. Were its account to begin past its first samples,
+// it would forget them, and the profile would tell more than the thread used, by a period for each.
+//
+// The thread sends itself the signals: on macOS none but the ticker's come into the account, and Windows has none.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> the thread took its samples: yes
+//> the samples of a thread that meets the profile: no less than they used: yes
+//> the samples of a thread that meets the profile: no more than they used: yes
+
+let testPath = "met.mxcpu"
+
+let testRate = 100 as Count
+
+let testSamples = 6 as Count
+
+let testTenths = 100 as Count
+
+// The last whole period, and one that a sample may be ahead as the profile ends.
+let testSlack = 2 as Count
+
+let testLooksNanos = 8000000000 as Count
+
+// The record of the thread: the words of its use, its context once it is there, and the notes that let it take its samples and work.
+let testWordsOffset = 0 as Count
+
+let testContextOffset = 8 as Count
+
+let testTakenOffset = 16 as Count
+
+let testSignalsOffset = 24 as Count
+
+let testWorksOffset = 32 as Count
+
+let testRecordBytes = 40 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		testMet()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testMet()
+		let words = useRecord(testRate, lives: unset, reads: false)
+		let record = keep(testRecordBytes)
+		fillWords(record, bytes: testRecordBytes, word: 0)
+		__Raw.storeWord(record, offset: testWordsOffset, value: words)
+		noteclear(record, offset: testSignalsOffset)
+		noteclear(record, offset: testWorksOffset)
+		profileHooked()
+		let scheduler = schedulerOfThread()
+		_ = schedPin()
+		// No profile samples main's thread, whose use is not to be told beside the other's.
+		let context = __Raw.threadContext()
+		leaveProfiles(context)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSampled"), argument: record)
+		awaitCount(words, offset: useHereOffset, count: 1)
+		testHoldsChange(scheduler, clear: 0, add: testHoldWalkMeet or testStepMarked)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testLetsGo"), argument: record)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		notewakeup(record, offset: testWorksOffset)
+		awaitCount(words, offset: useDoneOffset, count: 1)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		threadsLetGo(words)
+		joinProfiles(context, scheduler: scheduler)
+		_ = schedUnpin()
+		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecSample)
+		reportIs("the thread took its samples", ok: samples >= testSamples)
+		useTold("the samples of a thread that meets the profile", words: words, file: file, length: length, moreInside: 0, moreOutside: 0, few: testSlack, many: testSlack)
+		fileRemoved(testPath)
+	end 'testMet'
+
+	// testLetsGo has the thread take its samples while the start is held where the thread has its mark, and then lets the start go on.
+	function testLetsGo(context Count)
+		let record = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		let thread = __Raw.loadAcquire(record, offset: testContextOffset)
+		while true 'walks'
+			holdUntil(scheduler, hold: testHoldWalkMeet, bits: testWalkMeetHeld, value: testWalkMeetHeld)
+			if __Raw.loadAcquire(thread, offset: contextProfileMarkOffset) > openToProfiles then break 'walks'
+			testHoldsChange(scheduler, clear: testWalkMeetHeld, add: 0)
+		end 'walks'
+		notewakeup(record, offset: testSignalsOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: testTakenOffset), was: unset), withinNanos: testLooksNanos) then panic("the thread never took its samples")
+		testHoldsChange(scheduler, clear: testHoldWalkMeet or testStepMarked or testWalkMeetHeld, add: 0)
+		endTestThread(context)
+	end 'testLetsGo'
+
+	// testSampled is there as the profile starts, takes its samples in the start, and works behind it where no signal reaches it.
+	function testSampled(context Count)
+		let record = testThreadArgument(context)
+		let words = __Raw.loadWord(record, offset: testWordsOffset)
+		setThreadIdentity(context)
+		joinProfiles(context, scheduler: schedulerOf(context))
+		__Raw.storeRelease(record, offset: testContextOffset, value: context)
+		let before = ownUse(words)
+		countTold(words, offset: useHereOffset)
+		notesleep(record, offset: testSignalsOffset)
+		for _ in 0 upto testSamples 'samples'
+			signalOwnThread(profileSignal)
+		end 'samples'
+		_ = asynchronousSignalsBlocked()
+		__Raw.storeRelease(record, offset: testTakenOffset, value: set)
+		notesleep(record, offset: testWorksOffset)
+		let begun = ownUse(words)
+		worksFor(words, tenths: testTenths, from: begun)
+		leavesProfiles(words, context: context, before: before, born: begun)
+		threadDone(words, context: context)
+	end 'testSampled'
+#endif

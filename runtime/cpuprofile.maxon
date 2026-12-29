@@ -186,6 +186,11 @@
 		let profileFileFlags = (linuxOpenCreateNew or linuxOpenNoFollow or linuxOpenAppend) as Count
 	#endif
 
+	#if os(Windows)
+		// profileClusterBytes is what a volume gives a file at a time, unless it was formatted otherwise.
+		let profileClusterBytes = 4096 as Count
+	#endif
+
 	#if os(macOS)
 		let profileFileFlags = (macosOpenCreateNew or macosOpenNoFollow or macosOpenAppend) as Count
 	#endif
@@ -814,7 +819,8 @@
 
 	// profileMet is Go's setThreadCPUProfiler: a thread's mark, and on Linux its timer, become what the threads' mark says. The thread itself
 	// may run it, or a start or a stop for it (walks), or both at once. Every change of the two is a compare-exchange, and one that fails has met another that
-	// did, so none waits for another. The thread's account begins and ends with its mark.
+	// did, so none waits for another. The thread's account begins right before it has a profile's mark and ends once it has that no more, as Go has a thread's
+	// timer valid for its handler (profileTimerValid) only while it is whole.
 	//
 	// It looks at the threads' mark again after its changes. One that went by an older mark, because a stop came, or a stop and the next start,
 	// may have changed the thread after their walk was past it: it sees that here, takes back the timer that it gave, whose rate was the older
@@ -823,12 +829,11 @@
 		var mark = __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset)
 		while true 'meets'
 			profileStepped(context, walks: walks, step: testStepRead)
-			let open = profileMarkGiven(context, mark: mark if mark != noProfileMark else openToProfiles)
+			let accounts = mark != noProfileMark and not profileHeld(testHoldNoProfileSource)
+			let open = useMet(context, mark: mark) if accounts else profileMarkGiven(context, mark: mark if mark != noProfileMark else openToProfiles)
 			profileStepped(context, walks: walks, step: testStepMarked)
 			// Whether it is open or not: one that ends meanwhile may not have ended its account yet.
 			if mark == noProfileMark then useEnded(context)
-			// Before it has a timer, whose samples are taken from the account.
-			if mark != noProfileMark and not profileHeld(testHoldNoProfileSource) then useMet(context, mark: mark)
 			#if os(Linux)
 				var gave = false
 				if mark == noProfileMark 'none'
@@ -1007,7 +1012,7 @@
 		let written = __Raw.loadWord(profile, offset: cpuProfileWrittenOffset)
 		let lost = lostUnrecorded(profile)
 		let room = __Raw.wrappingSub(profileRingBytes, right: __Raw.wrappingSub(written, right: __Raw.loadAcquire(profile, offset: cpuProfileTakenOffset)))
-		let bytes = __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(count))
+		let bytes = sampleBytes(count)
 		if __Raw.wrappingAdd(bytes, right: mxcpuLostBytes if lost != 0 else 0) > room 'full'
 			samplesLost(profile, count: 1)
 			return
@@ -1042,6 +1047,15 @@
 	function ringWord(ring Count, at Count, value Count)
 		__Raw.storeWord(ring, offset: at and profileRingMask, value: value)
 	end 'ringWord'
+
+	function ringWordAt(ring Count, at Count) returns Count
+		return __Raw.loadWord(ring, offset: at and profileRingMask)
+	end 'ringWordAt'
+
+	// sampleBytes is the length of the record of a sample of so many frames.
+	function sampleBytes(frames Count) returns Count
+		return __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(frames))
+	end 'sampleBytes'
 
 	// sampleStack writes the calls of the code that registers say a signal stopped, innermost first, to the words from into, at most
 	// mxcpuMostFrames of them, and gives how many and the sample's flags: the place where the code stands, then return addresses as they lie
@@ -1209,18 +1223,16 @@
 		#endif
 		let profile = __Raw.cpuProfileAddress()
 		var error = 0 as Count
-		var whole = 0 as Count
 		while error == 0 'writes'
 			let asked = notetsleep(profile, offset: cpuProfileWakeOffset, nanos: profileWritePeriod)
 			_ = profileHook(profileHookThread, first: testHoldProfileWriter, second: testProfileWriterHeld)
 			error = ringTaken(profile)
-			if error == 0 then whole = __Raw.loadWord(profile, offset: cpuProfileTakenOffset)
 			if asked and error == 0 'asked'
-				error = endWhole(context, profile: profile, length: whole)
+				error = endWhole(context, profile: profile)
 				break 'writes'
 			end 'asked'
 		end 'writes'
-		if error != 0 then endFailed(context, profile: profile, length: whole)
+		if error != 0 then endFailed(context, profile: profile)
 		let closeError = profileFileClosed(profile)
 		if error == 0 then error = closeError
 		__Raw.storeWord(profile, offset: cpuProfileErrorOffset, value: error)
@@ -1246,46 +1258,104 @@
 		#endif
 	end 'profileFileClosed'
 
-	// ringTaken writes the records that are whole to the file, and gives 0 or the errno. Each piece is given back to the handlers once it is
-	// written, by a release that their acquire meets (addSample).
+	// ringTaken writes the records that are whole to the file, as many as it has room for, and gives 0 or the errno. cpuProfileTakenOffset is where
+	// the last whole record of the file ends, also where a write broke off past it (endFailed). What lies below it is given back to the handlers by a
+	// release that their acquire meets (addSample).
 	function ringTaken(profile Count) returns Count
-		let ring = __Raw.loadWord(profile, offset: cpuProfileRingOffset)
 		let written = ringWritten(profile)
 		var taken = __Raw.loadWord(profile, offset: cpuProfileTakenOffset)
-		while taken != written 'pieces'
-			let from = taken and profileRingMask
-			var piece = __Raw.wrappingSub(written, right: taken)
-			if piece > __Raw.wrappingSub(profileRingBytes, right: from) then piece = __Raw.wrappingSub(profileRingBytes, right: from)
-			let error = profileWritten(profile, at: taken, data: __Raw.wrappingAdd(ring, right: from), length: piece)
-			if error != 0 then return error
-			taken = __Raw.wrappingAdd(taken, right: piece)
+		var error = 0 as Count
+		while error == 0 and taken != written 'parts'
+			// The header is a write of its own: it is in the file where the system takes nothing of the records after it.
+			let asked = mxcpuHeaderBytes if taken == 0 else written
+			var whole = asked
+			#if os(Linux) or os(macOS)
+				whole = recordsWithin(profile, from: taken, until: asked, room: fileSizeLimit())
+				if whole != asked then error = efbig
+			#endif
+			var reached = taken
+			let refusal = ringPutOut(profile, until: whole, reached: reached)
+			if refusal != 0 'refused'
+				error = refusal
+				whole = recordsWithin(profile, from: taken, until: reached, room: reached)
+			end 'refused'
+			taken = whole
 			__Raw.storeRelease(profile, offset: cpuProfileTakenOffset, value: taken)
-		end 'pieces'
-		return 0
+		end 'parts'
+		return error
 	end 'ringTaken'
 
-	// profileWritten appends bytes to the file, which has at so far, and gives 0 or the errno. A write past the process's limit of a file is not
-	// tried, but is the failure that it would be: the system would send SIGXFSZ for the runtime's own write, which a watch of the
-	// program's would be given.
+	// recordsWithin is where the last of the records from one on ends that lies below until and leaves an end record room below room: without one, a
+	// run with a goal of samples would wait for a file that grows no more. The header goes in though no end does.
+	function recordsWithin(profile Count, from Count, until Count, room Count) returns Count
+		var at = from
+		while at != until 'records'
+			let next = __Raw.wrappingAdd(at, right: ringRecordBytes(profile, at: at))
+			if next > until or __Raw.wrappingAdd(next, right: 0 if at == 0 else mxcpuEndBytes) > room then return at
+			at = next
+		end 'records'
+		return at
+	end 'recordsWithin'
+
+	// ringRecordBytes is the length of the record of the ring that starts at a count of the file's bytes, the header's at 0.
+	function ringRecordBytes(profile Count, at Count) returns Count
+		if at == 0 then return mxcpuHeaderBytes
+		let ring = __Raw.loadWord(profile, offset: cpuProfileRingOffset)
+		let tag = ringWordAt(ring, at: __Raw.wrappingAdd(at, right: mxcpuRecTagOffset))
+		if tag == mxcpuRecLost then return mxcpuLostBytes
+		if tag != mxcpuRecSample then runtimeFatalNumbered("the ring of a CPU profile holds a record of the tag ", n: tag, rest: "")
+		return sampleBytes(ringWordAt(ring, at: __Raw.wrappingAdd(at, right: mxcpuSampleCountOffset)))
+	end 'ringRecordBytes'
+
+	// ringPutOut writes what the ring holds from reached, where the file ends, up to until. It gives 0 or the errno, and at reached how far the file
+	// is known to go.
+	function ringPutOut(profile Count, until Count, mutates reached Count) returns Count
+		let ring = __Raw.loadWord(profile, offset: cpuProfileRingOffset)
+		while reached != until 'pieces'
+			let from = reached and profileRingMask
+			var piece = __Raw.wrappingSub(until, right: reached)
+			if piece > __Raw.wrappingSub(profileRingBytes, right: from) then piece = __Raw.wrappingSub(profileRingBytes, right: from)
+			var done = 0 as Count
+			let error = profilePutOut(profile, at: reached, data: __Raw.wrappingAdd(ring, right: from), length: piece, done: done)
+			reached = __Raw.wrappingAdd(reached, right: done)
+			if error != 0 then return error
+		end 'pieces'
+		return 0
+	end 'ringPutOut'
+
+	// profileWritten appends records to the file, which has at so far, and gives 0 or the errno. A write past the process's limit of a file is not
+	// tried, here or in ringTaken, but is the failure that it would be: the system would send SIGXFSZ for the runtime's own write, which a watch of
+	// the program's would be given.
 	function profileWritten(profile Count, at Count, data Count, length Count) returns Count
+		#if os(Linux) or os(macOS)
+			if __Raw.wrappingAdd(at, right: length) > fileSizeLimit() then return efbig
+		#endif
+		var done = 0 as Count
+		return profilePutOut(profile, at: at, data: data, length: length, done: done)
+	end 'profileWritten'
+
+	// profilePutOut appends bytes to the file, which has at so far, gives 0 or the errno, and adds to done those that went in.
+	function profilePutOut(profile Count, at Count, data Count, length Count, mutates done Count) returns Count
 		#if os(Windows)
 			let handle = __Raw.loadWord(profile, offset: cpuProfileFileOffset)
-			var done = 0 as Count
 			while done < length 'write'
+				// A write may be refused whole where a full volume has room for a part of it, so each lies in one cluster.
+				let room = __Raw.wrappingSub(profileClusterBytes, right: __Raw.wrappingAdd(at, right: done) and (profileClusterBytes - 1))
+				var piece = __Raw.wrappingSub(length, right: done)
+				if piece > room then piece = room
 				var written = 0 as Count
-				let ok = __Raw.callImport5("WriteFile", arg1: handle, arg2: __Raw.wrappingAdd(data, right: done), arg3: dword(callBytes(__Raw.wrappingSub(length, right: done))), arg4: __Raw.addressOf(written), arg5: noOverlapped)
+				let ok = __Raw.callImport5("WriteFile", arg1: handle, arg2: __Raw.wrappingAdd(data, right: done), arg3: dword(piece), arg4: __Raw.addressOf(written), arg5: noOverlapped)
 				if dword(ok) == 0 then return win32Error()
 				if not advanceWrite(done, written: dword(written)) then return errorWriteFault
 			end 'write'
 			return 0
 		#else
-			if pastFileSizeLimit(__Raw.wrappingAdd(at, right: length)) then return efbig
-			return writeAll(__Raw.loadWord(profile, offset: cpuProfileFileOffset), data: data, length: length)
+			return writeOn(__Raw.loadWord(profile, offset: cpuProfileFileOffset), data: data, length: length, done: done)
 		#endif
-	end 'profileWritten'
+	end 'profilePutOut'
 
-	// endWhole writes the samples that were lost last and the end record after the length that the file has, and gives 0 or the errno.
-	function endWhole(context Count, profile Count, length Count) returns Count
+	// endWhole writes the samples that were lost last and the end record after the records of the file, and gives 0 or the errno.
+	function endWhole(context Count, profile Count) returns Count
 		// The program's end has taken the profile's mark alone, and leaves the threads to this one (profileEndedAtExit).
 		if __Raw.loadWord(profile, offset: cpuProfileEndedOffset) == 0 'exit'
 			_ = __Raw.atomicExchange(profile, offset: cpuProfileThreadsMarkOffset, value: noProfileMark)
@@ -1301,18 +1371,19 @@
 			at = mxcpuLostBytes
 		end 'lost'
 		endRecord(__Raw.wrappingAdd(records, right: at), status: __Raw.loadWord(profile, offset: cpuProfileStatusOffset), duration: profileDuration(context, profile: profile))
-		return profileWritten(profile, at: length, data: records, length: __Raw.wrappingAdd(at, right: mxcpuEndBytes))
+		return profileWritten(profile, at: __Raw.loadWord(profile, offset: cpuProfileTakenOffset), data: records, length: __Raw.wrappingAdd(at, right: mxcpuEndBytes))
 	end 'endWhole'
 
-	// endFailed ends the profile whose write failed: no thread is sampled from here on, and the file, cut back to the length that holds whole
-	// records alone, has an end record that says so where the system still takes one. The stop may store the same marks at the same time.
-	function endFailed(context Count, profile Count, length Count)
+	// endFailed ends the profile whose write failed: no thread is sampled from here on, and the file, cut back to its whole records, has an end record
+	// that says so where the system still takes one. The stop may store the same marks at the same time.
+	function endFailed(context Count, profile Count)
 		__Raw.storeRelease(profile, offset: cpuProfileMarkOffset, value: noProfileMark)
 		__Raw.storeRelease(profile, offset: cpuProfileThreadsMarkOffset, value: noProfileMark)
-		if not profileTruncated(profile, length: length) or length < mxcpuHeaderBytes then return
+		let length = __Raw.loadWord(profile, offset: cpuProfileTakenOffset)
+		if not profileTruncated(profile, length: length) or length == 0 then return
 		let record = __Raw.frameBuffer(mxcpuEndBytes)
 		endRecord(record, status: mxcpuStatusAborted, duration: profileDuration(context, profile: profile))
-		_ = profileWritten(profile, at: length, data: record, length: mxcpuEndBytes)
+		if profileWritten(profile, at: length, data: record, length: mxcpuEndBytes) != 0 then _ = profileTruncated(profile, length: length)
 	end 'endFailed'
 
 	// profileDuration is the time from the profile's start to its stop, or to now where no stop has said when it was.
@@ -1329,7 +1400,14 @@
 			if win32ErrorUnless(__Raw.callImport4("SetFileInformationByHandle", arg1: handle, arg2: fileEndOfFileInfo, arg3: __Raw.addressOf(size), arg4: wordBytes)) != 0 then return false
 			return setFilePointer(handle, position: length) == 0
 		#else
-			return not failed(sysFtruncate(__Raw.loadWord(profile, offset: cpuProfileFileOffset), bytes: length))
+			let fd = __Raw.loadWord(profile, offset: cpuProfileFileOffset)
+			if failed(sysFtruncate(fd, bytes: length)) then return false
+			#if os(macOS)
+				// macOS holds an append to the process's limit of a file by the position, which the write that failed may have left at the limit.
+				return not failed(checked(__Raw.callImport3("lseek", arg1: fd, arg2: length, arg3: macosSeekSet)))
+			#else
+				return true
+			#endif
 		#endif
 	end 'profileTruncated'
 

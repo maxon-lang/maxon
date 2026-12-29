@@ -1,0 +1,69 @@
+// Threads send themselves SIGPROF over and over while profiles start and stop, with nothing that holds any of them: each signal from the one that finds the
+// thread with a profile's mark on adds to the thread's account of that profile (contextSampledOffset), which the start's walk begins. The
+// account is whole before the thread has the mark, so nothing of it is written behind a handler's back. Every file ends whole.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 4, steps 268389
+//> every profile ended whole: yes
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+
+let testPath = "account.mxcpu"
+
+let testThreads = 2 as Count
+
+let testRounds = 2 as Count
+
+// The words that all share: whether the threads are to end, how many are there and how many have ended.
+let testEndOffset = 0 as Count
+
+let testHereOffset = 8 as Count
+
+let testDoneOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+let testSignalGapMicros = 50 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
+	let words = keep(testWordsBytes)
+	fillWords(words, bytes: testWordsBytes, word: 0)
+	// The first start gives SIGPROF its handler, without which the first one sent would end the process.
+	var whole = testRound()
+	for _ in 0 upto testThreads 'starts'
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSampled"), argument: words)
+	end 'starts'
+	awaitCount(words, offset: testHereOffset, count: testThreads)
+	for _ in 0 upto testRounds 'rounds'
+		whole = testRound() and whole
+	end 'rounds'
+	__Raw.storeRelease(words, offset: testEndOffset, value: set)
+	awaitCount(words, offset: testDoneOffset, count: testThreads)
+	reportIs("every profile ended whole", ok: whole)
+	return 0
+end 'main'
+
+function testRound() returns bool
+	sourcedCpuProfileBegun(testPath)
+	var osError as Count
+	let stopped = stopCpuProfile(osError)
+	var samples as Count
+	return stopped == CpuProfileStop.completed and profileEnd(testPath, samples: samples) == "completed"
+end 'testRound'
+
+function testSampled(context Count)
+	let words = testThreadArgument(context)
+	setThreadIdentity(context)
+	joinProfiles(context, scheduler: schedulerOf(context))
+	countTold(words, offset: testHereOffset)
+	while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'signals'
+		signalOwnThread(profileSignal)
+		sleepMicros(context, micros: testSignalGapMicros)
+	end 'signals'
+	countTold(words, offset: testDoneOffset)
+	endTestThread(context)
+end 'testSampled'

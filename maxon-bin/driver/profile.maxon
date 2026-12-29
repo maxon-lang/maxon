@@ -205,14 +205,34 @@
 			return refuseProfile(e.message())
 		end 'unmade'
 		let directory = FilePath.init(made)
-		let request = debugger.ProfileRequest.make(program.clone(), timeoutMs: line.runDeadlineMs() as DurationMs, captureGoal: line.captureGoal.clone(), rateHz: line.runRate(), file: directory.join(profileFileName))
-		let exit = match consumes debugger.runProfile(request, reader: reader, layout: layout.clone().unwrap()) 'outcome'
-			ran(run) gives ranReported(line, request: request, layout: layout.unwrap(), reader: reader, run: run)
-			refused(code) gives code
-		end 'outcome'
+		let file = directory.join(profileFileName)
+		let exit = match unwritableProfile(file, layout: layout.clone().unwrap()) 'unwritable'
+			some(reason) gives refuseProfile(reason)
+			none gives profiledInto(file, line: line, program: program, layout: layout.unwrap(), reader: reader)
+		end 'unwritable'
 		_ = removeNamingStuck(scratches, directory: directory, command: commandline.profileCommandName, where: "in the directory of a profile")
 		return exit
 	end 'profiledOver'
+
+	// unwritableProfile is why the file of a profile takes not even its header, as on a full disk, none where it does. A program that runs on can say so
+	// in no way until it ends, and one that does not end would run until the timeout. The program makes the file, so it is gone again.
+	function unwritableProfile(file FilePath, layout mxdbg.MxcpuLayout) returns Option with String
+		try File.writeBinary(file, content: ByteArray.filled(layout.headerBytes, value: 0)) otherwise (e) 'unwritten'
+			return Option.some("no profile can be written to {file.path}, so the program was not started: a write of the {layout.headerBytes} bytes that one starts with: {e.name}, as where the disk is full or a limit of the size of a file (ulimit -f) is below them")
+		end 'unwritten'
+		try File.delete(file) otherwise (e) 'stuck'
+			return Option.some("the file that shows whether a profile can be written is not removed, so the program was not started: {file.path}: {e.name}")
+		end 'stuck'
+		return Option.none
+	end 'unwritableProfile'
+
+	function profiledInto(file FilePath, line ProfileCommandLine, program debugger.ProgramLaunch, consumes layout mxdbg.MxcpuLayout, reader mxdbg.MxdbgReader) returns ExitCode
+		let request = debugger.ProfileRequest.make(program.clone(), timeoutMs: line.runDeadlineMs() as DurationMs, captureGoal: line.captureGoal.clone(), rateHz: line.runRate(), file: file.clone())
+		return match consumes debugger.runProfile(request, reader: reader, layout: layout) 'outcome'
+			ran(run) gives ranReported(line, request: request, layout: layout, reader: reader, run: run)
+			refused(code) gives code
+		end 'outcome'
+	end 'profiledInto'
 
 	// ranReported is the exit code of a run once its report is printed: the report's, unless the program could not be ended.
 	function ranReported(line ProfileCommandLine, request debugger.ProfileRequest, consumes layout mxdbg.MxcpuLayout, reader mxdbg.MxdbgReader, consumes run debugger.ProfiledRun) returns ExitCode

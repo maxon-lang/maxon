@@ -4,8 +4,8 @@
 // - A thread whose use the system does not tell (useOfThread), as a kernel or a filter of its calls may not, has no account. Its samples are taken as a source
 //   gives them, and add nothing to the lost ones and take nothing from them. Where the system stops telling of a thread with an account, a tick leaves the account
 //   as it is, and its end tells what was known.
-// - An account begins as the thread meets the profile (useMet): in the walk of a start for a thread that runs already, and at its birth for one that is
-//   born meanwhile. So nothing that a thread used before is told. The account of the thread that starts the profile begins as the start's last act, and that of the
+// - An account begins as the thread meets the profile (useMet), right before it has the mark by which it is sampled: in the walk of a start for a thread that
+//   runs already, and at its birth for one that is born meanwhile. So nothing that a thread used before is told. The account of the thread that starts the profile begins as the start's last act, and that of the
 //   one that stops it ends as the stop's first (setProfileRate), so nothing is told of what either does for the profile.
 // - It ends as the thread does, or for every thread as the profile does (useEnded). What the thread has used and nobody has told then goes into
 //   one word of the profile's (cpuProfileUntoldOffset), below zero where its samples are ahead, and the profile's end tells that as lost (useUntold).
@@ -36,12 +36,18 @@
 		return __Raw.loadAcquire(context, offset: contextProfileMarkOffset) == mark and __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark
 	end 'isProfiled'
 
-	// useMet has a thread that was given the mark of the profile meet it, unless another was first.
-	function useMet(context Count, mark Count)
+	// useMet gives a thread the mark of a profile (profileMarkGiven), and first of all an account where that profile runs and the thread has none of it. From the
+	// mark on the thread's handler adds its samples to the account, so one that began later would forget them, and tell their time as lost too.
+	// A thread that leaves the profiles meanwhile ends the account itself: it waits for the hold.
+	function useMet(context Count, mark Count) returns bool
 		let profile = __Raw.cpuProfileAddress()
 		threadHeld(context)
-		if isProfiled(context, profile: profile, mark: mark) and __Raw.loadWord(context, offset: contextTickMarkOffset) != mark then _ = meetThread(context, mark: mark)
+		let found = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
+		let begins = found != noProfileMark and found != mark and __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark
+		if begins and __Raw.loadWord(context, offset: contextTickMarkOffset) != mark then _ = meetThread(context, mark: mark)
+		let open = profileMarkGiven(context, mark: mark)
 		threadLetGo(context)
+		return open
 	end 'useMet'
 
 	// meetThread gives a held thread an account of the profile with a mark, which owes nothing but the part of a period that it takes, also for the ticks that
@@ -66,13 +72,16 @@
 		#endif
 		__Raw.storeWord(context, offset: contextUsedOffset, value: used)
 		__Raw.storeWord(context, offset: contextOwedOffset, value: taken)
-		__Raw.storeWord(context, offset: contextSampledOffset, value: 0)
 		#if os(Windows) or os(macOS)
 			__Raw.storeWord(context, offset: contextLeftOutOffset, value: leftOut)
 		#endif
 		#if os(macOS)
-			__Raw.storeWord(context, offset: contextUnsampledOffset, value: 0)
+			// The ticker asks again for a thread that was refused an account, which has the mark: its handler may add to the two meanwhile, for time of no account.
+			_ = __Raw.atomicExchange(context, offset: contextSampledOffset, value: 0)
+			_ = __Raw.atomicExchange(context, offset: contextUnsampledOffset, value: 0)
 			askNext(context)
+		#else
+			__Raw.storeWord(context, offset: contextSampledOffset, value: 0)
 		#endif
 		__Raw.storeWord(context, offset: contextTickMarkOffset, value: mark)
 		return true
