@@ -2156,6 +2156,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 04:46:14 | d546d918 | The texts of static libraries say what to change for x64 and arm64 Linux, and lint names a test declaration that costs a second check | 563201 | 10442 | 10104 | 9759 | 27543616 | 2102.5 | 2215.7 | eric-pc x64-windows | Lint +4.4% since 1860e96c, Instructions +4.06% since f885fe9b | 5421 | 123792 | 2.7 | 1.6 | 1.4 | 34037 | — | 277644462005 (index 98.014037, f885fe9b) |
 | 2026-12-29 04:53:51 | 8171d16d | fuzz: a var takes what a lent try gives of a cursor or a record again, as the check does since 2cb54d66 | 563200 | 10152 | 10416 | 10096 | 27543488 | 2116.8 | 2229.1 | eric-pc x64-windows | Lint +3.1% since 1860e96c, Instructions +4.01% since f885fe9b | 5319 | 123792 | 4.4 | 1.0 | 0.9 | 33622 | — | 277553570559 (index 97.970469, f885fe9b) |
 | 2026-12-29 04:56:25 | c4cac267 | Keep Windows write completions with their owner in either wait order | 563200 | 10314 | 10072 | 9783 | 27545856 | 2108.0 | 2220.4 | eric-pc x64-windows | Lint +2.7% since 1860e96c, Instructions +4.06% since f885fe9b | 5352 | 123836 | 2.6 | 5.6 | 1.6 | 33490 | — | 277744570783 (index 98.014313, f885fe9b) |
+| 2026-12-29 05:06:29 | 6a1a350b | The list of what frees a lent text names what the runtime has | 563200 | 10550 | 10063 | 10063 | 27545856 | 2111.6 | 2220.6 | eric-pc x64-windows | Lint +2.8% since 1860e96c, Instructions +4.04% since f885fe9b | 5371 | 123836 | 3.8 | 0.9 | 0.5 | 33504 | — | 278196190937 (index 97.997778, f885fe9b) |
 
 ## Accepted rises
 
@@ -3476,6 +3477,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 04:46:14 | d546d918 | eric-pc x64-windows | 6 | 51125302 | 11363.0 | 15500 | 1198.0 | 1.998 | 2.43 | 1.87 | — | 31683632 | 2.000 |
 | 2026-12-29 04:53:51 | 8171d16d | eric-pc x64-windows | 6 | 51125302 | 11363.0 | 15093 | 1200.1 | 1.998 | 2.10 | 1.80 | — | 31683632 | 2.000 |
 | 2026-12-29 04:56:25 | c4cac267 | eric-pc x64-windows | 6 | 51141478 | 11365.3 | 15328 | 1189.3 | 1.998 | 2.03 | 1.79 | — | 31683632 | 2.000 |
+| 2026-12-29 05:06:29 | 6a1a350b | eric-pc x64-windows | 6 | 51141478 | 11365.3 | 15281 | 1208.1 | 1.998 | 2.16 | 1.80 | — | 31683632 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
