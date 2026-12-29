@@ -1,9 +1,9 @@
 // The lists of the names that a system's own libraries export, which a link of a static library looks up what the library
-// and the support archive do not define in: Windows', from its DLLs, and each Linux processor's, from glibc and musl. A part
-// for each library under its heading, which has a version and a SHA-256 for each file that its names are from, then a name a
-// line, sorted, a variable's marked. A name is in the part of the first library that has it, and no name of the support
-// archive is in any. A Linux list goes on, after a line of its own, with the other names of glibc's libraries and of
-// libcrypt, which bind nothing.
+// and the support archive do not define in: Windows', from its DLLs, each Linux processor's, from glibc and musl, and
+// macOS's, from the text stub of libSystem. A part for each library under its heading, which has a version and a SHA-256 for
+// each file that its names are from, then a name a line, sorted, a variable's marked where a list can tell. A name is in the
+// part of the first library that has it, and no name of the support archive is in any. A Linux list goes on, after a line of
+// its own, with the other names of glibc's libraries and of libcrypt, which bind nothing.
 
 // systemDllNames are the DLLs of the Windows list, in the order that binds a name that more than one of them has.
 let systemDllNames = ["ucrtbase.dll", "kernel32.dll", "ntdll.dll"]
@@ -19,6 +19,8 @@ let systemElfNamedLibraryNames = ["libresolv.so.2", "libcrypt.so.1", "libanl.so.
 let systemNamesHead = "# The names that Windows' system DLLs export, a part for each DLL: one name a line, a variable's followed by \" data\". A\n# name is in the part of the first DLL that has it. maxon-bin/objects/systemnames.manual.maxtest writes this file.\n"
 
 let systemElfNamesHead = "# The names that glibc and musl both export, a part for each of glibc's libraries: one name a line, a variable's followed\n# by \" data\". A heading has a version and a SHA-256 for each file that its names are from. What follows the line\n# \"[glibc only]\" binds nothing: it is what else glibc's libraries and libcrypt export.\n# maxon-bin/objects/systemnames.manual.maxtest writes this file.\n"
+
+let systemMacosNamesHead = "# The names that macOS's libSystem exports for arm64, from the text stub of its SDK: one name a line. The heading has the\n# library's version and the stub's SHA-256. maxon-bin/objects/systemnames.manual.maxtest writes this file.\n"
 
 // The line that ends the parts that bind.
 let systemGlibcOnlyLine = "[glibc only]"
@@ -296,6 +298,51 @@ function linuxSystemNamesText(arch ast.TargetArch, binding GlibcLibraries, named
 	end 'rest'
 	return "{systemElfNamesHead}{lines.joined(separator: "\n")}\n"
 end 'linuxSystemNamesText'
+
+// macosSystemNamesText is macOS's list: what the text stub of libSystem names for arm64, with what the libraries that it
+// re-exports name, leaving out what the support archive defines. A stub does not tell a variable from a function, and a
+// link for macOS needs no word of it: how an object reaches a name says which it is. Names that are not C's, as those of
+// `$ld$`, are none.
+function macosSystemNamesText(stub ByteArray, support ByteArray) returns String throws LibraryRefusal
+	let images = try macosImagesOf(stub, format: LibraryFormat.tbd, what: "a text stub")
+	let system = try images.get(0) otherwise throw LibraryRefusal.notALibrary("a text stub with nothing for arm64 macOS")
+	if not system.reexports.isEmpty() then throw LibraryRefusal.notALibrary("a text stub that does not hold {system.reexports.joined(separator: ", ")}, which it re-exports")
+	var supplied = ast.StringList.create(0)
+	for image in try macosImagesOf(support, format: LibraryFormat.archive, what: "a support archive") 'images'
+		supplied.append(image.names.clone())
+	end 'images'
+	var names = without(system.names, others: supplied)
+	if not system.ownName.isSome() then throw LibraryRefusal.notALibrary("a text stub of a library without a name")
+	var sources = SystemSources.create(0)
+	sources.push(SystemSource.of(Option.some(try textStubVersion(stub)), file: stub))
+	var lines = ast.StringList.create(0)
+	try pushSystemPart(lines, library: system.ownName.clone().unwrap(), sources: sources, names: names, variables: table.StringMap.new() as table.StringMap with bool)
+	return "{systemMacosNamesHead}{lines.joined(separator: "\n")}\n"
+end 'macosSystemNamesText'
+
+// without are the names, in their order, that are none of the others.
+function without(names ast.StringList, others ast.StringList) returns ast.StringList
+	var known = table.StringMap.new() as table.StringMap with bool
+	for name in others 'others'
+		known.insert(name.clone(), value: true)
+	end 'others'
+	var left = ast.StringList.create(0)
+	for name in names 'names'
+		if not known.has(name) then left.push(name.clone())
+	end 'names'
+	return left
+end 'without'
+
+// macosImagesOf are what a file of a format says for arm64 macOS.
+function macosImagesOf(file ByteArray, format LibraryFormat, what String) returns LibraryImages throws LibraryRefusal
+	let library = try readLibrary(file)
+	if library.format != format then throw LibraryRefusal.notALibrary("no {what}")
+	var images = LibraryImages.create(0)
+	for image in library.images 'images'
+		if image.processor.name() == ast.archName(ast.TargetArch.arm64) and image.system.name() == ast.systemName(ast.TargetSystem.macos) then images.push(image.clone())
+	end 'images'
+	return images
+end 'macosImagesOf'
 
 // claimSystemName takes a definition for a part where no earlier part and not the support archive has its name. A thread's
 // variable is taken by none: a link refuses thread-local storage.

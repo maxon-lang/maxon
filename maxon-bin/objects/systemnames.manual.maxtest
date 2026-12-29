@@ -7,8 +7,13 @@
 // Windows it makes none. That is no `#if`, by which the whole module would differ by target.
 //
 // Linux's two, to runtime/foreign, from the directory that SYSTEM_LIBRARIES_DIRECTORY names, where it is set: each package
-// below, unpacked by `dpkg-deb -x` into a directory of the package file's name without `.deb`. They leave out what the
-// support archives of runtime/foreign define, or those of the directory that SYSTEM_SUPPORT_DIRECTORY names.
+// below, unpacked by `dpkg-deb -x` into a directory of the package file's name without `.deb`.
+//
+// macOS's, to runtime/foreign, from the usr/lib/libSystem.tbd of the SDK that SDKROOT names, where it is set, as
+// SDKROOT=$(xcrun --show-sdk-path).
+//
+// Linux's and macOS's leave out what the support archives of runtime/foreign define, or those of the directory that
+// SYSTEM_SUPPORT_DIRECTORY names.
 //
 // The packages, of Ubuntu's archives (20.04's glibc and libxcrypt, 26.10's glibc, 26.04's musl), with their SHA-256:
 //
@@ -43,6 +48,27 @@ test 'the list of this machine'
 	let written = try FilePath.from(named) otherwise panic("{systemNamesFileVariable} names no path: {named}")
 	try File.writeText(written, content: text) otherwise panic("{named} cannot be written")
 end 'the list of this machine'
+
+let macosSdkVariable = "SDKROOT"
+
+test 'the list of macOS'
+	let sdk = try Process.environmentVariable(macosSdkVariable) otherwise 'unnamed'
+		print("no list is made: {macosSdkVariable} names no SDK\n")
+		return
+	end 'unnamed'
+	let stubPath = "{sdk}/usr/lib/libSystem.tbd"
+	let stub = try File.readBinary(FilePath.init(stubPath)) otherwise panic("{stubPath} cannot be read")
+	let supportDirectory = try Process.environmentVariable(systemSupportVariable) otherwise checkedInForeign.clone()
+	let supportPath = "{supportDirectory}/arm64-macos-support.a"
+	let support = try File.readBinary(FilePath.init(supportPath)) otherwise panic("{supportPath} cannot be read")
+	let text = try macosSystemNamesText(stub, support: support) otherwise (refusal) 'refused'
+		panic("the list of macOS is not made: {refusal.describe()}")
+	end 'refused'
+	let read = try readSystemNames(text) otherwise panic("the list of macOS is not read back")
+	try Expect.equal(read.binding.count(), expected: 1)
+	let path = "{checkedInForeign}/arm64-macos-system-names.txt"
+	try File.writeText(FilePath.init(path), content: text) otherwise panic("{path} cannot be written")
+end 'the list of macOS'
 
 let systemLibrariesVariable = "SYSTEM_LIBRARIES_DIRECTORY"
 

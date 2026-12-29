@@ -137,6 +137,31 @@ test 'a version resource that reaches past the file is damage'
 	try Expect.equal(listOf([dllOf("versioned.dll", file: file)]).startsWith("it is damaged"), expected: true)
 end 'a version resource that reaches past the file is damage'
 
+// A stub of a library that re-exports one that it holds: names of C, of the linker and of another processor, and a
+// variable of a thread, which is none of the list.
+let craftedStub = "--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64e-macos ]\ninstall-name: '/usr/lib/libcrafted.dylib'\ncurrent-version: 12.3\nreexported-libraries:\n  - targets: [ x86_64-macos, arm64e-macos ]\n    libraries: [ '/usr/lib/libinside.dylib' ]\nexports:\n  - targets: [ x86_64-macos, arm64e-macos ]\n    symbols: [ '$ld$hide$os10.0$_hidden', _total, '_total$v2', nameless, _total_of_every_row ]\n    weak-symbols: [ _weak ]\n    thread-local-symbols: [ _of_a_thread ]\n  - targets: [ x86_64-macos ]\n    symbols: [ _only_of_x64 ]\n--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64e-macos ]\ninstall-name: '/usr/lib/libinside.dylib'\ncurrent-version: 7\nexports:\n  - targets: [ arm64e-macos ]\n    symbols: [ _inside ]\n...\n"
+
+// stubListOf is the list made of a stub without its head, or why it is not made.
+function stubListOf(stub String, support ByteArray) returns String
+	let text = try macosSystemNamesText(stub.toByteArray(), support: support) otherwise (refusal) 'refused'
+		return refusal.describe()
+	end 'refused'
+	return (try text.cutPrefix(systemMacosNamesHead) otherwise panic("objects test: a list without its head")).clone()
+end 'stubListOf'
+
+test 'a macOS list has the names of C that the stub gives for arm64, those of the libraries that it re-exports too'
+	let heading = "[/usr/lib/libcrafted.dylib 12.3 sha256 {Hex.encode(sha256(craftedStub.toByteArray()))}]\n"
+	try Expect.equal(stubListOf(craftedStub, support: emptyArchive.toByteArray()), expected: "{heading}inside\ntotal\ntotal$v2\ntotal_of_every_row\nweak\n")
+	// The fixture's archive defines total and total_of_every_row.
+	try Expect.equal(stubListOf(craftedStub, support: fixture(machoArchive)), expected: "{heading}inside\ntotal$v2\nweak\n")
+end 'a macOS list has the names of C that the stub gives for arm64, those of the libraries that it re-exports too'
+
+test 'a macOS list is made of a text stub alone, which holds all that it re-exports'
+	try Expect.equal(stubListOf("not a stub", support: emptyArchive.toByteArray()), expected: "it is in no format of a library that is known")
+	try Expect.equal(stubListOf(craftedStub.replace("'/usr/lib/libinside.dylib'\ncurrent-version: 7", with: "'/usr/lib/libother.dylib'\ncurrent-version: 7"), support: emptyArchive.toByteArray()), expected: "it is a text stub that does not hold /usr/lib/libinside.dylib, which it re-exports")
+	try Expect.equal(stubListOf(craftedStub, support: craftedStub.toByteArray()), expected: "it is no a support archive")
+end 'a macOS list is made of a text stub alone, which holds all that it re-exports'
+
 // writtenParts are the parts of a list, each written as its library, its files and its names.
 function writtenParts(parts SystemNameParts) returns String
 	var written = ast.StringList.create(0)
@@ -364,3 +389,29 @@ test 'every name of C that the support archive of a processor needs is bound'
 		Expect.equal(unbound.joined(separator: "; "), expected: "")
 	end 'processors'
 end 'every name of C that the support archive of a processor needs is bound'
+
+test 'the checked-in list of macOS has libSystem\'s names, sorted, none twice and none of the support archive'
+	let read = checkedInList("../../runtime/foreign/arm64-macos-system-names.txt")
+	var supplied = ast.StringList.create(0)
+	for name in macosSupportExternals().externals.defined 'supplied'
+		supplied.push((try name.cutPrefix("_") otherwise panic("objects test: {name} is no name of C")).clone())
+	end 'supplied'
+	let seen = try expectListed(read, bound: "/usr/lib/libSystem.B.dylib", others: "", supplied: supplied)
+	for name in ["printf", "memcpy", "dlopen", "pthread_create", "fopen$DARWIN_EXTSN", "__muldc3", "__divti3", "__stack_chk_guard", "environ"] 'known'
+		Expect.isTrue(seen.has(name), message: "{name} is not in the list")
+	end 'known'
+	// What the support archive or the link of a part defines.
+	for name in ["__divdc3", "__isPlatformVersionAtLeast", "__dso_handle", "__maxon_part_start"] 'unlisted'
+		Expect.isFalse(seen.has(name), message: "{name} is in the list")
+	end 'unlisted'
+end 'the checked-in list of macOS has libSystem\'s names, sorted, none twice and none of the support archive'
+
+test 'every name of libSystem that the support archive of macOS needs is in its list'
+	let index = SystemNameIndex.of(checkedInList("../../runtime/foreign/arm64-macos-system-names.txt"))
+	var unbound = ast.StringList.create(0)
+	for name in macosSupportExternals().externals.needed 'needed'
+		if macosSupportNeedsOfTheLink.split(" ").contains(name) then continue 'needed'
+		if not index.has((try name.cutPrefix("_") otherwise panic("objects test: {name} is no name of C"))) then unbound.push(name.clone())
+	end 'needed'
+	try Expect.equal(unbound.joined(separator: "; "), expected: "")
+end 'every name of libSystem that the support archive of macOS needs is in its list'

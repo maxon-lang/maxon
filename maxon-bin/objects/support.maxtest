@@ -128,14 +128,14 @@ function namesUnder(part String, heading String) returns ast.StringList
 	return names
 end 'namesUnder'
 
-// ElfExternals are the global and weak symbols of an archive's objects: those that some object defines, and those that none
+// SupportExternals are the external symbols of an archive's objects: those that some object defines, and those that none
 // does.
-type ElfExternals
+type SupportExternals
 	var defined as ast.StringList
 	var needed as ast.StringList
 
-	static function make(consumes defined ast.StringList, consumes needed ast.StringList) returns ElfExternals
-		return ElfExternals{defined: defined, needed: needed}
+	static function make(consumes defined ast.StringList, consumes needed ast.StringList) returns SupportExternals
+		return SupportExternals{defined: defined, needed: needed}
 	end 'make'
 
 	function addSymbols(mutates self, file ByteArray, symbols target.FileSpan, strings target.FileSpan, mutates budget NameBudget) throws target.FieldError
@@ -150,17 +150,17 @@ type ElfExternals
 			end 'defined'
 		end 'symbols'
 	end 'addSymbols'
-end 'ElfExternals'
+end 'SupportExternals'
 
-function linuxSupportExternals(cpu String) returns ElfExternals
+function linuxSupportExternals(cpu String) returns SupportExternals
 	let path = "../../runtime/foreign/{cpu}-linux-support.a"
 	let file = try File.readBinary(FilePath.init(path)) otherwise panic("objects test: {path} cannot be read")
 	return try elfExternalsOf(file) otherwise panic("objects test: {path} is not read")
 end 'linuxSupportExternals'
 
-function elfExternalsOf(file ByteArray) returns ElfExternals throws target.FieldError
+function elfExternalsOf(file ByteArray) returns SupportExternals throws target.FieldError
 	var budget = NameBudget.forFile(file.count())
-	var externals = ElfExternals.make(ast.StringList.create(0), needed: ast.StringList.create(0))
+	var externals = SupportExternals.make(ast.StringList.create(0), needed: ast.StringList.create(0))
 	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) 'members'
 		let sections = try elfSectionsOf(file, image: member.span)
 		for section in sections.sections 'sections'
@@ -173,18 +173,6 @@ function elfExternalsOf(file ByteArray) returns ElfExternals throws target.Field
 	externals.needed = without(externals.needed, others: externals.defined)
 	return externals
 end 'elfExternalsOf'
-
-function without(names ast.StringList, others ast.StringList) returns ast.StringList
-	var known = table.StringMap.new() as table.StringMap with bool
-	for name in others 'others'
-		known.insert(name.clone(), value: true)
-	end 'others'
-	var left = ast.StringList.create(0)
-	for name in names 'names'
-		if not known.has(name) then left.push(name.clone())
-	end 'names'
-	return left
-end 'without'
 
 // sortedWords are the words of texts that are lists of names, in the order of their bytes.
 function sortedWords(first String, second String) returns String
@@ -242,3 +230,101 @@ test 'the support archives of Linux need these names of C and no name that is re
 	try Expect.equal(redirected.supplied.count(), expected: 191)
 	try Expect.equal(redirected.refused.count(), expected: 33)
 end 'the support archives of Linux need these names of C and no name that is refused or redirected'
+
+// The checked-in support archive of arm64 macOS (runtime/foreign/macos-support). Its names are those of its objects, as
+// `nm` writes them, a name of C with the underscore that Mach-O puts before it.
+
+let macosSupportPath = "../../runtime/foreign/arm64-macos-support.a"
+
+// Where a symbol of Mach-O holds its description, and the bit of it that makes a definition weak.
+let supportSymbolDescAt = 6 as Count
+
+let supportWeakDefinition = 0x0080 as Count
+
+// The names of the macOS archive that are weak, and those that are not: a library's own definition is used in place of a
+// weak one.
+let macosSupportWeak = "___divdc3 ___divsc3 ___isOSVersionAtLeast ___isPlatformVersionAtLeast"
+
+let macosSupportStrong = "___maxon_part_start"
+
+// What the archive needs that the link of a part defines itself, and what libSystem has.
+let macosSupportNeedsOfTheLink = "___dso_handle"
+
+let macosSupportNeeds = "__NSGetEnviron __NSGetProgname ___cxa_atexit _dispatch_once_f _dlsym _logb _scalbn _sysctlbyname"
+
+// MacosExternals are the archive's external symbols, and of its definitions those that are weak.
+type MacosExternals
+	var externals as SupportExternals
+	var weak as ast.StringList
+
+	static function make(consumes externals SupportExternals, consumes weak ast.StringList) returns MacosExternals
+		return MacosExternals{externals: externals, weak: weak}
+	end 'make'
+end 'MacosExternals'
+
+function macosSupportArchive() returns ByteArray
+	return try File.readBinary(FilePath.init(macosSupportPath)) otherwise panic("objects test: {macosSupportPath} cannot be read")
+end 'macosSupportArchive'
+
+function macosSupportExternals() returns MacosExternals
+	return try machoExternalsOf(macosSupportArchive()) otherwise panic("objects test: {macosSupportPath} is not read")
+end 'macosSupportExternals'
+
+function machoExternalsOf(file ByteArray) returns MacosExternals throws target.FieldError
+	var budget = NameBudget.forFile(file.count())
+	var defined = ast.StringList.create(0)
+	var needed = ast.StringList.create(0)
+	var weak = ast.StringList.create(0)
+	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) 'members'
+		var symtab as target.MachOCommand
+		match target.machoFindCommand(try target.machoLoadCommands(file, image: member.span), kind: lcSymtab) 'table'
+			some(found) then symtab = found.clone()
+			none then throw target.FieldError.impossible("a member without a symbol table", at: member.span.start)
+		end 'table'
+		let symbols = try target.tableWithin(member.span, at: try machoCommandField(file, command: symtab, at: symtabSymbolsAt), count: try machoCommandField(file, command: symtab, at: symtabCountAt), entryBytes: machoSymbolBytes, what: "the symbol table")
+		let strings = try target.spanWithin(member.span, at: try machoCommandField(file, command: symtab, at: symtabStringsAt), length: try machoCommandField(file, command: symtab, at: symtabStringBytesAt), what: "the string table")
+		for i in 0 upto symbols.length / machoSymbolBytes 'symbols'
+			let symbol = try target.entryWithin(symbols, index: i, entryBytes: machoSymbolBytes, what: "a symbol")
+			let kind = try littleWithin(file, span: symbol, at: machoSymbolTypeAt, width: target.u8FieldBytes, what: "a symbol's type")
+			if (kind and machoSymbolExternal) == 0 then continue 'symbols'
+			let name = try stringTableName(file, strings: strings, at: try littleWithin(file, span: symbol, at: 0, width: target.u32FieldBytes, what: "a symbol's name"), budget: budget)
+			if (kind and machoSymbolKind) == 0 'undefined'
+				needed.push(name.clone())
+				continue 'symbols'
+			end 'undefined'
+			defined.push(name.clone())
+			if ((try littleWithin(file, span: symbol, at: supportSymbolDescAt, width: target.u16FieldBytes, what: "a symbol's description")) and supportWeakDefinition) != 0 then weak.push(name.clone())
+		end 'symbols'
+	end 'members'
+	let undefined = without(needed, others: defined)
+	return MacosExternals.make(SupportExternals.make(defined, needed: undefined), weak: weak)
+end 'machoExternalsOf'
+
+// underscored are names of C as Mach-O writes them.
+function underscored(names ast.StringList) returns ast.StringList
+	var written = ast.StringList.create(0)
+	for name in names 'names'
+		written.push("_{name}")
+	end 'names'
+	return written
+end 'underscored'
+
+test 'the support archive of macOS defines these names, none twice, all weak but the start routine'
+	let macos = macosSupportExternals()
+	let atomics = underscored(outlineAtomics()).joined(separator: " ")
+	try Expect.equal(sortedNames(macos.externals.defined), expected: sortedWords("{macosSupportWeak} {macosSupportStrong}", second: atomics))
+	try Expect.equal(sortedNames(macos.weak), expected: sortedWords(macosSupportWeak, second: atomics))
+	try Expect.equal(macos.externals.defined.count(), expected: sortedNames(macos.externals.defined).split(" ").count())
+end 'the support archive of macOS defines these names, none twice, all weak but the start routine'
+
+test 'the support archive of macOS needs these names of libSystem and of the link'
+	try Expect.equal(sortedNames(macosSupportExternals().externals.needed), expected: sortedWords(macosSupportNeeds, second: macosSupportNeedsOfTheLink))
+end 'the support archive of macOS needs these names of libSystem and of the link'
+
+test 'a link reads in the support archive of macOS the names of C that it defines'
+	let read = try readLibrary(macosSupportArchive()) otherwise panic("objects test: {macosSupportPath} is not read")
+	try Expect.equal(read.images.count(), expected: 1)
+	let image = try read.images.get(0) otherwise panic("objects test: an archive without an image")
+	try Expect.equal(image.targetName(), expected: "arm64-macos")
+	try Expect.equal(underscored(image.names).joined(separator: " "), expected: sortedNames(macosSupportExternals().externals.defined))
+end 'a link reads in the support archive of macOS the names of C that it defines'

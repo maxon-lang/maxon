@@ -10,7 +10,8 @@
  *   6, 7  forward terminators, run first to last, after those       .dtors
  *
  * An entry is the address of a function; 0 and all ones are passed over. The words are not read after the call, the lists
- * of terminators are read at the end. An initializer gets the three arguments that glibc gives it, a terminator none.
+ * of terminators are read at the end. An initializer gets the arguments that the system's loader gives it, a terminator
+ * none. A part of macOS has its initializers in __mod_init_func and no terminators, so its other lists are empty.
  * The answer is 0, or not 0 where the end could not be registered, and then nothing has run. The end is registered
  * before the first initializer, so that it comes after all that the initializers register with atexit. */
 
@@ -30,13 +31,35 @@ typedef struct {
     list forward_terminators;
 } start_lists;
 
-typedef void (*initializer)(int count, char **arguments, char **environment);
 typedef void (*terminator)(void);
 
 #define END_OF_LIST (~(word)0)
 
+#if defined(__APPLE__)
+
+/* dyld gives an initializer five: the count, the arguments, the environment, apple's strings and the program's variables.
+ * A part gets one argument, the program's name, no apple strings and no variables. */
+typedef void (*initializer)(int count, char **arguments, char **environment, char **apple, void *variables);
+
+extern char **_NSGetProgname(void);
+extern char ***_NSGetEnviron(void);
+
+static char *no_apple_strings[1];
+
+#define PROGRAM_NAME (*_NSGetProgname())
+#define RUN_INITIALIZER(entry) ((initializer)(entry))(1, arguments, *_NSGetEnviron(), no_apple_strings, 0)
+
+#else
+
+typedef void (*initializer)(int count, char **arguments, char **environment);
+
 extern char *program_invocation_name;
 extern char **environ;
+
+#define PROGRAM_NAME program_invocation_name
+#define RUN_INITIALIZER(entry) ((initializer)(entry))(1, arguments, environ)
+
+#endif
 
 static list terminators;
 static list forward_terminators;
@@ -51,7 +74,7 @@ static int is_function(word entry)
 
 static void initialize(word entry)
 {
-    if (is_function(entry)) ((initializer)entry)(1, arguments, environ);
+    if (is_function(entry)) RUN_INITIALIZER(entry);
 }
 
 static void terminate(word entry)
@@ -73,7 +96,7 @@ int __maxon_part_start(const start_lists *lists)
 
     terminators = lists->terminators;
     forward_terminators = lists->forward_terminators;
-    arguments[0] = program_invocation_name;
+    arguments[0] = PROGRAM_NAME;
 
     if (__cxa_atexit(end_part, 0, (void *)&__dso_handle) != 0) return -1;
 

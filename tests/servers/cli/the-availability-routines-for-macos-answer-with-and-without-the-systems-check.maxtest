@@ -1,0 +1,25 @@
+// The routines of runtime/foreign/macos-support behind `__builtin_available`, both ways that each answers: by the check that dyld
+// has, and on a system without it by the version that the kernel gives. tests/support/objects/libavailability-macho-arm64.dylib
+// holds a copy of them for each way, the second told that there is no check and that the kernel gives 12.6.1.
+
+#if os(macOS)
+	let AvailabilityCaseDirName = "cli-the-availability-routines-for-macos"
+
+	let AvailabilityLibrary = "libavailability-macho-arm64.dylib"
+
+	// availabilityProgram asks each way about versions on both sides of what it runs, and for another platform.
+	function availabilityProgram() returns String
+		return harness.sourceText(["foreign type Availability has library \"{AvailabilityLibrary}\"", "\tforeign function dyld_os(major CInt, minor CInt, sub CInt) returns CInt", "\tforeign function dyld_platform(platform CInt, major CInt, minor CInt, sub CInt) returns CInt", "\tforeign function kernel_os(major CInt, minor CInt, sub CInt) returns CInt", "\tforeign function kernel_platform(platform CInt, major CInt, minor CInt, sub CInt) returns CInt", "end 'Availability'", "", "function said(answer CInt)", "\tprint(\" \{answer\}\")", "end 'said'", "", "function main() returns ExitCode", "\tvar availability = try Availability.open() otherwise panic(\"the library is not opened\")", "\tprint(\"by the check of dyld:\")", "\tsaid(try availability.dyld_os(13, minor: 0, sub: 0) otherwise panic(\"a call failed\"))", "\tsaid(try availability.dyld_os(999, minor: 0, sub: 0) otherwise panic(\"a call failed\"))", "\tsaid(try availability.dyld_platform(1, major: 13, minor: 0, sub: 0) otherwise panic(\"a call failed\"))", "\tsaid(try availability.dyld_platform(1, major: 999, minor: 0, sub: 0) otherwise panic(\"a call failed\"))", "\tsaid(try availability.dyld_platform(2, major: 999, minor: 0, sub: 0) otherwise panic(\"a call failed\"))", "\tprint(\"\\nby the version of the kernel:\")", "\tsaid(try availability.kernel_os(12, minor: 6, sub: 1) otherwise panic(\"a call failed\"))", "\tsaid(try availability.kernel_os(12, minor: 6, sub: 2) otherwise panic(\"a call failed\"))", "\tsaid(try availability.kernel_os(12, minor: 7, sub: 0) otherwise panic(\"a call failed\"))", "\tsaid(try availability.kernel_os(12, minor: 5, sub: 9) otherwise panic(\"a call failed\"))", "\tsaid(try availability.kernel_os(13, minor: 0, sub: 0) otherwise panic(\"a call failed\"))", "\tsaid(try availability.kernel_os(11, minor: 99, sub: 99) otherwise panic(\"a call failed\"))", "\tsaid(try availability.kernel_platform(1, major: 12, minor: 6, sub: 1) otherwise panic(\"a call failed\"))", "\tsaid(try availability.kernel_platform(1, major: 12, minor: 6, sub: 2) otherwise panic(\"a call failed\"))", "\tsaid(try availability.kernel_platform(2, major: 999, minor: 0, sub: 0) otherwise panic(\"a call failed\"))", "\tprint(\"\\n\")", "\tavailability.close()", "\treturn 0", "end 'main'", ""])
+	end 'availabilityProgram'
+
+	test 'the availability routines for macOS answer with the system\'s check and without it'
+		let what = "`maxon execute` of a program that asks the availability routines"
+		let staged = harness.CommandCase.stagedProgram(AvailabilityCaseDirName, program: availabilityProgram())
+		let library = staged.tree.join(AvailabilityLibrary)
+		harness.writeStagedBytes(library, content: checkedLibraryBytes(AvailabilityLibrary))
+		let ran = staged.run([harness.ExecuteCommandName, harness.StagedProgramFileName])
+		harness.removeFile(library)
+		try staged.expectRun(ran, exitCode: 0, stdout: "by the check of dyld: 1 0 1 0 1\nby the version of the kernel: 1 0 0 1 0 1 1 0 1\n", stderr: "", what: what)
+		staged.discard()
+	end 'the availability routines for macOS answer with the system\'s check and without it'
+#endif

@@ -137,8 +137,11 @@ extern double scalbn(double value, int exponent);
 COMPLEX(float, f)
 COMPLEX(double, d)
 
+/* macOS's libSystem has the products, so there the quotients alone are supplied. */
+#if !defined(__APPLE__)
 PRODUCT(__mulsc3, float, f)
 PRODUCT(__muldc3, double, d)
+#endif
 
 FORMULA(double, d, scalbn)
 QUOTIENT(__divdc3, double, d, logb, scalbn, 0x1p1021, 3, 0x1p-968, -64)

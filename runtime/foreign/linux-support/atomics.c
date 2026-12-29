@@ -1,7 +1,8 @@
 /* The atomic operations that gcc and clang call on arm64 rather than write (-moutline-atomics), each one the loop of
- * exclusive loads and stores that every arm64 processor has. A name says the operation, the bytes and the order. Those of
- * `sync` are for the older __sync functions, a full barrier: what comes after may not move before the store, which a
- * store with release alone lets it, so a barrier follows. */
+ * exclusive loads and stores that every arm64 processor has, or on macOS the instruction that every Mac of that processor
+ * has. A name says the operation, the bytes and the order. Those of `sync` are for the older __sync functions, a full
+ * barrier: what comes after may not move before the store, which a store with release alone lets it, so a barrier
+ * follows. */
 
 #include "supplied.h"
 

@@ -10720,6 +10720,16 @@ three is a variable. `maxon-bin/objects/systemnames.manual.maxtest` writes the l
 on, and `maxon-bin/objects`' tests hold the list's form, the names that the archive defines, stands in for and needs, and
 that each target of `oldnames.txt` is a function of the list.
 
+Linux and macOS have the same two kinds of file. `x64-linux-support.a` and `arm64-linux-support.a` are made of the C
+sources in `linux-support/`, and `arm64-macos-support.a` of those in `macos-support/` and of the ones in `linux-support/`
+that both systems need, each by the commands of its folder's `command.txt`. The macOS archive has the quotients of
+`_Complex` numbers; the outline atomics; `__maxon_part_start`, which runs a part's initializers and has its terminators
+run; and the routines behind `__builtin_available`, which ask dyld's `_availability_version_check` and, where the system
+has none, compare the version that the kernel gives. `x64-linux-system-names.txt` and `arm64-linux-system-names.txt` are
+the names that glibc and musl both define, with glibc's other names after them, and `arm64-macos-system-names.txt` is the
+names that libSystem exports for arm64, under a heading of its version and of the SHA-256 of the SDK's `libSystem.tbd`.
+The same manual test writes each list.
+
 **Where it is found.** As maxon finds its library tiers: walking up from the compiler's executable, the first directory
 that holds a `runtime/` directory (`project.homeFrom`, whose `ast.Home` the driver reads it from), so a compiler built in a checkout uses the checkout's and an
 installed one the one installed beside it; a run's copy of the compiler walks up from the directory that the file `<executable>.home` beside it names (`project.homeStart`, `checkout.compilerOfRun`). A project whose root is that directory is the runtime itself
