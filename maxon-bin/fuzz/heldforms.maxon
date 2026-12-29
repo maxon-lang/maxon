@@ -510,7 +510,8 @@ type HeldCell
 	end 'moving'
 
 	// fromWrapped is a source that writes the call within another form. A cast and a tuple literal move a lent place, though a
-	// cast that a start is given is lent on as the place is. A clone gives a value of its own where one can be copied: a
+	// cast that a start or code over a type parameter is given is lent on as the place is. A clone gives a value of its own
+	// where one can be copied: a
 	// function value that borrows, one that changes its captures and an interface value cannot.
 	function fromWrapped() returns Option with HeldAnswer
 		if held == HeldKind.promise then return self.tiedPromise()
@@ -530,8 +531,8 @@ type HeldCell
 	end 'fromWrapped'
 
 	function lentWrapped() returns Option with HeldAnswer
-		let started = source == HeldOrigin.cast and destination == HeldDestination.coroutine and held != HeldKind.boxed
-		if source == HeldOrigin.literal or (source == HeldOrigin.cast and not started) then return Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
+		let lentOn = source == HeldOrigin.cast and (destination == HeldDestination.coroutine or destination == HeldDestination.genericCode) and held != HeldKind.boxed
+		if source == HeldOrigin.literal or (source == HeldOrigin.cast and not lentOn) then return Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
 		if source == HeldOrigin.clone and held == HeldKind.boxed then return Option.some(HeldAnswer.impossible(diag.errNotCopyable))
 		return Option.none
 	end 'lentWrapped'
@@ -892,6 +893,8 @@ type HeldCell
 	function movedPlaceCode() returns String
 		// An element lies in the words of a cursor that a local holds, wherever the lender of the cursor lies.
 		if held == HeldKind.element then return diag.errMoveOutOfField.clone()
+		// Code over a type parameter lends back what it is lent, so a value of the statement is all that it is given.
+		if destination == HeldDestination.genericCode then return diag.errBorrowEscapes.clone()
 		// A function that throws what it makes is lent the lender.
 		if destination == HeldDestination.thrown then return diag.errMoveOutOfField.clone() if conflict == HeldConflict.ended else diag.errMoveOutOfBorrow.clone()
 		return match lender 'lender'
@@ -949,7 +952,7 @@ type HeldCell
 	// excepted is the refusal of the cells that three of their members refuse, or two that no function above asks of.
 	function excepted() returns Option with HeldAnswer
 		// What a call of a closure of the function's own gives lies in that closure.
-		if destination == HeldDestination.returned and source == HeldOrigin.calledBorrower and held != HeldKind.promise then return Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+		if (destination == HeldDestination.returned or destination == HeldDestination.thrown) and source == HeldOrigin.calledBorrower and held != HeldKind.promise then return Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
 		// A lazy argument is made where the callee reads it, which is no place for what waits, leaves or makes a closure.
 		if destination == HeldDestination.lazyArgument and self.writesNoLazy() then return Option.some(HeldAnswer.impossible(diag.errLazyArgumentForm))
 		if conflict == HeldConflict.scopeEnded and not self.outlivesBlock() then return Option.some(HeldAnswer.unwritable(Unwritable.blockEndsName))
@@ -1172,11 +1175,8 @@ type HeldCell
 			coroutine or
 			beside or
 			parallel or
-			payload or
 			returned or
-			thrown or
 			forSubject or
-			matchBinding or
 			ifBinding or
 			message or
 			spawned or
@@ -1187,7 +1187,10 @@ type HeldCell
 			parameterField or
 			storedByCall or
 			fieldAssigned or
-			tupleItem gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
+			tupleItem or
+			payload or
+			thrown or
+			matchBinding gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
 		end 'destination'
 	end 'lentRecordException'
 
@@ -1244,7 +1247,8 @@ type HeldCell
 		// An arm and the two sides of a try end what they make, and a lent place that a lazy argument makes lives with it.
 		if destination == HeldDestination.beside or destination == HeldDestination.forSubject then return source != HeldOrigin.conditional and source != HeldOrigin.matched and source != HeldOrigin.tryFallback
 		if destination == HeldDestination.lazyArgument then return held == HeldKind.place or held == HeldKind.boxed
-		if destination == HeldDestination.matchBinding then return held == HeldKind.cursor
+		// An arm of a match binds what a case holds after the arm that made it has ended it.
+		if destination == HeldDestination.matchBinding then return held == HeldKind.cursor and source != HeldOrigin.conditional and source != HeldOrigin.matched and source != HeldOrigin.tryFallback and source != HeldOrigin.tupleMember
 		if destination == HeldDestination.returned or destination == HeldDestination.thrown then return false
 		return match source 'source'
 			called or
@@ -1370,7 +1374,10 @@ type HeldCell
 		return match destination 'destination'
 			bound or
 			tupleItem or
-			captured gives diag.errMoveOutOfField.clone()
+			captured or
+			payload or
+			thrown or
+			matchBinding gives diag.errMoveOutOfField.clone()
 			assigned or
 			fieldAssigned or
 			parameterField or
@@ -1378,11 +1385,8 @@ type HeldCell
 			coroutine or
 			beside or
 			parallel or
-			payload or
 			returned or
-			thrown or
 			forSubject or
-			matchBinding or
 			ifBinding or
 			message or
 			spawned or
@@ -1477,12 +1481,20 @@ function pushPlain(mutates out HeldBlocks, consumes kinds HeldKinds, consumes so
 		if source != HeldOrigin.called then viewSources.push(source)
 	end 'sources'
 	viewSources.append([HeldOrigin.cast, HeldOrigin.literal, HeldOrigin.clone, HeldOrigin.awaited])
-	out.push(HeldBlock.make([HeldKind.view], sources: viewSources.clone(), destinations: later.clone(), conflicts: conflicts, lenders: variable.clone()))
+	// A destination that refuses what is held whatever its source and conflict is one type declaration, which the calls above
+	// write already: another source crosses only those that take what it gives. No case of a union holds a view, so a cursor
+	// stands for one in those that bind a case.
+	let takingViews = [HeldDestination.beside, HeldDestination.parallel, HeldDestination.returned, HeldDestination.forSubject, HeldDestination.lazyArgument]
+	let takingCopies = [HeldDestination.beside, HeldDestination.parallel, HeldDestination.returned, HeldDestination.forSubject, HeldDestination.lazyArgument, HeldDestination.genericCode]
+	let cases = [HeldDestination.payload, HeldDestination.matchBinding, HeldDestination.thrown]
+	out.push(HeldBlock.make([HeldKind.view], sources: viewSources.clone(), destinations: takingViews.clone(), conflicts: conflicts.clone(), lenders: variable.clone()))
+	out.push(HeldBlock.make([HeldKind.cursor], sources: viewSources.clone(), destinations: cases, conflicts: conflicts.clone(), lenders: variable.clone()))
+	out.push(HeldBlock.make([HeldKind.place], sources: viewSources.clone(), destinations: [HeldDestination.genericCode], conflicts: conflicts, lenders: variable.clone()))
 	// The sources that give no view, each by a kind that it gives.
 	let plain = [HeldKind.place]
 	out.push(HeldBlock.make(plain.clone(), sources: [HeldOrigin.generic, HeldOrigin.interpolated], destinations: later.clone(), conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended], lenders: variable.clone()))
-	out.push(HeldBlock.make([HeldKind.boxed], sources: [HeldOrigin.converted], destinations: later.clone(), conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended], lenders: variable.clone()))
-	out.push(HeldBlock.make([HeldKind.holder], sources: [HeldOrigin.omittedField], destinations: later, conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended], lenders: variable.clone()))
+	out.push(HeldBlock.make([HeldKind.boxed], sources: [HeldOrigin.converted], destinations: takingCopies, conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended], lenders: variable.clone()))
+	out.push(HeldBlock.make([HeldKind.holder], sources: [HeldOrigin.omittedField], destinations: takingViews, conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended], lenders: variable.clone()))
 	// The later conflicts: an exchange with every destination, and the end of a block with those that outlive one.
 	out.push(HeldBlock.make(unpromised.clone(), sources: called.clone(), destinations: every, conflicts: [HeldConflict.exchanged], lenders: variable.clone()))
 	out.push(HeldBlock.make(promise.clone(), sources: started.clone(), destinations: older, conflicts: [HeldConflict.exchanged], lenders: variable.clone()))
