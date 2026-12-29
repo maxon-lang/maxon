@@ -2170,6 +2170,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 07:49:21 | b3fbcb4c | A search for a run of bytes is made ready once, and maxgrep searches on from the needle it found | 570388 | 10449 | 10877 | 10361 | 27931712 | 2130.4 | 2245.2 | eric-pc x64-windows | C2 +5.2% since 243a96a5, Lint +3.5% since 1860e96c, Instructions +3.50% since f885fe9b | 5424 | 124686 | 2.6 | 3.3 | 1.1 | 34127 | — | 281482788718 (index 97.493710, per 1000 lines) |
 | 2026-12-29 07:55:51 | 403ff867 | The tests of the dump's handler hold it to the stack that it maps, and a refused start says what it was refused for | 570613 | 10528 | 10615 | 10286 | 27939904 | 2130.9 | 2247.3 | eric-pc x64-windows | Lint +3.8% since 1860e96c, Instructions +3.58% since f885fe9b | 5491 | 124724 | 4.6 | 2.3 | 0.1 | 34261 | — | 281799572631 (index 97.564551, b3fbcb4c) |
 | 2026-12-29 08:01:42 | c37d4bfc | The cases of a failure under a lock take that lock only once the claimant sleeps on the exit claim | 570613 | 10686 | 10217 | 10247 | 27939904 | 2130.9 | 2247.6 | eric-pc x64-windows | C2 +4.0% since 243a96a5, Lint +1.6% since 1860e96c, Instructions +3.60% since f885fe9b | 5407 | 124724 | 0.7 | 1.3 | 0.0 | 33510 | — | 281652906572 (index 97.581198, b3fbcb4c) |
+| 2026-12-29 08:10:47 | fd9b1527 | maxgrep writes what several threads find in one large file in the order of its lines, and uses its outputs again | 571573 | 10523 | 10402 | 10177 | 27991872 | 2135.7 | 2251.5 | eric-pc x64-windows | Lint +3.5% since 1860e96c, Instructions +3.60% since f885fe9b | 5370 | 124811 | 3.1 | 2.1 | 1.4 | 34213 | — | 282090230054 (index 97.585773, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3505,6 +3506,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 07:49:21 | b3fbcb4c | eric-pc x64-windows | 6 | 51248698 | 11389.6 | 15562 | 1196.0 | 1.998 | 2.29 | 1.83 | — | 31674901 | 2.000 |
 | 2026-12-29 07:55:51 | 403ff867 | eric-pc x64-windows | 6 | 51249904 | 11389.7 | 16265 | 1196.2 | 1.998 | 2.19 | 1.78 | — | 31674901 | 2.000 |
 | 2026-12-29 08:01:42 | c37d4bfc | eric-pc x64-windows | 6 | 51249904 | 11389.7 | 15546 | 1201.6 | 1.998 | 2.17 | 1.83 | — | 31674901 | 2.000 |
+| 2026-12-29 08:10:47 | fd9b1527 | eric-pc x64-windows | 6 | 51251422 | 11389.9 | 15375 | 1201.2 | 1.998 | 2.00 | 1.77 | — | 31674909 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
