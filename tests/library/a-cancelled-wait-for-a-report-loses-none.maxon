@@ -5,18 +5,17 @@
 // with: looks
 // with: traced_execs
 // with: library/traced_reports
-// A wait that leaves its report for the next one (awaitReport) runs on another thread than the tracer's, and is cancelled while it is in
-// the kernel: it says that none came. What it left there is what the next wait finds, one and no second, and the stop that comes
-// then is read by the tracer.
+// A wait that leaves its report for the next one (awaitReport) runs on another thread than the tracer's, and is cancelled while it
+// waits: it says that none came. The next wait begins anew, and the stop that comes then is read by the tracer.
 //> cancelled while it waited true, it found a report false
-//> the next wait is in the same place true, and reads the stop that came true
+//> the next wait comes to rest too true, and reads the stop that came true
 
 function waited(trace ProcessTrace, thread DebuggeeThreadId) returns bool
 	return trace.awaitReport(quietMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))
 end 'waited'
 
 function stopsOnceAwaited(process DebuggeeProcessId, thread DebuggeeThreadId) returns bool
-	let awaited = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	let awaited = reportsAwaited()
 	var asker = ProcessTrace.unopened()
 	if not asker.signalThread(process, thread: thread, signal: 19) then panic("the thread {thread} takes no signal")
 	asker.close()
@@ -27,12 +26,12 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 then return traceeMain()
 	var (child, tracee) = startedTracee()
 	let first = async waited(tracee.trace, thread: tracee.leader())
-	let waits = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	let waits = reportsAwaited()
 	first.requestCancel()
 	print("cancelled while it waited {waits}, it found a report {await first}\n")
 	let asking = async stopsOnceAwaited(tracee.process(), thread: tracee.leader())
 	let at = tracee.ranUntil(sigstop)
-	print("the next wait is in the same place {await asking}, and reads the stop that came {at == tracee.leader()}\n")
+	print("the next wait comes to rest too {await asking}, and reads the stop that came {at == tracee.leader()}\n")
 	killedNow(tracee.pid)
 	_ = tracee.ranToEnd(tracee.leader())
 	letEnd(child)

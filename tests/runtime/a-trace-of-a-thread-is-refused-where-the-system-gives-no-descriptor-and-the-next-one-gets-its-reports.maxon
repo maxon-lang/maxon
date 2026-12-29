@@ -1,0 +1,34 @@
+// What takes the reports of traced threads is woken through a descriptor. Where the system has none for this program, the trace of a thread
+// is refused as it begins, with the system's own error, and no later wait meets the refusal. The next trace is made as ever.
+// with: runtime/denials
+// with: runtime/tracees
+// with: runtime/untilkilled
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> traced with no descriptor to be had: false, too many files are open: true
+//> the kernel traces the child: false
+//> traced with one: true
+//> the stop of the child was reported: true
+
+// EMFILE.
+let tooManyFiles = 24 as Count
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let child = testChild()
+	let before = descriptorsRefused()
+	let refused = traceSeized(child, options: 0, held: false)
+	descriptorsGiven(before)
+	print("traced with no descriptor to be had: {not failed(refused)}, too many files are open: {failed(refused) and errnoOf(refused) == tooManyFiles}\n")
+	print("the kernel traces the child: {traceRequest(ptraceInterrupt, a1: child, a2: 0, a3: 0) != 0}\n")
+	print("traced with one: {not failed(traceSeized(child, options: 0, held: false))}\n")
+	let waits = partyStarted(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
+	_ = signalProcess(child, signal: linuxSigstop)
+	print("the stop of the child was reported: {partyAnswered(waits, step: "the wait for the stop of a child") == child}\n")
+	endedChild(child)
+	schedUnpinToken(pin)
+	return 0
+end 'main'

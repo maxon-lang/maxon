@@ -1,0 +1,75 @@
+// A program that is started with SIGCHLD ignored and blocked, by a shell's trap or by a service's keeper, gets the report of a thread that
+// it traces. It ignores the signal again once nobody waits for a report, and a child that it starts has the signal's default action and
+// the block that the program was started with. The program does both itself and becomes itself anew, since a shell keeps the signal from
+// what it starts.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/tracees
+// with: runtime/untilkilled
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> SIGCHLD is ignored at the start: true
+//> the stop of the child was reported: true
+//> SIGCHLD is ignored once nobody waits: true
+//> a child has it blocked: true, and ignored: false
+//> the end of the child was reported: true
+
+#if os(Linux)
+	let startedMode = "started"
+
+	// The path, one argument, and the null after them.
+	let argumentsBytes = 24 as Count
+
+	// becomesItselfWithout has this process become this program anew with SIGCHLD ignored and blocked. It comes back never.
+	function becomesItselfWithout()
+		let arguments = __Raw.frameBuffer(argumentsBytes)
+		__Raw.storeWord(arguments, offset: 0, value: cStringOf(ownPath()))
+		__Raw.storeWord(arguments, offset: wordBytes, value: cStringOf(startedMode))
+		__Raw.storeWord(arguments, offset: 2 * wordBytes, value: 0)
+		let environment = environmentSnapshot()
+		let pin = schedPinToken()
+		if not setAction(linuxSigchld, handler: signalIgnore, flags: noFlags) then panic("SIGCHLD is not ignored")
+		_ = signalsBlockedWith(signalSetBit(linuxSigchld))
+		let result = __Raw.syscall3(linuxSysExecve, arg1: __Raw.loadWord(arguments, offset: 0), arg2: arguments, arg3: environment)
+		schedUnpinToken(pin)
+		panic("the program did not become itself: {errnoOf(result)}")
+	end 'becomesItselfWithout'
+
+	// hasSignal is whether a set of signals in a status of /proc has SIGCHLD: 16 hexadecimal digits after its name, the last of signals 1 to 4.
+	function hasSignal(status String, set String) returns bool
+		let digitsAfter = ((linuxSigchld - 1) / 4) as Count
+		for line in status.split("\n") 'lines'
+			if not line.startsWith(set) then continue 'lines'
+			let digits = line.trim().toByteArray()
+			let last = __Raw.wrappingSub(digits.count() as Count, right: 1)
+			let digit = try digits.get(__Raw.wrappingSub(last, right: digitsAfter)) otherwise panic("the set {line} is short")
+			return "13579bdf".toByteArray().contains(digit)
+		end 'lines'
+		panic("the status has no set {set}")
+	end 'hasSignal'
+#endif
+
+function main() returns ExitCode
+	if not streq(ownArgument(1), right: startedMode) then becomesItselfWithout()
+	let pin = schedPinToken()
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	print("SIGCHLD is ignored at the start: {osInterruptIgnored(linuxSigchld)}\n")
+	let child = tracedChild()
+	let waits = partyStarted(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
+	_ = signalProcess(child, signal: linuxSigstop)
+	print("the stop of the child was reported: {partyAnswered(waits, step: "the wait for the stop of a child") == child}\n")
+	awaitTakerEnded()
+	print("SIGCHLD is ignored once nobody waits: {osInterruptIgnored(linuxSigchld)}\n")
+	let argv = fourTokens("cat", second: "/proc/self/status", third: "/dev/null", fourth: "/dev/null")
+	let status = runOutput(runStarted(argv, argc: 4, output: spawnOutputCollect, flags: 0), ms: memberWithinMs)
+	print("a child has it blocked: {hasSignal(status, set: "SigBlk:")}, and ignored: {hasSignal(status, set: "SigIgn:")}\n")
+	var stop = 0 as Count
+	_ = traceAwaited(child, statusAddress: __Raw.addressOf(stop), deadline: eventNoDeadline, looks: false, leaves: false, cancels: false)
+	let ends = partyStarted(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
+	_ = osProcessSignal(child, signal: heldKillSignal)
+	print("the end of the child was reported: {partyAnswered(ends, step: "the wait for the end of a child") == child}\n")
+	schedUnpinToken(pin)
+	return 0
+end 'main'

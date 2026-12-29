@@ -7,13 +7,21 @@
 // before its maker's event. The sampler asks the kernel for the state of a thread that it holds and reads no report: a stop of one
 // answers only a wait that names the thread, and an end is dropped.
 //
-// THE TAKER. While somebody waits, one green thread, the taker, is in a wait of the kernel's for every tracee, in the blocking
-// bracket, and no look is made that can find nothing. Go has no counterpart, since its runtime traces nothing; Delve's Linux backend
-// blocks its tracer's own thread in wait4(-1, __WALL) (pkg/proc/native/proc_linux.go, trapWait), which then can do nothing else: here
-// the tracer's thread stays free to be cancelled and to keep a deadline, and __WCLONE leaves the ordinary children of this process to
-// their own waits, which __WALL would take the ends of. A wait that ends first leaves the taker in its call, where the next wait finds
-// it. No signal ends that call and the kernel wakes nobody in it as its last tracee is detached, so the detach that lets the last one go
-// ends it with a child of its own (traceTakerStopped).
+// THE TAKER. While somebody waits, one green thread, the taker, takes the reports as they come. It waits for none of them in the kernel:
+// only a report ends such a call, and the kernel wakes nobody in it as its last tracee is detached. It is parked on a watch of SIGCHLD of
+// the runtime's own (interruptWatchMade), Go's os/signal, and whoever ends the last wait kicks it (traceTakerKicked), so that it is there
+// no longer than somebody waits. The order of each turn is the wake, then the kernel, then the park: two reports may make one signal, so
+// a wake takes every report there is, and the signal of one that comes after the last look is kept for the park (eventKick).
+//
+// The kernel sends the tracer SIGCHLD with each report, once a wait finds it (Linux 6.12, kernel/signal.c and kernel/exit.c): with every
+// stop (ptrace_stop, do_notify_parent_cldstop), with the end of a traced thread (exit_notify, do_notify_parent), and with that of a first
+// thread once its last other one is collected (release_task). For the end of a first thread that is this process's own child, or whose last
+// other thread nothing traced, it sends the signal that the process was made with instead: that is SIGCHLD too for whatever has made an
+// execve (de_thread) or lost its parent (reparent_leader), and this process makes no child with another.
+//
+// Go has no counterpart, since its runtime traces nothing; Delve's Linux backend blocks its tracer's own thread in wait4(-1, __WALL)
+// (pkg/proc/native/proc_linux.go, trapWait), which then can do nothing else: here the tracer's thread stays free to be cancelled and to
+// keep a deadline, and __WCLONE leaves the ordinary children of this process to their own waits, which __WALL would take the ends of.
 //
 // A WAIT FOR A RUN whose child this process traces is on the list too (traceRunListed): the kernel gives the child's end to its parent, the
 // run's reaper, only once the tracer has taken the end of each of its threads, and a trace may be left unread for good, as by a
@@ -27,9 +35,9 @@
 #if os(Linux)
 	// The hub's words: its lock; the mutex that starts and ends the taker; the threads' records, the traced processes, and the
 	// waits; the taker's green thread, not awaited yet, or noGreen; whether it runs; whether main has returned, after which none
-	// starts; the id of the child that ends it, 0 for none; the number of the last report; how many waits of the kernel's were
-	// made and how many of them took no report; and the request of an end at the exit (traceExitsAsked): the OS thread that is asked, or
-	// noTracerAsked, how many threads it is to let go, and their ids.
+	// starts; the event entry that the taker is parked on and kicked by, or noEntry; the number of the last report; how many times the
+	// kernel was asked for a report and how many of them gave none; and the request of an end at the exit (traceExitsAsked): the OS thread
+	// that is asked, or noTracerAsked, how many threads it is to let go, and their ids.
 	let traceLockOffset = 0 as Count
 
 	let traceMutexOffset = 8 as Count
@@ -46,9 +54,9 @@
 
 	let traceOverOffset = (traceTakerRunsOffset + wordBytes) as Count
 
-	let traceEnderOffset = (traceOverOffset + wordBytes) as Count
+	let traceTakerEntryOffset = (traceOverOffset + wordBytes) as Count
 
-	let traceNumberOffset = (traceEnderOffset + wordBytes) as Count
+	let traceNumberOffset = (traceTakerEntryOffset + wordBytes) as Count
 
 	let traceMadeOffset = (traceNumberOffset + wordBytes) as Count
 
@@ -131,9 +139,10 @@
 
 	let noTraceWaiter = 0 as Count
 
-	// What a look at the kernel asks for: a thread's end or stop, left where it is, and of this process's own children only one that ends
-	// with another signal than SIGCHLD.
-	let tracePeekOptions = (linuxWaitExited or linuxWaitStopped or linuxWaitNoWait or linuxWaitClones) as Count
+	// What a look at the kernel asks for: a thread's end or its stop for its tracer, which the kernel gives unasked, left where it is, and of
+	// this process's own children only one that ends with another signal than SIGCHLD. It asks for no stop of an untraced child (WSTOPPED):
+	// the take of the report (traceTakenIn) takes none, and the taker would find it for ever.
+	let tracePeekOptions = (linuxWaitExited or linuxWaitNoHang or linuxWaitNoWait or linuxWaitClones) as Count
 
 	// traceHub is the hub, or noTraceHub in a process that has traced nothing.
 	function traceHub() returns Count
@@ -162,18 +171,18 @@
 
 	// traceesLeft is whether a wait for a tracee finds one, of those that an id of a kind (linuxIdAll, linuxIdPid) names: it takes nothing.
 	function traceesLeft(kind Count, id Count) returns bool
-		let answered = __Raw.syscall5(linuxSysWaitid, arg1: kind, arg2: id, arg3: 0, arg4: tracePeekOptions or linuxWaitNoHang, arg5: noUsage)
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: kind, arg2: id, arg3: 0, arg4: tracePeekOptions, arg5: noUsage)
 		return not failed(answered) or errnoOf(answered) != linuxEchild
 	end 'traceesLeft'
 
-	// traceePeeked is the thread that a look at every tracee finds a report of, which it leaves in the kernel; 0 where a look that does not
-	// block (linuxWaitNoHang added) finds none; and noTraceeLeft where there is none to wait for.
+	// traceePeeked is the thread that a look at every tracee finds a report of, which it leaves in the kernel; 0 where it finds none; and
+	// noTraceeLeft where nothing is traced.
 	let noTraceeLeft = 0xFFFFFFFFFFFFFFFF as Count
 
-	function traceePeeked(info Count, options Count) returns Count
+	function traceePeeked(info Count) returns Count
 		while true 'peek'
 			__Raw.storeWord32(info, offset: linuxSiginfoPidOffset, value: 0)
-			let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdAll, arg2: 0, arg3: info, arg4: tracePeekOptions or options, arg5: noUsage)
+			let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdAll, arg2: 0, arg3: info, arg4: tracePeekOptions, arg5: noUsage)
 			if not failed(answered) then return __Raw.loadWord32(info, offset: linuxSiginfoPidOffset)
 			if errnoOf(answered) == linuxEchild then return noTraceeLeft
 			if not interrupted(answered) then panic("the system refused a wait for the threads that this process traces")
@@ -451,7 +460,15 @@
 		if __Raw.loadWord(waiter, offset: traceWaiterListedOffset) == unset then return
 		_ = listRemove(hub, head: traceWaitersOffset, item: waiter, link: traceNextOffset)
 		__Raw.storeWord(waiter, offset: traceWaiterListedOffset, value: unset)
+		if __Raw.loadWord(hub, offset: traceWaitersOffset) == noTraceWaiter then traceTakerKicked(hub)
 	end 'traceWaiterUnlisted'
+
+	// traceTakerKicked wakes the taker, where one has its entry, to read what its caller has changed: whether anybody waits, or whether main
+	// has returned.
+	function traceTakerKicked(hub Count)
+		let entry = __Raw.loadWord(hub, offset: traceTakerEntryOffset)
+		if entry != noEntry then eventKick(entry)
+	end 'traceTakerKicked'
 
 	// everyTarget is the target of no wait, for which traceWaitersKicked takes every one.
 	let everyTarget = 0 as Count
@@ -476,11 +493,7 @@
 		var there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
 		if there == 0 and looks 'look'
 			unlock(hub, offset: traceLockOffset)
-			while traceLooked(hub) 'hidden'
-				// The child is reaped before the mutex that its maker holds is free (traceTakerStopped).
-				mutexLock(hub, offset: traceMutexOffset)
-				mutexUnlock(hub, offset: traceMutexOffset)
-			end 'hidden'
+			traceLooked(hub)
 			lock(hub, offset: traceLockOffset)
 			there = traceAnswered(hub, target: target, statusAddress: statusAddress, leaves: leaves)
 		end 'look'
@@ -500,7 +513,6 @@
 				unlock(hub, offset: traceLockOffset)
 				eventKickedFree(entry)
 				freeUncounted(waiter)
-				traceWaitOver()
 				return tid
 			end 'done'
 			if __Raw.loadWord(waiter, offset: traceWaiterListedOffset) == unset 'list'
@@ -517,30 +529,37 @@
 	end 'traceAwaited'
 
 	// traceLooked takes every report that the kernel has now, and waits for none. It may be made by any thread and beside the taker, since
-	// each report it takes is kept for the trace that it is of. The child that ends the taker is the taker's, and the kernel may give it
-	// first until it is reaped: the look says whether it ended there, with a report perhaps behind it. Where the sampler alone holds
-	// threads it takes nothing: an end taken here would have the thread's process collected while the sampler still holds it.
-	function traceLooked(hub Count) returns bool
-		if not traceTraces(hub) then return false
+	// each report it takes is kept for the trace that it is of. Where the sampler alone holds threads it takes nothing: an end taken here
+	// would have the thread's process collected while the sampler still holds it.
+	function traceLooked(hub Count)
+		lock(hub, offset: traceLockOffset)
+		let traces = traceTraces(hub)
+		unlock(hub, offset: traceLockOffset)
+		if not traces then return
 		let info = allocUncounted(linuxSiginfoBytes)
 		var looking = true
-		var hidden = false
 		while looking 'reports'
-			let found = traceePeeked(info, options: linuxWaitNoHang)
-			lock(hub, offset: traceLockOffset)
-			hidden = found != 0 and found == __Raw.loadWord(hub, offset: traceEnderOffset)
-			looking = found != 0 and found != noTraceeLeft and not hidden
-			let ended = looking and traceTakenIn(hub, tid: found)
-			if not looking then traceLookCounted(hub, empty: true)
-			unlock(hub, offset: traceLockOffset)
-			if ended then descendantReaped(found)
+			looking = traceReportTaken(hub, info: info)
 		end 'reports'
 		freeUncounted(info)
-		return hidden
 	end 'traceLooked'
 
-	// traceTakerStarted starts the taker where a wait is listed and none runs, under the mutex, which a detach that ends the taker holds until
-	// its green thread has ended.
+	// traceReportTaken asks the kernel for one report and takes it in, and says whether there was one, so that whoever is to take them all
+	// asks again. Where the kernel says that nothing is traced, nothing answers any listed wait; it is asked again under the lock, since a
+	// seize made meanwhile brings the wait for its thread.
+	function traceReportTaken(hub Count, info Count) returns bool
+		let found = traceePeeked(info)
+		let there = found != 0 and found != noTraceeLeft
+		lock(hub, offset: traceLockOffset)
+		let ended = there and traceTakenIn(hub, tid: found)
+		if not there then traceLookCounted(hub, empty: true)
+		if found == noTraceeLeft and not traceesLeft(linuxIdAll, id: 0) then traceWaitersKicked(hub, target: everyTarget, untraced: true)
+		unlock(hub, offset: traceLockOffset)
+		if ended then descendantReaped(found)
+		return there
+	end 'traceReportTaken'
+
+	// traceTakerStarted starts the taker where a wait is listed and none runs, under the mutex, once the last one's green thread has ended.
 	function traceTakerStarted(hub Count)
 		mutexLock(hub, offset: traceMutexOffset)
 		lock(hub, offset: traceLockOffset)
@@ -565,105 +584,59 @@
 		__Raw.storeWord(hub, offset: traceTakerOffset, value: noGreen)
 	end 'traceTakerCollected'
 
+	// traceTakerMain takes the reports for as long as somebody waits. Its watch is there before its first look, which finds the reports that
+	// came before the watch, and is cancelled without the trace's mutex, whose holder may wait for this green thread's end
+	// (traceTakerCollected). A program that is started with SIGCHLD ignored has it ignored again by then.
 	function traceTakerMain(g Count) returns Count
 		let hub = greenArgument(g, index: 0)
+		let watch = interruptWatchMade(signalBit(linuxSigchld), record: 0)
+		if watch == interruptRefused then panic("the system refused the runtime a handler of SIGCHLD")
+		let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
 		let info = allocUncounted(linuxSiginfoBytes)
-		var goesOn = true
-		while goesOn 'reports'
-			goesOn = traceTakerTakes(hub, info: info)
+		lock(hub, offset: traceLockOffset)
+		__Raw.storeWord(hub, offset: traceTakerEntryOffset, value: entry)
+		unlock(hub, offset: traceLockOffset)
+		while traceTakerGoesOn(hub) 'reports'
+			if traceReportTaken(hub, info: info) then continue 'reports'
+			endHold(true, hold: testHoldTakerParks)
+			_ = eventWaitUncancelled(entry, mode: eventRead, deadline: eventNoDeadline)
 		end 'reports'
 		freeUncounted(info)
+		endHold(true, hold: testHoldTakerEnds)
+		_ = osInterruptCancel(watch)
 		return 0
 	end 'traceTakerMain'
 
-	// traceTakerTakes is one wait of the taker's, and says whether it makes another: it does while a wait is listed that no report has
-	// answered. Where the kernel says that nothing is traced, nothing answers any of them; it is asked again under the lock, since a seize
-	// made meanwhile brings the wait for its thread. The child that ends the taker is reaped here, and a wait that is listed by then starts
-	// another taker.
-	function traceTakerTakes(hub Count, info Count) returns bool
-		enterBlocking()
-		let found = traceePeeked(info, options: 0)
-		exitBlocking()
+	// traceTakerGoesOn is whether the taker is to look on. Where it is not, the taker runs no more and nobody kicks it from the same hold of
+	// the lock on, so that a wait that is listed later starts another.
+	function traceTakerGoesOn(hub Count) returns bool
 		lock(hub, offset: traceLockOffset)
-		var ended = false
-		if found == noTraceeLeft 'untraced'
-			traceLookCounted(hub, empty: true)
-			if not traceesLeft(linuxIdAll, id: 0) then traceWaitersKicked(hub, target: everyTarget, untraced: true)
-		end 'untraced' else if found == __Raw.loadWord(hub, offset: traceEnderOffset) 'ender'
-			traceLookCounted(hub, empty: true)
-			traceEnderReaped(hub)
-			traceWaitersKicked(hub, target: everyTarget, untraced: false)
-		end 'ender' else 'report'
-			ended = traceTakenIn(hub, tid: found)
-		end 'report'
 		let goesOn = __Raw.loadWord(hub, offset: traceWaitersOffset) != noTraceWaiter and __Raw.loadAcquire(hub, offset: traceOverOffset) == unset
-		if not goesOn then __Raw.storeWord(hub, offset: traceTakerRunsOffset, value: unset)
-		unlock(hub, offset: traceLockOffset)
-		if ended then descendantReaped(found)
-		return goesOn
-	end 'traceTakerTakes'
-
-	// TraceStop is why a taker that is in its call, which nothing would end, is ended: no trace of this process has a tracee left, as the
-	// last one is detached; nobody waits, where Scheduler.quiesce is to find whether anything still runs; or main has returned in an
-	// executable that counts its allocations, after which no taker starts.
-	enum TraceStop
-		untraced
-		unwaited
-		over
-	end 'TraceStop'
-
-	function traceStops(hub Count, why TraceStop) returns bool
-		return match why 'why'
-			untraced gives not traceTraces(hub)
-			unwaited gives __Raw.loadAcquire(hub, offset: traceWaitersOffset) == noTraceWaiter
-			over gives true
-		end 'why'
-	end 'traceStops'
-
-	// traceTakerStopped ends the taker where it runs and the reason holds: it makes a child that the taker's call reports, and waits for the
-	// taker's end, so that no thread is in the call and no child is left as it returns. The detach of one trace while another has a tracee
-	// ends nothing and returns at once, since the taker goes on for the other. A thread that the sampler holds keeps no taker, since nobody
-	// waits for its reports.
-	function traceTakerStopped(hub Count, why TraceStop)
-		if __Raw.loadAcquire(hub, offset: traceTakerRunsOffset) == unset or not traceStops(hub, why: why) then return
-		mutexLock(hub, offset: traceMutexOffset)
-		if __Raw.loadAcquire(hub, offset: traceTakerRunsOffset) != unset and traceStops(hub, why: why) 'ends'
-			traceEnderMade(hub)
-			traceTakerCollected(hub)
-			enterBlocking()
-			traceEnderReaped(hub)
-			exitBlocking()
+		if not goesOn 'ends'
+			__Raw.storeWord(hub, offset: traceTakerRunsOffset, value: unset)
+			__Raw.storeWord(hub, offset: traceTakerEntryOffset, value: noEntry)
 		end 'ends'
-		mutexUnlock(hub, offset: traceMutexOffset)
-	end 'traceTakerStopped'
+		unlock(hub, offset: traceLockOffset)
+		return goesOn
+	end 'traceTakerGoesOn'
 
-	// traceEnderMade makes the child that ends the taker's call: it runs in this process's memory while the calling thread waits for its
-	// exit (CLONE_VM | CLONE_VFORK), and makes the exit system call alone. Its end sends no signal, by which the waits and the walks for
-	// ordinary children leave it out (exitsUnsignalled), and the kernel stores its id in the hub before it runs, so that the taker knows it
-	// whenever it is reported. Every signal is blocked from before the clone, so that no handler runs in it on the shared memory (cloneExec).
-	function traceEnderMade(hub Count)
-		enterBlocking()
-		var every = everySignal
-		var kept = 0 as Count
-		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: __Raw.addressOf(every), arg3: __Raw.addressOf(kept), arg4: linuxSignalMaskBytes)
-		let made = __Raw.syscall5(linuxSysClone, arg1: linuxCloneEnderFlags, arg2: 0, arg3: __Raw.wrappingAdd(hub, right: traceEnderOffset), arg4: 0, arg5: 0)
-		if made == 0 then __Raw.exitProcess(0)
-		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: __Raw.addressOf(kept), arg3: 0, arg4: linuxSignalMaskBytes)
-		exitBlocking()
-		if failed(made) then panic("the system refused the child that ends the wait for traced threads")
-	end 'traceEnderMade'
+	// The states of the taker, as the library's TraceTaker has them: none is there, one looks or is about to, and one is parked with nothing
+	// left to take as it last looked.
+	let traceTakerAbsent = 0 as Count
 
-	// traceEnderReaped reaps the child that ended the taker, by the taker that it was reported to or by the detach that made it, where the
-	// taker ended without it.
-	function traceEnderReaped(hub Count)
-		let ender = __Raw.loadWord(hub, offset: traceEnderOffset)
-		if ender == 0 then return
-		var waits = true
-		while waits 'reap'
-			waits = interrupted(__Raw.syscall4(linuxSysWait4, arg1: ender, arg2: 0, arg3: linuxWaitClones, arg4: noUsage))
-		end 'reap'
-		__Raw.storeRelease(hub, offset: traceEnderOffset, value: 0)
-	end 'traceEnderReaped'
+	let traceTakerLooking = 1 as Count
+
+	let traceTakerParked = 2 as Count
+
+	function traceTakerState(hub Count) returns Count
+		lock(hub, offset: traceLockOffset)
+		let runs = __Raw.loadWord(hub, offset: traceTakerRunsOffset) != unset
+		let entry = __Raw.loadWord(hub, offset: traceTakerEntryOffset)
+		let parked = entry != noEntry and usersCount(entry, users: entryWaitingOffset) != 0
+		unlock(hub, offset: traceLockOffset)
+		if parked then return traceTakerParked
+		return traceTakerLooking if runs else traceTakerAbsent
+	end 'traceTakerState'
 
 	// traceSeized is a PTRACE_SEIZE of a thread by the calling OS thread, with options, 0 or -errno. The thread's record is made first, so that
 	// no report of it finds none, and takes the place of what the hub kept of an id that was another's before. The kernel is asked without
@@ -672,7 +645,14 @@
 	// With held the thread is the sampler's from its record on (traceHeld), and never a trace's: a wait for the run that took it for a trace's
 	// would start the taker, and a taker that comes to the kernel once the thread has ended takes the end that the sampler holds back. No wait
 	// for a run has a report of such a thread to look for, so none is woken.
+	//
+	// What the taker's watch needs of the system is made first (interruptsReady): a refusal is the seize's to answer, since no wait has one
+	// to give.
 	function traceSeized(tid Count, options Count, held bool) returns Count
+		if not held 'watched'
+			let ready = interruptsReady()
+			if failed(ready) then return ready
+		end 'watched'
 		let hub = traceHubMade()
 		lock(hub, offset: traceLockOffset)
 		let traced = traceesLeft(linuxIdPid, id: tid)
@@ -723,6 +703,8 @@
 					if traceThreadOf(hub, tid: process, ended: false) != noTraceThread then left = process
 					traceProcessForgotten(hub, process: process, which: TraceForgets.all)
 				end 'over'
+				// The kernel tells of no detach, so every wait looks here whether it has a report still to come.
+				traceWaitersKicked(hub, target: everyTarget, untraced: false)
 			end 'detached' else 'runs'
 				__Raw.storeWord(record, offset: traceThreadUnreadOffset, value: traceRead)
 				__Raw.storeWord(record, offset: traceThreadStandsOffset, value: unset)
@@ -730,7 +712,6 @@
 		end 'letGo'
 		unlock(hub, offset: traceLockOffset)
 		if left != 0 and not isOwnChild(left) then traceLeaderHandedOn(left)
-		if not failed(answered) and request == linuxPtraceDetach then traceTakerStopped(hub, why: TraceStop.untraced)
 		return answered
 	end 'traceLetGo'
 
@@ -785,14 +766,12 @@
 		return false
 	end 'traceFollows'
 
-	// traceTraces is whether a trace of this process has a tracee left, by the hub's records.
+	// traceTraces is whether a trace of this process has a tracee left, by the hub's records, under its lock.
 	function traceTraces(hub Count) returns bool
-		lock(hub, offset: traceLockOffset)
 		var record = __Raw.loadWord(hub, offset: traceThreadsOffset)
 		while record != noTraceThread and (traceUnreadEnd(record) or __Raw.loadWord(record, offset: traceThreadHeldOffset) != unset) 'threads'
 			record = __Raw.loadWord(record, offset: traceNextOffset)
 		end 'threads'
-		unlock(hub, offset: traceLockOffset)
 		return record != noTraceThread
 	end 'traceTraces'
 
@@ -981,7 +960,6 @@
 		lock(hub, offset: traceLockOffset)
 		traceWaiterUnlisted(hub, waiter: waiter)
 		unlock(hub, offset: traceLockOffset)
-		traceWaitOver()
 	end 'traceRunUnlisted'
 
 	// traceRunTraced has the wait for a run look for its place on the hub's list again, now that a thread of its child is traced.
@@ -992,11 +970,6 @@
 		unlock(hub, offset: traceLockOffset)
 		runWaitKicked(wait)
 	end 'traceRunTraced'
-
-	// traceWaitOver ends the taker, which a wait that is over leaves in its call, where Scheduler.quiesce waits.
-	function traceWaitOver()
-		if __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedQuiesceWaiterOffset) != noGreen then traceUnwaited()
-	end 'traceWaitOver'
 
 	// traceRunKept is whether a thread that this process traces keeps the end of a run's child from its reaper (traceKeeps).
 	function traceRunKept(wait Count) returns bool
@@ -1046,37 +1019,18 @@
 	end 'traceIsOurs'
 #endif
 
-// traceUnwaited ends the taker of the reports of traced threads where nobody waits for one: it is in a call for no one, and Scheduler.quiesce
-// would wait for the call's end.
-function traceUnwaited()
-	#if os(Linux)
-		let hub = traceHub()
-		if hub != noTraceHub then traceTakerStopped(hub, why: TraceStop.unwaited)
-	#endif
-end 'traceUnwaited'
-
-// traceLingers is whether the taker is in a call for no one.
-function traceLingers() returns bool
-	#if os(Linux)
-		let hub = traceHub()
-		return hub != noTraceHub and __Raw.loadAcquire(hub, offset: traceTakerRunsOffset) != unset and traceStops(hub, why: TraceStop.unwaited)
-	#else
-		return false
-	#endif
-end 'traceLingers'
-
 // traceOver ends the taker for good and frees what it left, as main returns in an executable that counts its allocations.
 function traceOver()
 	#if os(Linux)
 		let hub = traceHub()
 		if hub == noTraceHub then return
-		// Stored under the mutex: a start of the taker that is under way has then said that the taker runs, which the look of
-		// traceTakerStopped finds, and a later one reads the word and starts none.
+		// Under the mutex: a start of the taker that was under way has then left the taker to be collected, and a later one reads the word
+		// and starts none. A taker that has no entry to be kicked by yet reads the word once it has.
 		mutexLock(hub, offset: traceMutexOffset)
 		__Raw.storeRelease(hub, offset: traceOverOffset, value: set)
-		mutexUnlock(hub, offset: traceMutexOffset)
-		traceTakerStopped(hub, why: TraceStop.over)
-		mutexLock(hub, offset: traceMutexOffset)
+		lock(hub, offset: traceLockOffset)
+		traceTakerKicked(hub)
+		unlock(hub, offset: traceLockOffset)
 		traceTakerCollected(hub)
 		mutexUnlock(hub, offset: traceMutexOffset)
 		lock(hub, offset: traceLockOffset)

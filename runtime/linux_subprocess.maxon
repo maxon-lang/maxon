@@ -281,7 +281,7 @@
 		at = storedDecimal(at, value: wordAt(run, offset: runTracedOffset))
 		__Raw.storeWord(arguments, offset: reaperMaskIndex * wordBytes, value: at)
 		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: 0, arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
-		at = storedDecimal(at, value: (wordAt(run, offset: runCloneMaskOffset) or wordAt(run, offset: runBlockedOffset)) and standardSignals)
+		at = storedDecimal(at, value: (programMask(run) or wordAt(run, offset: runBlockedOffset)) and standardSignals)
 		__Raw.storeWord(arguments, offset: reaperPathIndex * wordBytes, value: path)
 		for i in 0 upto argc 'arguments'
 			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperVectorIndex, right: i)), value: wordAt(vector, offset: wordsBytes(i)))
@@ -445,10 +445,18 @@
 		return wordAt(run, offset: runGivenMaskOffset) != everySignal
 	end 'givenMask'
 
-	// execMask is the mask that the child of a clone executes with: its cloner's, but a reaper's has the standard signals blocked too, since
-	// it is in the program's group until its child is there (jobLeft), and the reaper's child has the program's.
+	// programMask is the mask that the thread of a clone had, with SIGCHLD where this process was started with it blocked: every thread of the
+	// runtime lets that one through (setThreadIdentity), and a child is to have it as this process had, Go's msigrestore in the child.
+	function programMask(run Count) returns Count
+		let scheduler = schedulerOfThread()
+		let started = 0 as Count if scheduler == noScheduler else wordAt(scheduler, offset: schedStartBlockedOffset)
+		return wordAt(run, offset: runCloneMaskOffset) or (started and signalSetBit(linuxSigchld))
+	end 'programMask'
+
+	// execMask is the mask that the child of a clone executes with: its program's (programMask), but a reaper's has the standard signals
+	// blocked too, since it is in the program's group until its child is there (jobLeft), and the reaper's child has the program's.
 	function execMask(run Count, kind Count) returns Count
-		let mask = wordAt(run, offset: runCloneMaskOffset)
+		let mask = programMask(run)
 		return mask or standardSignals if kind == launchReaper else mask and wordAt(run, offset: runGivenMaskOffset)
 	end 'execMask'
 

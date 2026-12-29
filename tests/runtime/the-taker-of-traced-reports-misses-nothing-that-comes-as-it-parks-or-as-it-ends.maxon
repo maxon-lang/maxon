@@ -1,0 +1,241 @@
+// What takes the reports of traced threads is held between its last look at the kernel and its park, and between its word that it runs no more
+// and the end of its watch of SIGCHLD, while a report, a cancel, a detach, a quiesce, a new wait or the end of the traced waits comes. Each has
+// its answer once the taker goes on, and the taker ends once nobody waits. The rows without a hold are those of a taker at rest: a wait that
+// nothing else runs beside is no deadlock, and neither a thread that stands, nor a stop of a child that nothing traces, nor the ends of this
+// program's own children have it ask the kernel again and again.
+// with: runtime/members
+// with: runtime/tracees
+// with: runtime/untilkilled
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+// deadline-ms: 60000
+//> a wait that nothing else runs beside gets the stop: true
+//> a report as it parks: true
+//> two reports as it parks: true and true
+//> a cancel as it parks: 0
+//> a detach as it parks: true, the wait gave 0
+//> a detach of one of two as it parks: true, its wait gave 0, the other's stop comes: true
+//> a quiesce as it parks is answered
+//> the end of the traced waits as it parks: over
+//> a new wait as it ends gets the stop: true
+//> a detach as it ends: true
+//> a quiesce as it ends is answered
+//> the end of the traced waits as it ends: over
+//> at rest beside a stopped child that nothing traces: true, with no question asked: true
+//> the ends of the program's children ask no more than they are: true, and the stop comes: true
+
+#if os(Linux)
+	// How long a child of the first row runs before it stops itself: longer than this program takes to have nothing else to run.
+	let restsFirstNanos = (300 as Count) * nanosPerMilli
+
+	let ownChildren = 20 as Count
+
+	// waitHeld starts a wait for a child's report, and gives it once the taker is held at a hold.
+	function waitHeld(child Count, hold Count) returns Count
+		testHoldsChange(schedulerOfThread(), clear: 0, add: hold)
+		let waits = partySpawned(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
+		if not awaitHeld(hold) then panic("the taker of the reports was never held")
+		return waits
+	end 'waitHeld'
+
+	// takerHeldAtEnd has a wait for a child's report begin and end, and comes back once its taker is held at its end.
+	function takerHeldAtEnd(child Count)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldTakerEnds)
+		_ = cancelledAnswer(partyStarted(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false))
+		if not awaitHeld(testHoldTakerEnds) then panic("the taker of the reports was never held at its end")
+	end 'takerHeldAtEnd'
+
+	// takerLetGo ends a hold, whose taker goes on.
+	function takerLetGo(hold Count)
+		testHoldsChange(schedulerOfThread(), clear: hold, add: 0)
+		letHeldGo()
+	end 'takerLetGo'
+
+	function cancelledAnswer(waits Count) returns Count
+		partyCancel(waits)
+		return partyAnswered(waits, step: "a cancelled wait for a report")
+	end 'cancelledAnswer'
+
+	function answer(waits Count) returns Count
+		return partyAnswered(waits, step: "a wait for a report")
+	end 'answer'
+
+	// quietOnceLetGo is Scheduler.quiesce, whose wait ends the hold of the taker.
+	function quietOnceLetGo(hold Count)
+		let lets = partySpawned(__Raw.codeAddress("letsGoOnceQuiesced"), argument: hold, cancelled: false)
+		_ = schedQuiesce()
+		_ = partyAnswered(lets, step: "the end of the hold as quiesce waits")
+	end 'quietOnceLetGo'
+
+	function letsGoOnceQuiesced(hold Count) returns Count
+		watchUntil(__Raw.codeAddress("quiesceWaits"), argument: 0)
+		takerLetGo(hold)
+		return 0
+	end 'letsGoOnceQuiesced'
+
+	function quiesceWaits(_ Count) returns Count
+		let waiter = __Raw.loadAcquire(schedulerOfThread(), offset: schedQuiesceWaiterOffset)
+		return set if waiter != noGreen and waitsInPark(waiter) else unset
+	end 'quiesceWaits'
+
+	// overOnceLetGo has the traced waits end for good while the taker is held, and then begin anew for the next row.
+	function overOnceLetGo(hold Count)
+		let ends = partyStarted(__Raw.codeAddress("endsTracing"), argument: 0, cancelled: false)
+		takerLetGo(hold)
+		_ = partyAnswered(ends, step: "the end of the traced waits")
+	end 'overOnceLetGo'
+
+	function tracesAnew()
+		__Raw.storeRelease(traceHub(), offset: traceOverOffset, value: unset)
+	end 'tracesAnew'
+
+	// stopsItself is a child that nothing traces yet, which stops itself once this program has had time to rest.
+	function stopsItself() returns Count
+		let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+		if failed(child) then panic("the system refused a child: {errnoOf(child)}")
+		if child == 0 'child'
+			let pause = __Raw.frameBuffer(2 * wordBytes)
+			__Raw.storeWord(pause, offset: 0, value: 0)
+			__Raw.storeWord(pause, offset: wordBytes, value: restsFirstNanos)
+			_ = __Raw.syscall4(linuxSysPpoll, arg1: 0, arg2: 0, arg3: pause, arg4: 0)
+			_ = signalProcess(osProcessId(), signal: linuxSigstop)
+			while true 'untilKilled'
+				_ = __Raw.syscall4(linuxSysPpoll, arg1: 0, arg2: 0, arg3: 0, arg4: 0)
+			end 'untilKilled'
+		end 'child'
+		return child
+	end 'stopsItself'
+
+	// silentChild is a child of this program's that tells it of nothing as it ends, which waits until it is killed.
+	function silentChild() returns Count
+		let child = __Raw.syscall5(linuxSysClone, arg1: 0, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+		if failed(child) then panic("the system refused a child: {errnoOf(child)}")
+		if child == 0 'child'
+			while true 'untilKilled'
+				_ = __Raw.syscall4(linuxSysPpoll, arg1: 0, arg2: 0, arg3: 0, arg4: 0)
+			end 'untilKilled'
+		end 'child'
+		return child
+	end 'silentChild'
+
+	function reportsAsItParks()
+		let first = tracedChild()
+		let second = tracedChild()
+		let one = waitHeld(first, hold: testHoldTakerParks)
+		stoppedUnreported(first)
+		takerLetGo(testHoldTakerParks)
+		print("a report as it parks: {answer(one) == first}\n")
+		endedChild(first)
+		let third = tracedChild()
+		let two = waitHeld(second, hold: testHoldTakerParks)
+		let three = partyStarted(__Raw.codeAddress("awaitsReport"), argument: third, cancelled: false)
+		stoppedUnreported(second)
+		stoppedUnreported(third)
+		takerLetGo(testHoldTakerParks)
+		print("two reports as it parks: {answer(two) == second} and {answer(three) == third}\n")
+		endedChild(second)
+		endedChild(third)
+	end 'reportsAsItParks'
+
+	function endsOfWaitsAsItParks()
+		let child = tracedChild()
+		let cancelled = waitHeld(child, hold: testHoldTakerParks)
+		print("a cancel as it parks: {cancelledAnswer(cancelled)}\n")
+		takerLetGo(testHoldTakerParks)
+		awaitTakerEnded()
+		broughtToStop(child)
+		let detached = waitHeld(child, hold: testHoldTakerParks)
+		print("a detach as it parks: {letsGoOf(child)}, the wait gave {answer(detached)}\n")
+		takerLetGo(testHoldTakerParks)
+		awaitTakerEnded()
+		endedChild(child)
+		let one = tracedChild()
+		let other = tracedChild()
+		broughtToStop(one)
+		let ones = waitHeld(one, hold: testHoldTakerParks)
+		let others = partyStarted(__Raw.codeAddress("awaitsReport"), argument: other, cancelled: false)
+		print("a detach of one of two as it parks: {letsGoOf(one)}, its wait gave {answer(ones)}, ")
+		takerLetGo(testHoldTakerParks)
+		_ = signalProcess(other, signal: linuxSigstop)
+		print("the other's stop comes: {answer(others) == other}\n")
+		endedChild(one)
+		endedChild(other)
+	end 'endsOfWaitsAsItParks'
+
+	function endsOfAllAsItParks()
+		let child = tracedChild()
+		_ = cancelledAnswer(waitHeld(child, hold: testHoldTakerParks))
+		quietOnceLetGo(testHoldTakerParks)
+		print("a quiesce as it parks is answered\n")
+		awaitTakerEnded()
+		let waits = waitHeld(child, hold: testHoldTakerParks)
+		overOnceLetGo(testHoldTakerParks)
+		print("the end of the traced waits as it parks: over\n")
+		_ = cancelledAnswer(waits)
+		tracesAnew()
+		endedChild(child)
+	end 'endsOfAllAsItParks'
+
+	function whatComesAsItEnds()
+		let child = tracedChild()
+		takerHeldAtEnd(child)
+		let next = partyStarted(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
+		stoppedUnreported(child)
+		takerLetGo(testHoldTakerEnds)
+		print("a new wait as it ends gets the stop: {answer(next) == child}\n")
+		endedChild(child)
+		let gone = tracedChild()
+		broughtToStop(gone)
+		takerHeldAtEnd(gone)
+		print("a detach as it ends: {letsGoOf(gone)}\n")
+		takerLetGo(testHoldTakerEnds)
+		endedChild(gone)
+		let last = tracedChild()
+		takerHeldAtEnd(last)
+		quietOnceLetGo(testHoldTakerEnds)
+		print("a quiesce as it ends is answered\n")
+		takerHeldAtEnd(last)
+		overOnceLetGo(testHoldTakerEnds)
+		print("the end of the traced waits as it ends: over\n")
+		tracesAnew()
+		endedChild(last)
+	end 'whatComesAsItEnds'
+
+	function takerAtRest()
+		let child = tracedChild()
+		let silent = silentChild()
+		stoppedUnreported(silent)
+		let waits = waitHeld(child, hold: testHoldTakerParks)
+		let asked = traceWaitsMade(traceCountMade)
+		takerLetGo(testHoldTakerParks)
+		awaitParked(__Raw.loadWord(traceHub(), offset: traceTakerOffset))
+		print("at rest beside a stopped child that nothing traces: {heldQuietly()}, with no question asked: {traceWaitsMade(traceCountMade) == asked}\n")
+		for _ in 0 upto ownChildren 'children'
+			endedChild(testChild())
+		end 'children'
+		let more = __Raw.wrappingSub(traceWaitsMade(traceCountMade), right: asked)
+		_ = signalProcess(child, signal: linuxSigstop)
+		print("the ends of the program's children ask no more than they are: {more <= ownChildren}, and the stop comes: {answer(waits) == child}\n")
+		endedChild(silent)
+		endedChild(child)
+	end 'takerAtRest'
+#endif
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let alone = stopsItself()
+	if failed(traceSeized(alone, options: linuxPtraceExitKill, held: false)) then panic("the child cannot be traced")
+	print("a wait that nothing else runs beside gets the stop: {awaitsReport(alone) == alone}\n")
+	endedChild(alone)
+	reportsAsItParks()
+	endsOfWaitsAsItParks()
+	endsOfAllAsItParks()
+	whatComesAsItEnds()
+	takerAtRest()
+	awaitTakerEnded()
+	schedUnpinToken(pin)
+	return 0
+end 'main'

@@ -1,0 +1,40 @@
+// The first foreign library has SIGCHLD's default action from its worker's start on. Where a wait for a traced thread's report stands then,
+// which SIGCHLD wakes, the wait still gets the report, and the default action comes once nothing waits: a program that was started with the
+// signal ignored ignores it no more. The taker of the reports has made its last look before the worker starts, so that it
+// hears of the report by the signal alone.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// with: runtime/tracees
+// with: runtime/untilkilled
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> SIGCHLD ignored at the start: true
+//> the stop beside the worker was reported: true
+//> SIGCHLD ignored once nothing waits: false
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	_ = setAction(linuxSigchld, handler: signalIgnore, flags: noFlags)
+	print("SIGCHLD ignored at the start: {osInterruptIgnored(linuxSigchld)}\n")
+	let child = tracedChild()
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldTakerParks)
+	let waits = partySpawned(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
+	if not awaitHeld(testHoldTakerParks) then panic("the taker of the reports was never held")
+	testHoldsChange(schedulerOfThread(), clear: testHoldTakerParks, add: 0)
+	letHeldGo()
+	let worker = stayingWorker()
+	_ = signalProcess(child, signal: linuxSigstop)
+	print("the stop beside the worker was reported: {partyAnswered(waits, step: "the wait for the stop of a child") == child}\n")
+	awaitTakerEnded()
+	print("SIGCHLD ignored once nothing waits: {osInterruptIgnored(linuxSigchld)}\n")
+	foreignClose(worker)
+	endedChild(child)
+	schedUnpinToken(pin)
+	return 0
+end 'main'

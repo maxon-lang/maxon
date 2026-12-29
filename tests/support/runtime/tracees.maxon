@@ -1,0 +1,69 @@
+// What the tests of the waits for traced threads' reports share: a traced child of this program, its stop, and the waits and ends that a
+// party of a test makes (runtime/wakes). A test that names this file names the files below too.
+// with: runtime/untilkilled
+// with: runtime/wakes
+// with: runtime/watches
+
+#if os(Linux)
+	export let ptraceInterrupt = 0x4207 as Count
+
+	// tracedChild is a child that waits until it is killed, traced by the calling OS thread. It ends with its tracer.
+	export function tracedChild() returns Count
+		let child = testChild()
+		let seized = traceSeized(child, options: linuxPtraceExitKill, held: false)
+		if failed(seized) then panic("the child cannot be traced: {errnoOf(seized)}")
+		return child
+	end 'tracedChild'
+
+	// broughtToStop has a traced child stand at a stop whose report was read, from which alone it can be detached.
+	export function broughtToStop(child Count)
+		if traceRequest(ptraceInterrupt, a1: child, a2: 0, a3: 0) == 0 then panic("the child {child} takes no interrupt")
+		var status = 0 as Count
+		if traceAwaited(child, statusAddress: __Raw.addressOf(status), deadline: eventNoDeadline, looks: false, leaves: false, cancels: false) != child then panic("the child {child} did not stop")
+	end 'broughtToStop'
+
+	// stoppedUnreported stops a child from outside and comes back once the kernel holds its stop, which this leaves there.
+	export function stoppedUnreported(child Count)
+		_ = signalProcess(child, signal: linuxSigstop)
+		enterBlocking()
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: 0, arg4: linuxWaitStopped or linuxWaitNoWait or linuxWaitAll, arg5: noUsage)
+		exitBlocking()
+		if failed(answered) then panic("the stop of the child {child} cannot be awaited: {errnoOf(answered)}")
+	end 'stoppedUnreported'
+
+	// awaitsReport is a party's wait for a report of a traced child, which it leaves for the next wait, until a cancel.
+	export function awaitsReport(child Count) returns Count
+		var status = 0 as Count
+		return traceAwaited(child, statusAddress: __Raw.addressOf(status), deadline: eventNoDeadline, looks: false, leaves: true, cancels: true)
+	end 'awaitsReport'
+
+	export function letsGoOf(child Count) returns bool
+		return traceRequest(linuxPtraceDetach, a1: child, a2: 0, a3: 0) != 0
+	end 'letsGoOf'
+
+	// endsTracing is a party's end of the program's traced waits.
+	export function endsTracing(_ Count) returns Count
+		traceOver()
+		return 0
+	end 'endsTracing'
+
+	// awaitTakerEnded waits for the end of the last taker, which its caller knows to be coming.
+	export function awaitTakerEnded()
+		_ = partyAnswered(partySpawned(__Raw.codeAddress("collectsTaker"), argument: traceHub(), cancelled: false), step: "the end of the taker of the reports")
+	end 'awaitTakerEnded'
+
+	function collectsTaker(hub Count) returns Count
+		mutexLock(hub, offset: traceMutexOffset)
+		traceTakerCollected(hub)
+		mutexUnlock(hub, offset: traceMutexOffset)
+		return 0
+	end 'collectsTaker'
+
+	// endedChild ends a child of this program, traced or not, and takes its status. Its trace may have taken it first.
+	export function endedChild(child Count)
+		_ = osProcessSignal(child, signal: heldKillSignal)
+		enterBlocking()
+		_ = reaped(child, options: linuxWaitAll)
+		exitBlocking()
+	end 'endedChild'
+#endif

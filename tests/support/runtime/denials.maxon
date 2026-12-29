@@ -20,6 +20,9 @@
 
 	let seccompNewListener = 8 as Count
 
+	// The filter is put on every OS thread of the process, and so on each that comes later.
+	let seccompEveryThread = 1 as Count
+
 	// The instructions of a filter, struct sock_filter: a 16-bit code, how many instructions a jump passes over where it holds and
 	// where not, 8 bits each, and a 32-bit constant.
 	let filterLoad = 0x20 as Count
@@ -29,6 +32,8 @@
 	let filterJumpEqual = 0x15 as Count
 
 	let filterJumpAtLeast = 0x35 as Count
+
+	let filterJumpAnyBit = 0x45 as Count
 
 	let filterJumpElseOffset = 3 as Count
 
@@ -40,6 +45,18 @@
 
 	// What a filter reads, struct seccomp_data: the call's number and the low halves of its arguments, a word each from the first on.
 	let seccompNumberOffset = 0 as Count
+
+	// The architecture that the call's number is of, 32 bits, and the one of this program's calls.
+	let seccompArchitectureOffset = 4 as Count
+
+	#if arch(arm64)
+		let ownArchitecture = 0xC00000B7 as Count
+	#else
+		let ownArchitecture = 0xC000003E as Count
+	#endif
+
+	// CLONE_THREAD: the clone makes a thread of the process, and no process.
+	let cloneThread = 0x10000 as Count
 
 	let seccompFirstArgumentOffset = 16 as Count
 
@@ -146,6 +163,24 @@
 	export function callRefusedFrom(number Count, argument Count, value Count, errno Count)
 		_ = filteredByArgument(number, argument: headedBytes(seccompFirstArgumentOffset, count: argument, each: wordBytes), test: filterJumpAtLeast, constant: value, held: seccompErrno or errno, unheld: seccompAllow)
 	end 'callRefusedFrom'
+
+	// childrenRefused has the system refuse this process every child from now on, as at the limit of a user's processes, which binds no privileged
+	// user. The process gets threads as ever.
+	export function childrenRefused()
+		let program = alloc(filterInstructionBytes * childFilterInstructions)
+		filterInstruction(program, index: 0, code: filterLoad, constant: seccompArchitectureOffset)
+		filterInstruction(program, index: 1, code: filterJumpEqual, constant: ownArchitecture, passesOver: 4)
+		filterInstruction(program, index: 2, code: filterLoad, constant: seccompNumberOffset)
+		filterInstruction(program, index: 3, code: filterJumpEqual, constant: linuxSysClone, passesOver: 2)
+		filterInstruction(program, index: 4, code: filterLoad, constant: seccompFirstArgumentOffset)
+		filterInstruction(program, index: 5, code: filterJumpAnyBit, constant: cloneThread, passesOver: 1)
+		filterInstruction(program, index: 6, code: filterReturn, constant: seccompAllow)
+		filterInstruction(program, index: 7, code: filterReturn, constant: seccompErrno or linuxEagain)
+		let unfiltered = filterPut(program, instructions: childFilterInstructions, flags: seccompEveryThread)
+		if unfiltered != 0 then panic("the thread {unfiltered} took no filter of its calls")
+	end 'childrenRefused'
+
+	let childFilterInstructions = 8 as Count
 
 	// callRefusedBelow is callRefused of the calls whose second argument is below a value.
 	export function callRefusedBelow(number Count, secondArgument Count, errno Count)

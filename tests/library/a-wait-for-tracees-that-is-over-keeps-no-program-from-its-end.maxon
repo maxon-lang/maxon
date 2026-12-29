@@ -1,0 +1,35 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// A wait that its deadline ends while the traced program stands at its stop leaves nothing that waits on. Scheduler.quiesce, which waits
+// until nothing else runs, returns right after it, the next wait reads the stop that comes, and the program that traced returns from its
+// main right after such a wait once more. The traced program is one attached to whose shell has ended, since quiesce waits for the end of a
+// run's child too.
+//> nothing else runs, and nothing waits for a report true
+//> the next wait reads the stop that came true
+//> main returns right after a wait that found nothing
+
+function waitsInVain(tracee Tracee)
+	if tracee.trace.wait(nothingMs, target: TraceWaitTarget.thread(tracee.leader())).arrived() then panic("a thread that stands reported")
+end 'waitsInVain'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return attachedMain()
+	var tracee = attachedTracee(ShellThen.ends)
+	tracee.held(tracee.leader())
+	waitsInVain(tracee)
+	_ = Scheduler.quiesce()
+	print("nothing else runs, and nothing waits for a report {ProcessTrace.waitCounts().taker == TraceTaker.absent}\n")
+	waitsInVain(tracee)
+	tracee.ran(tracee.leader(), signal: 0)
+	tracee.held(tracee.leader())
+	print("the next wait reads the stop that came true\n")
+	print("main returns right after a wait that found nothing\n")
+	waitsInVain(tracee)
+	tracee.trace.close()
+	return 0
+end 'main'

@@ -152,17 +152,31 @@
 		return handler
 	end 'interruptHandlerAddress'
 
-	// hubMade is the hub, which the first watch makes, Go's sync.Once (doSlow) under the interrupts' mutex, which the caller holds. The
-	// handler and a thread that starts look at the word with no lock, so it holds the hub only once all of it is made.
+	// hubMade is the hub, which the first watch makes, Go's sync.Once (doSlow) under the interrupts' mutex, which the caller holds, or -errno
+	// where the system refuses what wakes it. The handler and a thread that starts look at the word with no lock, so it holds the hub only
+	// once all of it is made.
 	function hubMade(scheduler Count) returns Count
 		let hub = __Raw.loadWord(scheduler, offset: schedInterruptsOffset)
 		if hub != hubNone then return hub
 		let made = hubMake()
+		if failed(made) then return made
 		__Raw.storeRelease(scheduler, offset: schedInterruptsOffset, value: made)
 		return made
 	end 'hubMade'
 
-	// hubMake makes the hub's record and its entry with what the handler wakes it by.
+	#if os(Linux)
+		// interruptsReady makes the hub before a watch of the runtime's own, and gives 0, or -errno where the system refuses it.
+		function interruptsReady() returns Count
+			let scheduler = schedulerOf(__Raw.threadContext())
+			if __Raw.loadAcquire(scheduler, offset: schedInterruptsOffset) != hubNone then return 0
+			mutexLock(scheduler, offset: schedInterruptsLockOffset)
+			let hub = hubMade(scheduler)
+			mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
+			return hub if failed(hub) else 0
+		end 'interruptsReady'
+	#endif
+
+	// hubMake makes the hub's record and its entry with what the handler wakes it by, or gives -errno.
 	function hubMake() returns Count
 		let hub = keep(hubBytes)
 		#if os(macOS)
@@ -175,7 +189,11 @@
 			__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(ends, offset: wordBytes))
 			__Raw.storeWord(hub, offset: interruptEntryOffset, value: entryKey(entry))
 		#else
-			let entry = eventUserNew()
+			let entry = eventUserTried()
+			if failed(entry) 'refused'
+				unkeep(hub, bytes: hubBytes)
+				return entry
+			end 'refused'
 			__Raw.storeWord(hub, offset: interruptEntryOffset, value: entryKey(entry))
 			#if os(Windows)
 				__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedEventQueueOffset))
@@ -201,10 +219,16 @@
 	// parked for a last cancel to end the hub's green thread, which a new one may not wait beside on the hub's entry.
 	function osInterruptWatch(mask Count, record Count) returns Count
 		requireWatchable(mask)
+		return interruptWatchMade(mask, record: record)
+	end 'osInterruptWatch'
+
+	// interruptWatchMade is osInterruptWatch of a set that may name the runtime's own signals too, for the runtime itself.
+	function interruptWatchMade(mask Count, record Count) returns Count
 		_ = interruptHandlerAddress()
 		let scheduler = schedulerOf(__Raw.threadContext())
 		mutexLock(scheduler, offset: schedInterruptsLockOffset)
 		let hub = hubMade(scheduler)
+		if failed(hub) then panic("the system refused what interrupts wake the runtime by: os error {errnoOf(hub)}")
 		let watch = allocUncounted(sigWatchBytes)
 		__Raw.storeWord(watch, offset: sigWatchMaskOffset, value: mask)
 		__Raw.storeWord(watch, offset: sigWatchEntryOffset, value: eventKickedNew())
@@ -241,7 +265,7 @@
 		unlock(hub, offset: hubLockOffset)
 		mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
 		return watch
-	end 'osInterruptWatch'
+	end 'interruptWatchMade'
 
 	// recordListed names the watch in a posted record and lists it on its service's armed list, and says whether it did: a service
 	// that has ended lists none, and the record, which names nothing, is queued at once, cancelled, so its thunk drops what it holds.
@@ -351,6 +375,20 @@
 		function foundIgnored(action Count) returns bool
 			return __Raw.loadWord(action, offset: sigactionHandlerOffset) == signalIgnore
 		end 'foundIgnored'
+
+		// actionDefaulted gives a signal of the runtime's own its default action. While a watch has the signal, or its handler is kept, that is
+		// the action which the hub found and gives back: the handler stays the action. The interrupts' mutex keeps a first watch out, which
+		// would find the old action and install its handler between the look at the hub and the change.
+		function actionDefaulted(signal Count) returns bool
+			let scheduler = schedulerOf(__Raw.threadContext())
+			mutexLock(scheduler, offset: schedInterruptsLockOffset)
+			let hub = __Raw.loadWord(scheduler, offset: schedInterruptsOffset)
+			let watched = hub != hubNone and (__Raw.loadAcquire(hub, offset: interruptWatchedOffset) and signalBit(signal)) != 0
+			if watched then fillWords(__Raw.wrappingAdd(hub, right: signalSlot(hubActionsOffset, signal: signal, slotBytes: hubActionBytes)), bytes: hubActionBytes, word: signalDefault)
+			let defaulted = watched or setAction(signal, handler: signalDefault, flags: noFlags)
+			mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
+			return defaulted
+		end 'actionDefaulted'
 
 		// handlerStillKept is whether the handler of a signal is its action still, which the last cancel kept (handlerKept); the first
 		// watch after it takes it as it is, and the action found before it stays the one the hub keeps.

@@ -5,12 +5,12 @@
 // with: looks
 // with: traced_execs
 // with: library/traced_reports
-// One wait of the kernel's serves every trace of a program, and each trace takes the reports of its own program alone. A stop of the second
+// The kernel is asked for every trace of a program at once, and each trace takes the reports of its own program alone. A stop of the second
 // that comes first is left for the second's wait while the first waits for its own. The detach of the whole first program ends no wait,
 // since the second is still traced, and the second goes on to report. A trace that closes takes with it what it has not read, so that
 // another trace of the same program finds nothing, while the other's unread report stays.
 //> the first trace reads its own stop true, and the second its own true
-//> detached whole, the first leaves the wait of the second in the kernel true, which reports true
+//> detached whole, the first leaves the wait of the second true, which reports true
 //> closed, the third leaves nothing of its program to another trace true, and the second its stop true
 
 // unread asks a thread of a program to stop and returns once the report of it waits to be read.
@@ -29,14 +29,14 @@ function main() returns ExitCode
 	second.ran(second.leader(), signal: 0)
 	first.ran(first.leader(), signal: 0)
 	let threads = first.heldBut(Option.none)
-	_ = second.trace.wait(nothingMs, target: TraceWaitTarget.thread(second.leader()))
-	let waits = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+	let arrival = second.trace.reportArrival(TraceWaitTarget.thread(second.leader()))
+	let waits = reportsAwaited()
 	for thread in threads 'threads'
 		if not first.trace.detach(thread, signal: 0) then panic("the thread {thread} was not detached")
 	end 'threads'
-	print("detached whole, the first leaves the wait of the second in the kernel {waits and waitsForTracees() == 1}, ")
-	second.held(second.leader())
-	print("which reports true\n")
+	print("detached whole, the first leaves the wait of the second {waits and reportsAwaited() and not arrival.isComplete()}, ")
+	second.askedToStop(second.leader())
+	print("which reports {await arrival and second.ranUntil(sigstop) == second.leader()}\n")
 	second.ran(second.leader(), signal: 0)
 	var (thirdChild, third) = startedTracee()
 	unread(second)

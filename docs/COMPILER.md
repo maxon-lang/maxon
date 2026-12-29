@@ -7337,7 +7337,8 @@ an id that may be another process's:
   pending as the SIGCHLD that follows wakes it (`foreignServerLooked`), and it kills the worker while it has not waited for it. Where the
   reaper is gone nothing is killed. One that came to the reaper before its program's start of the worker was over is dropped (`foreignKillsForgotten`).
 - On Linux and **macOS** the program has SIGCHLD's default action from before its first worker on (`foreignRunStarted`). In a program that was
-  started with the signal ignored the system would reap the worker, or its reaper, as it ends.
+  started with the signal ignored the system would reap the worker, or its reaper, as it ends. While the runtime watches the signal itself, for
+  the reports of the threads that the program traces, its handler is the action, which reaps nothing either (`actionDefaulted`).
 
 The end that a call's wait finds first is the one it tells of: its own deadline if that passed first, else the ender. A worker that had ended by
 itself takes a signal too on Linux and macOS until it is waited for, so the call says `foreignEnded` only where the end has the code of the kill

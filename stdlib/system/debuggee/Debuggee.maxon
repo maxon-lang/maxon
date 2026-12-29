@@ -1166,13 +1166,30 @@ public type TraceSignal
 	end 'make'
 end 'TraceSignal'
 
-/// The waits of the kernel's that a process has made for its tracees' reports (`ProcessTrace.waitCounts`).
+/// What takes a process's reports from the kernel: there only while somebody waits for one, and parked while the kernel has none.
+export enum TraceTaker
+	absent
+	looking
+	parked
+
+	static function from(word RegisterWord) returns TraceTaker
+		return match word 'state'
+			0 gives TraceTaker.absent
+			1 gives TraceTaker.looking
+			2 gives TraceTaker.parked
+			default panic("the taker of the reports has no state {word}")
+		end 'state'
+	end 'from'
+end 'TraceTaker'
+
+/// The questions that a process has asked the kernel for its tracees' reports, and what asks them (`ProcessTrace.waitCounts`).
 export type TraceWaitCounts
 	export let made as RegisterWord
 	export let empty as RegisterWord
+	export let taker as TraceTaker
 
-	static function make(made RegisterWord, empty RegisterWord) returns TraceWaitCounts
-		return TraceWaitCounts{made: made, empty: empty}
+	static function make(made RegisterWord, empty RegisterWord, taker TraceTaker) returns TraceWaitCounts
+		return TraceWaitCounts{made: made, empty: empty, taker: taker}
 	end 'make'
 end 'TraceWaitCounts'
 
@@ -1260,11 +1277,12 @@ public type ProcessTrace
 		return traceHostCall(TraceHostVerb.awaitTracee, a0: self.scratch.addressOf(TraceStatusSlot), a1: budgetMs as RegisterWord, a2: waitedIdOf(target), a3: 1 if leaving else 0, a4: 0)
 	end 'awaited'
 
-	/// How many times this process has asked the kernel for a report of its tracees, and how many of those found none.
+	/// How many times this process has asked the kernel for a report of its tracees, how many of those found none, and what asks now.
 	export static function waitCounts() returns TraceWaitCounts
 		let made = traceHostCall(TraceHostVerb.waitsMade, a0: 0, a1: 0, a2: 0, a3: 0, a4: 0)
 		let empty = traceHostCall(TraceHostVerb.waitsMade, a0: 1, a1: 0, a2: 0, a3: 0, a4: 0)
-		return TraceWaitCounts.make(made, empty: empty)
+		let taker = traceHostCall(TraceHostVerb.waitsMade, a0: 2, a1: 0, a2: 0, a3: 0, a4: 0)
+		return TraceWaitCounts.make(made, empty: empty, taker: TraceTaker.from(taker))
 	end 'waitCounts'
 
 	function decodedReport(thread DebuggeeThreadId, waited RegisterWord) returns TraceReport

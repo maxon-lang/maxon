@@ -56,8 +56,10 @@
 	function setThreadIdentity(context Count)
 		__Raw.storeRelease(context, offset: contextThreadOffset, value: __Raw.syscall0(linuxSysGettid))
 		// A watched interrupt is let through too, as its watch let it through to the thread that made it (interrupts.maxon), and SIGPROF,
-		// Go's _SigUnblock: a thread that blocked it would take no sample, and would hand its mask to the children that it starts.
-		if not unblockSignals(((1 as Count) shl (linuxSigurg - 1)) or ((1 as Count) shl (linuxSigprof - 1)) or (interruptsWatched(context) shr 1)) 'refused'
+		// Go's _SigUnblock: a thread that blocked it would take no sample, and would hand its mask to the children that it starts. SIGCHLD
+		// is one of Go's too: the thread that a watch of it let it through to may end (endThread) while the taker of traced threads' reports
+		// waits for it. The children get back what the process was started with (programMask).
+		if not unblockSignals(signalSetBit(linuxSigurg) or signalSetBit(linuxSigprof) or signalSetBit(linuxSigchld) or (interruptsWatched(context) shr 1)) 'refused'
 			panic("cannot let the preemption signal through to a thread")
 		end 'refused'
 	end 'setThreadIdentity'
@@ -111,9 +113,9 @@
 		let eventQueue = __Raw.syscall1(linuxSysEpollCreate1, arg1: linuxEpollCloexec)
 		if failed(eventQueue) then panic("cannot make the event queue")
 		__Raw.storeWord(scheduler, offset: schedEventQueueOffset, value: eventQueue)
-		let breaker = newEventfd()
+		let breaker = eventfdRegistered(scheduler, key: eventBreakKey)
+		if failed(breaker) then panic("cannot make an eventfd")
 		__Raw.storeWord(scheduler, offset: schedEventBreakOffset, value: breaker)
-		registerEventfd(scheduler, fd: breaker, key: eventBreakKey)
 		let timer = __Raw.syscall2(linuxSysTimerfdCreate, arg1: linuxClockMonotonic, arg2: linuxTimerfdFlags)
 		if failed(timer) then panic("cannot make the event queue's wait timer")
 		__Raw.storeWord(scheduler, offset: schedWaitTimerOffset, value: timer)
@@ -134,27 +136,28 @@
 		if failed(armed) then panic("cannot arm the event queue's wait timer")
 	end 'eventTimerArm'
 
-	function newEventfd() returns Count
-		let fd = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
-		if failed(fd) then panic("cannot make an eventfd")
-		return fd
-	end 'newEventfd'
-
 	// register has the event queue report an fd with a key, for events of a mask, through an event in the running thread's
 	// block, and says whether it took the fd.
 	function register(scheduler Count, fd Count, key Count, events Count) returns bool
+		return not failed(registered(scheduler, fd: fd, key: key, events: events))
+	end 'register'
+
+	function registered(scheduler Count, fd Count, key Count, events Count) returns Count
 		let event = __Raw.wrappingAdd(threadBlock(__Raw.threadContext()), right: threadBlockClockOffset)
 		__Raw.storeWord32(event, offset: 0, value: events)
 		__Raw.storeWord(event, offset: linuxEpollEventDataOffset, value: key)
-		return not failed(__Raw.syscall4(linuxSysEpollCtl, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: linuxEpollCtlAdd, arg3: fd, arg4: event))
-	end 'register'
+		return __Raw.syscall4(linuxSysEpollCtl, arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: linuxEpollCtlAdd, arg3: fd, arg4: event)
+	end 'registered'
 
-	// registerEventfd has the event queue report an eventfd of its own readable with a key, for as long as it is readable.
-	function registerEventfd(scheduler Count, fd Count, key Count)
-		if not register(scheduler, fd: fd, key: key, events: linuxEpollIn) 'refused'
-			panic("cannot register an eventfd with the event queue")
-		end 'refused'
-	end 'registerEventfd'
+	// eventfdRegistered is an eventfd that the event queue reports with a key for as long as it is readable, or -errno.
+	function eventfdRegistered(scheduler Count, key Count) returns Count
+		let fd = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+		if failed(fd) then return fd
+		let taken = registered(scheduler, fd: fd, key: key, events: linuxEpollIn)
+		if not failed(taken) then return fd
+		closeFd(fd)
+		return taken
+	end 'eventfdRegistered'
 
 	let eventKeyOffset = linuxEpollEventDataOffset
 
@@ -246,11 +249,12 @@
 	end 'entryUnregister'
 
 	// entryUserNew gives a user event's entry an eventfd of its own, registered with the event queue, which entryUserFree
-	// closes.
-	function entryUserNew(scheduler Count, entry Count)
-		let fd = newEventfd()
+	// closes, and gives 0 or -errno. Nothing signals the eventfd before the entry holds it.
+	function entryUserNew(scheduler Count, entry Count) returns Count
+		let fd = eventfdRegistered(scheduler, key: entryKey(entry))
+		if failed(fd) then return fd
 		__Raw.storeWord(entry, offset: entryHandleOffset, value: fd)
-		registerEventfd(scheduler, fd: fd, key: entryKey(entry))
+		return 0
 	end 'entryUserNew'
 
 	function entryUserFree(scheduler Count, entry Count)

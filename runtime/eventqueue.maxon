@@ -259,15 +259,26 @@ end 'eventDeadline'
 // eventUserNew is a user event's event entry, which eventUserFree gives back.
 function eventUserNew() returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
-		let scheduler = schedulerOf(__Raw.threadContext())
-		let entry = entryTake(scheduler, kind: entryKindUser, handle: 0)
-		entryUserNew(scheduler, entry: entry)
+		let entry = eventUserTried()
+		if failed(entry) then panic("the system refused a user event of the runtime's: os error {errnoOf(entry)}")
 		return entry
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'eventUserNew'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// eventUserTried is eventUserNew that gives -errno where the system refuses what signals the entry.
+	function eventUserTried() returns Count
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let entry = entryTake(scheduler, kind: entryKindUser, handle: 0)
+		let made = entryUserNew(scheduler, entry: entry)
+		if not failed(made) then return entry
+		entryListed(scheduler, entry: entry)
+		return made
+	end 'eventUserTried'
+#endif
 
 // eventUserFree gives a user event's entry back. What signals it is closed only once no take is delivering an event of it: several takes
 // may be told of one signal, and one that is yet to read the eventfd would read whichever file has its number by then. Go's poll.FD closes
@@ -1685,7 +1696,8 @@ end 'tookBreak'
 	end 'cancelPending'
 
 	// entryUserNew has nothing to make: a user event is a packet posted to the port, keyed by its entry.
-	function entryUserNew(scheduler Count, entry Count)
+	function entryUserNew(scheduler Count, entry Count) returns Count
+		return 0
 	end 'entryUserNew'
 
 	function entryUserFree(scheduler Count, entry Count)

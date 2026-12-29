@@ -331,7 +331,7 @@
 			waits gives "\"$0\" attached & echo $!; wait"
 			ends gives "\"$0\" attached & echo $!"
 		end 'then'
-		var streaming = try StreamingSubprocess.spawn(Executable.path(shell), arguments: ["-c", script.clone(), own.path.clone()]) otherwise (e) 'unstarted'
+		var streaming = try StreamingSubprocess.spawnWithEnvironment(Executable.path(shell), arguments: ["-c", script.clone(), own.path.clone()], workingDirectory: WorkingDirectory.inherit, environment: unpreempted()) otherwise (e) 'unstarted'
 			panic("the shell did not start: {e.name}")
 		end 'unstarted'
 		var out = try ChildPump.of(streaming) otherwise panic("the shell's output has no pump")
@@ -369,7 +369,7 @@
 	// childThatIsReady starts this program as a child that nothing traces, and gives it with its id once it waits.
 	export function childThatIsReady() returns (StreamingSubprocess, Pid)
 		let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
-		var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: ["attached"]) otherwise (e) 'unstarted'
+		var child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(own), arguments: ["attached"], workingDirectory: WorkingDirectory.inherit, environment: unpreempted()) otherwise (e) 'unstarted'
 			panic("the child did not start: {e.name}")
 		end 'unstarted'
 		var out = try ChildPump.of(child) otherwise panic("the child's output has no pump")
@@ -413,9 +413,27 @@
 		return ids
 	end 'threadsOf'
 
-	// killed ends the program from outside, by a process that is neither it nor this one, once a wait of this program's is in the kernel.
+	// reportsAwaited is whether a wait of this program's for the threads that it traces comes to rest, with the kernel asked and no report there.
+	export function reportsAwaited() returns bool
+		return lookUntil(UnsignalledState.takerOfReports(takerIsParked), withinMs: boundMs)
+	end 'reportsAwaited'
+
+	function takerIsParked() returns bool
+		return ProcessTrace.waitCounts().taker == TraceTaker.parked
+	end 'takerIsParked'
+
+	// reportsUnawaited is whether nothing is left that asks the kernel for reports, now that no wait for one is made.
+	export function reportsUnawaited() returns bool
+		return lookUntil(UnsignalledState.takerOfReports(takerIsAbsent), withinMs: boundMs)
+	end 'reportsUnawaited'
+
+	function takerIsAbsent() returns bool
+		return ProcessTrace.waitCounts().taker == TraceTaker.absent
+	end 'takerIsAbsent'
+
+	// killed ends the program from outside, by a process that is neither it nor this one, once a wait of this program's is at rest.
 	export function killedOnceAwaited(pid Pid) returns bool
-		let awaited = lookUntil(UnsignalledState.traceesAwaited, withinMs: boundMs)
+		let awaited = reportsAwaited()
 		_ = try Subprocess.run(Executable.name("kill"), arguments: ["-KILL", "{pid}"], deadline: boundMs as WaitDeadlineMs) otherwise panic("kill did not run")
 		return awaited
 	end 'killedOnceAwaited'
@@ -450,25 +468,4 @@
 			stopped gives "stopped"
 		end 'report'
 	end 'lastSaid'
-
-	// Where a stat of /proc gives the signal that a process sends its parent as it ends, of the fields after its name.
-	let exitSignalField = 35 as Count
-
-	// silentChildren is this program's children, running or not collected, that end with no signal to it, as the one does that ends a wait
-	// for tracees. Every child of a run ends with one.
-	export function silentChildren() returns StringArray
-		var silent = StringArray.create(0)
-		for thread in threadsOf(Process.id()) 'threads'
-			let path = try FilePath.from("/proc/self/task/{thread}/children") otherwise panic("the children of {thread} have no path")
-			let listed = try File.readText(path) otherwise continue 'threads'
-			for child in listed.trim().split(" ") 'children'
-				if child.isEmpty() then continue 'children'
-				let stat = try FilePath.from("/proc/{child}/stat") otherwise panic("{child} is no process's id")
-				let text = try File.readText(stat) otherwise continue 'children'
-				let fields = (try text.split(")").last() otherwise panic("the stat of {child} closes no name")).trim().split(" ")
-				if (try fields.get(exitSignalField) otherwise panic("the stat of {child} is short")) == "0" then silent.push(child.clone())
-			end 'children'
-		end 'threads'
-		return silent
-	end 'silentChildren'
 #endif
