@@ -10,13 +10,14 @@ type FrameCase
 	var parts as ObjectParts
 	var bytes as ByteArray
 	var relocations as Relocations
+	var voided as VoidedPlaces
 
 	static function of(words FrameWords) returns FrameCase
 		var bytes = zeros(framesStart)
 		for word in words 'words'
 			target.pushU32(bytes, v: word)
 		end 'words'
-		return FrameCase{parts: ObjectParts.new(), bytes: bytes, relocations: Relocations.create(0)}
+		return FrameCase{parts: ObjectParts.new(), bytes: bytes, relocations: Relocations.create(0), voided: table.IntMap.new()}
 	end 'of'
 
 	function addSection(mutates self, name String, kind SectionKind, size Count) returns SectionIndex
@@ -44,7 +45,7 @@ type FrameCase
 		let first = parts.sections.count()
 		var steps = StepBudget.forMember(memberBytes)
 		let span = try target.spanWithin(target.wholeFile(bytes), at: framesStart, length: try bytes.count() - framesStart otherwise panic("frames test: a file of no section"), what: "the section") otherwise panic("frames test: the section past its file")
-		try addCallFrames(bytes, section: ".eh_frame", contents: span, relocations: relocations, parts: parts, steps: steps) otherwise (fault) 'damaged'
+		try addCallFrames(bytes, section: ".eh_frame", contents: span, relocations: relocations, voided: voided, parts: parts, steps: steps) otherwise (fault) 'damaged'
 			return memberRefusalText(MemberRefusal.damaged(fault))
 		end 'damaged'
 		if parts.refused() then return memberRefusalText(parts.refusal.clone().unwrap())
@@ -219,6 +220,22 @@ test 'an FDE that names no code of its own object is refused'
 	numbered.relocate(20, symbol: "one", kind: RelocationKind.sectionRelative32)
 	Expect.equal(numbered.cut(), expected: unbound)
 end 'an FDE that names no code of its own object is refused'
+
+test 'an FDE whose code address a linker has voided is left out'
+	var dropped = handCase(joinedWords([handShared, handFrame(16), handFrame(32)]))
+	dropped.voided.insert(20, value: true)
+	// What else the entry refers to goes with it.
+	dropped.relocate(24, symbol: "data")
+	dropped.relocate(36, symbol: "one")
+	Expect.equal(dropped.cut(), expected: "frameShared 0+12 any\nframeEntry 28+16 of .text.one, 8 pcRelative32/0 one@s1+0 4 itself, 4 behind32 .eh_frame@s4+0 0 itself")
+	var elsewhere = oneFrame()
+	elsewhere.voided.insert(24, value: true)
+	Expect.equal(elsewhere.cut(), expected: "unbound frame at 12 of .eh_frame")
+	var both = oneFrame()
+	both.voided.insert(20, value: true)
+	both.relocate(20, symbol: "one")
+	Expect.equal(both.cut().contains("frameEntry 12+16 of .text.one"), expected: true)
+end 'an FDE whose code address a linker has voided is left out'
 
 test 'the code address of an FDE lies in the section that it names, or where that ends'
 	for (addend, bound) in [(4, true), (68, true), (69, false), (3, false), (9223372036854775807, false), (-9223372036854775808, false)] as Array with CodeAddend 'addends'

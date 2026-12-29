@@ -5,7 +5,11 @@
 // The types of a section that are read beside the one of a symbol table.
 let elfSectionInactive = 0 as Count
 
+let elfSectionBytesHeld = 1 as Count
+
 let elfSectionSymbols = 2 as Count
+
+let elfSectionStrings = 3 as Count
 
 let elfSectionRelocations = 4 as Count
 
@@ -13,10 +17,11 @@ let elfSectionNote = 7 as Count
 
 let elfSectionNoBytes = 8 as Count
 
-// SHT_REL and SHT_CREL: relocations whose addends the relocated fields hold, and packed ones.
-let elfSectionBareRelocations = 9 as Count
+let elfSectionInitializers = 14 as Count
 
-let elfSectionPackedRelocations = 0x40000014 as Count
+let elfSectionTerminators = 15 as Count
+
+let elfSectionFirstInitializers = 16 as Count
 
 let elfSectionGroup = 17 as Count
 
@@ -24,6 +29,19 @@ let elfSectionGroup = 17 as Count
 let elfSectionWideIndexes = 18 as Count
 
 let elfWideIndexBytes = 4 as Count
+
+// SHT_GNU_SFRAME, call frames in a form of their own, which no unwinder here reads.
+let elfSectionShortFrames = 0x6FFFFFF4 as Count
+
+// SHT_X86_64_UNWIND, by which clang writes call frames. The number is x64's alone.
+let x64SectionCallFrames = 0x70000001 as Count
+
+// The tables of relocations in a form that is not read: SHT_REL, SHT_RELR, SHT_CREL and the number that it had first, SHT_ANDROID_REL,
+// SHT_ANDROID_RELA and SHT_ANDROID_RELR.
+let elfUnreadRelocations = [9 as Count, 19, 0x40000014, 0x4000000F, 0x60000001, 0x60000002, 0x6FFFFF00]
+
+// SHT_AARCH64_AUTH_RELR, one more of them. The number is arm64's alone.
+let arm64UnreadRelocations = 0x70000004 as Count
 
 // The flags of a section that are read.
 let elfFlagWritable = 0x1 as Count
@@ -33,6 +51,9 @@ let elfFlagLoaded = 0x2 as Count
 let elfFlagExecutes = 0x4 as Count
 
 let elfFlagLinkOrder = 0x80 as Count
+
+// SHF_OS_NONCONFORMING: a linker that does not know the section is to refuse its object.
+let elfFlagUnderstood = 0x100 as Count
 
 let elfFlagThreadLocal = 0x400 as Count
 
@@ -69,6 +90,8 @@ let elfSymbolThreadLocal = 6 as Count
 let elfLinkTimePrefix = ".gnu.lto_"
 
 let elfCallFrames = ".eh_frame"
+
+let elfShortFrames = ".sframe"
 
 let elfStackNote = ".note.GNU-stack"
 
@@ -219,7 +242,7 @@ function elfDefinedNames(file ByteArray, image target.FileSpan, arch ast.TargetA
 	var names = DefinedNames.create(0)
 	for i in 1 upto object.symbolCount() 'symbols'
 		let symbol = try object.symbolAt(file, index: i)
-		if symbol.binding == elfSymbolLocal then continue 'symbols'
+		if (try elfReachOf(symbol)) == ElfReach.own then continue 'symbols'
 		var rank as DefinitionRank
 		match try elfSymbolHomeOf(file, object: object, index: i, symbol: symbol, arch: arch) 'home'
 			undefined then continue 'symbols'
@@ -247,29 +270,67 @@ function readElfObject(file ByteArray, image target.FileSpan, arch ast.TargetArc
 	return parts.finished(arch)
 end 'readElfObject'
 
+// ElfReach is who sees a symbol's name, by its binding: its own object alone, or the link, for which a weak definition yields.
+enum ElfReach
+	own
+	link
+	weakly
+end 'ElfReach'
+
+function elfReachOf(symbol ElfSymbol) returns ElfReach throws target.FieldError
+	if symbol.binding == elfSymbolLocal then return ElfReach.own
+	if symbol.binding == elfSymbolWeak then return ElfReach.weakly
+	if symbol.binding == elfSymbolGlobal or symbol.binding == elfSymbolUnique then return ElfReach.link
+	throw target.FieldError.impossible("a symbol's binding", at: symbol.at)
+end 'elfReachOf'
+
 // readElfParts reads a member up to the first reason to refuse it.
 function readElfParts(file ByteArray, object ElfObject, arch ast.TargetArch, mutates parts ObjectParts, mutates names NameBudget) throws target.FieldError
 	var steps = StepBudget.forMember(object.image.length)
-	try steps.charge(object.table.sections.count(), at: object.image.start)
-	try readElfSections(file, object: object, parts: parts, names: names, steps: steps)
+	let roles = try readElfSections(file, object: object, arch: arch, parts: parts, names: names, steps: steps)
 	if parts.refused() then return
 	try readElfSymbols(file, object: object, arch: arch, parts: parts, names: names, steps: steps)
 	if parts.refused() then return
 	try readElfGroups(file, object: object, parts: parts, names: names, steps: steps)
-	try readElfRelocations(file, object: object, arch: arch, parts: parts, steps: steps)
+	let tables = try elfRelocationTablesOf(object, roles: roles, arch: arch, parts: parts, steps: steps)
 	if parts.refused() then return
-	try readElfCallFrames(file, object: object, parts: parts, steps: steps)
+	try readElfRelocations(file, object: object, roles: roles, tables: tables, arch: arch, parts: parts, steps: steps)
 end 'readElfParts'
 
-// isLoadedElf is whether a section is of the image. A note is read by a loader or a debugger, of whose images this is none.
-function isLoadedElf(section ElfSection) returns bool
-	return section.kind != elfSectionInactive and section.kind != elfSectionNote and (section.flags and elfFlagLoaded) != 0 and (section.flags and elfFlagExcluded) == 0
-end 'isLoadedElf'
+// ElfRole is what a section is to a link.
+enum ElfRole
+	// Its bytes are the image's.
+	loaded
+	// Its entries become sections of their own.
+	callFrames
+	// Bytes that no image holds, whose relocations nobody needs.
+	unloaded
+	// A table of the object itself, or a note that says that it is loaded, neither of which has relocations.
+	unrelocated
+	// Relocations in a form that is not read.
+	unreadRelocations
+	// A type that is not known, of a section that may say something of what is loaded.
+	unknown
+end 'ElfRole'
 
-// isElfCallFrames is whether a section is of call frames, whose entries become sections of their own.
-function isElfCallFrames(name String, section ElfSection) returns bool
-	return name == elfCallFrames and isLoadedElf(section)
-end 'isElfCallFrames'
+typealias ElfRoles = Array with ElfRole
+
+// elfRoleOf decides once for every reader of a section what it is, by its type, its flags and its name. A type that is not known
+// is passed over only where the section is not loaded and tells of no other.
+function elfRoleOf(name String, section ElfSection, arch ast.TargetArch) returns ElfRole
+	let isLoaded = (section.flags and elfFlagLoaded) != 0
+	let kind = section.kind
+	if elfUnreadRelocations.contains(kind) or (kind == arm64UnreadRelocations and arch == ast.TargetArch.arm64) then return ElfRole.unreadRelocations
+	if [elfSectionInactive, elfSectionSymbols, elfSectionStrings, elfSectionRelocations, elfSectionGroup, elfSectionWideIndexes].contains(kind) then return ElfRole.unrelocated
+	if kind == elfSectionNote then return ElfRole.unrelocated if isLoaded else ElfRole.unloaded
+	if kind == elfSectionShortFrames then return ElfRole.unloaded
+	let holdsBytes = [elfSectionBytesHeld, elfSectionNoBytes, elfSectionInitializers, elfSectionTerminators, elfSectionFirstInitializers].contains(kind)
+	if not holdsBytes and not (kind == x64SectionCallFrames and arch == ast.TargetArch.x64) 'unknown'
+		return ElfRole.unknown if isLoaded or section.info != 0 or (section.flags and elfFlagUnderstood) != 0 else ElfRole.unloaded
+	end 'unknown'
+	if not isLoaded or (section.flags and elfFlagExcluded) != 0 or name == elfShortFrames then return ElfRole.unloaded
+	return ElfRole.callFrames if name == elfCallFrames else ElfRole.loaded
+end 'elfRoleOf'
 
 // elfFamilyOf is the family of a section. A name that is an identifier of C has no `.`, so it is the whole of its family, whose start
 // and end C can ask for.
@@ -279,8 +340,8 @@ function elfFamilyOf(name String) returns String
 	return ".init_array" if family == ".preinit_array" else family
 end 'elfFamilyOf'
 
-function elfKindOf(name String, family String, section ElfSection) returns SectionKind
-	if not isLoadedElf(section) or name == elfCallFrames or family == ".sframe" then return SectionKind.discarded
+// elfKindOf is the kind of a section that is loaded.
+function elfKindOf(family String, section ElfSection) returns SectionKind
 	if (section.flags and elfFlagThreadLocal) != 0 then return SectionKind.threadLocal
 	if family == ".init_array" then return SectionKind.initializers
 	if family == ".ctors" then return SectionKind.reversedInitializers
@@ -327,14 +388,21 @@ function elfPriorityOf(name String, family String) returns Count
 	return said if said <= elfPriorityMost else elfPriorityUnsaid
 end 'elfPriorityOf'
 
-// elfSectionRefusalOf is why the object of a section is refused, none where the section is taken.
-function elfSectionRefusalOf(name String, kind SectionKind, section ElfSection) returns Option with MemberRefusal
+// elfSectionRefusalOf is why the object of a section is refused, none where the section is taken or passed over.
+function elfSectionRefusalOf(name String, role ElfRole, section ElfSection) returns Option with MemberRefusal
 	if name == elfStackNote and (section.flags and elfFlagExecutes) != 0 then return Option.some(MemberRefusal.executableStack)
-	if kind == SectionKind.discarded and not isElfCallFrames(name, section: section) then return Option.none
+	match role 'role'
+		loaded or
+		callFrames then break
+		unknown then return Option.some(MemberRefusal.unknownSection(section.kind, section: name.clone()))
+		unloaded or
+		unrelocated or
+		unreadRelocations then return Option.none
+	end 'role'
 	if (section.flags and elfFlagCompressed) != 0 then return Option.some(MemberRefusal.compressedContents(name.clone()))
-	if kind == SectionKind.threadLocal then return Option.some(MemberRefusal.threadLocal(name.clone()))
+	if (section.flags and elfFlagThreadLocal) != 0 then return Option.some(MemberRefusal.threadLocal(name.clone()))
+	if (section.flags and elfFlagExecutes) != 0 and (section.flags and elfFlagWritable) != 0 then return Option.some(MemberRefusal.writableCode(name.clone()))
 	if name == ".init" or name == ".fini" then return Option.some(MemberRefusal.startFragment(name.clone()))
-	if kind == SectionKind.code and (section.flags and elfFlagWritable) != 0 then return Option.some(MemberRefusal.writableCode(name.clone()))
 	return Option.none
 end 'elfSectionRefusalOf'
 
@@ -345,33 +413,50 @@ function elfAlignmentOf(said Count, what String, at Count) returns Count throws 
 	return said
 end 'elfAlignmentOf'
 
-function elfContentsOf(name String, kind SectionKind, section ElfSection, image target.FileSpan, mutates steps StepBudget) returns Option with target.FileSpan throws target.FieldError
+// isUnfilled is whether a section without bytes in the file is of a kind that holds some.
+function isUnfilled(role ElfRole, kind SectionKind) returns bool
+	return match role 'role'
+		callFrames gives true
+		loaded gives kind != SectionKind.zero
+		unloaded or
+		unrelocated or
+		unreadRelocations or
+		unknown gives false
+	end 'role'
+end 'isUnfilled'
+
+function elfContentsOf(role ElfRole, kind SectionKind, section ElfSection, image target.FileSpan, mutates steps StepBudget) returns Option with target.FileSpan throws target.FieldError
 	if section.kind == elfSectionInactive then return Option.none
-	if section.kind == elfSectionNoBytes 'unfilled'
-		let isHeld = isElfCallFrames(name, section: section) or (kind != SectionKind.zero and kind != SectionKind.discarded)
-		if section.size > 0 and isHeld then throw target.FieldError.impossible(unfilledSection, at: section.at)
+	if section.kind == elfSectionNoBytes 'empty'
+		if section.size > 0 and isUnfilled(role, kind: kind) then throw target.FieldError.impossible(unfilledSection, at: section.at)
 		return Option.none
-	end 'unfilled'
+	end 'empty'
 	try steps.charge(section.size, at: section.at)
 	return Option.some(try target.spanWithin(image, at: section.offset, length: section.size, what: "a section's bytes"))
 end 'elfContentsOf'
 
-function readElfSections(file ByteArray, object ElfObject, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
+// readElfSections takes each section into the model, those that no image holds as discarded ones, and says what each is to the link.
+function readElfSections(file ByteArray, object ElfObject, arch ast.TargetArch, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) returns ElfRoles throws target.FieldError
+	var roles = ElfRoles.create(0)
 	for i in 1 upto object.table.sections.count() 'sections'
 		let section = table.itemAt(object.table.sections, at: i)
+		try steps.charge(1, at: section.at)
 		let name = try elfSectionName(file, image: object.image, table: object.table, section: section, budget: names)
-		let family = elfFamilyOf(name)
-		let kind = elfKindOf(name, family: family, section: section)
-		match elfSectionRefusalOf(name, kind: kind, section: section) 'refusal'
+		let role = elfRoleOf(name, section: section, arch: arch)
+		match elfSectionRefusalOf(name, role: role, section: section) 'refusal'
 			some(why) then parts.refuse(why.clone())
 			none then break
 		end 'refusal'
-		if parts.refused() then return
+		if parts.refused() then return roles
+		let family = elfFamilyOf(name)
+		let kind = elfKindOf(family, section: section) if role == ElfRole.loaded else SectionKind.discarded
 		let alignment = try elfAlignmentOf(section.alignment, what: "a section's alignment", at: section.at)
-		let contents = try elfContentsOf(name, kind: kind, section: section, image: object.image, steps: steps)
-		let isKept = runsUnasked(kind) or (kind != SectionKind.discarded and (section.flags and elfFlagRetained) != 0)
+		let contents = try elfContentsOf(role, kind: kind, section: section, image: object.image, steps: steps)
+		let isKept = role == ElfRole.loaded and (runsUnasked(kind) or (section.flags and elfFlagRetained) != 0)
 		parts.sections.push(ObjectSection.make(name.clone(), family: family.clone(), orderKey: elfOrderKeyOf(name, family: family), kind: kind, alignment: alignment, size: section.size, contents: contents, isKept: isKept))
+		roles.push(role)
 	end 'sections'
+	return roles
 end 'readElfSections'
 
 function readElfSymbols(file ByteArray, object ElfObject, arch ast.TargetArch, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
@@ -409,50 +494,49 @@ function elfModelNameOf(file ByteArray, object ElfObject, symbol ElfSymbol, home
 end 'elfModelNameOf'
 
 function elfBindingOf(symbol ElfSymbol, home ElfSymbolHome, name String, parts ObjectParts) returns Bound throws target.FieldError
-	if symbol.binding != elfSymbolLocal then try requireElfLinkName(name, at: symbol.at)
-	return match home 'home'
-		undefined gives Bound.bound(try elfUndefinedBinding(symbol))
-		absolute gives try elfPlacedBinding(symbol, place: SymbolPlace.absolute(symbol.value), name: name)
-		common gives try elfCommonBinding(symbol, name: name)
-		section(index) gives try elfPlacedBinding(symbol, place: try elfPlaceIn(index, symbol: symbol, parts: parts), name: name)
-	end 'home'
-end 'elfBindingOf'
-
-function elfPlaceIn(section SectionIndex, symbol ElfSymbol, parts ObjectParts) returns SymbolPlace throws target.FieldError
-	if symbol.value > table.itemAt(parts.sections, at: section as Count).size then throw target.FieldError.impossible("a symbol past its section", at: symbol.at)
-	return SymbolPlace.inSection(section, at: symbol.value as SectionOffset)
-end 'elfPlaceIn'
-
-function elfPlacedBinding(symbol ElfSymbol, consumes place SymbolPlace, name String) returns Bound throws target.FieldError
+	let reach = try elfReachOf(symbol)
+	if reach != ElfReach.own then try requireElfLinkName(name, at: symbol.at)
 	if symbol.kind == elfSymbolThreadLocal then return Bound.refused(MemberRefusal.threadLocal(name.clone()))
 	if symbol.kind == elfSymbolResolved then return Bound.refused(MemberRefusal.indirectFunction(name.clone()))
 	let known = [elfSymbolNoType, elfSymbolObject, elfSymbolFunction, elfSymbolSection, elfSymbolFile, elfSymbolCommon]
 	if not known.contains(symbol.kind) then throw target.FieldError.impossible("a symbol's type", at: symbol.at)
-	if symbol.binding == elfSymbolLocal then return Bound.bound(SymbolBinding.local(place))
-	if symbol.binding == elfSymbolWeak then return Bound.bound(SymbolBinding.weak(place))
-	if symbol.binding == elfSymbolGlobal or symbol.binding == elfSymbolUnique then return Bound.bound(SymbolBinding.strong(place))
-	throw unknownElfBinding(symbol)
+	return match home 'home'
+		undefined gives Bound.bound(try elfUndefinedBinding(reach, at: symbol.at))
+		absolute gives Bound.bound(elfPlacedBinding(reach, place: SymbolPlace.absolute(symbol.value)))
+		common gives Bound.bound(try elfCommonBinding(symbol, reach: reach))
+		section(index) gives elfBindingIn(index, symbol: symbol, reach: reach, name: name, parts: parts)
+	end 'home'
+end 'elfBindingOf'
+
+// elfBindingIn binds a symbol to its place in a section, which GNU's assembler lets stand before the section or past it.
+function elfBindingIn(section SectionIndex, symbol ElfSymbol, reach ElfReach, name String, parts ObjectParts) returns Bound
+	let held = table.itemAt(parts.sections, at: section as Count)
+	if symbol.value > held.size then return Bound.refused(MemberRefusal.symbolOutside(name.clone(), section: held.name.clone()))
+	return Bound.bound(elfPlacedBinding(reach, place: SymbolPlace.inSection(section, at: symbol.value as SectionOffset)))
+end 'elfBindingIn'
+
+function elfPlacedBinding(reach ElfReach, consumes place SymbolPlace) returns SymbolBinding
+	return match reach 'reach'
+		own gives SymbolBinding.local(place)
+		link gives SymbolBinding.strong(place)
+		weakly gives SymbolBinding.weak(place)
+	end 'reach'
 end 'elfPlacedBinding'
 
-function elfCommonBinding(symbol ElfSymbol, name String) returns Bound throws target.FieldError
-	if symbol.kind == elfSymbolThreadLocal then return Bound.refused(MemberRefusal.threadLocal(name.clone()))
-	if symbol.binding == elfSymbolLocal then throw target.FieldError.impossible("a common symbol of one object", at: symbol.at)
-	if symbol.binding != elfSymbolWeak and symbol.binding != elfSymbolGlobal and symbol.binding != elfSymbolUnique then throw unknownElfBinding(symbol)
-	return Bound.bound(SymbolBinding.common(symbol.size, alignment: try elfAlignmentOf(symbol.value, what: "a common symbol's alignment", at: symbol.at)))
+function elfCommonBinding(symbol ElfSymbol, reach ElfReach) returns SymbolBinding throws target.FieldError
+	if reach == ElfReach.own then throw target.FieldError.impossible("a common symbol of one object", at: symbol.at)
+	return SymbolBinding.common(symbol.size, alignment: try elfAlignmentOf(symbol.value, what: "a common symbol's alignment", at: symbol.at))
 end 'elfCommonBinding'
 
 // elfUndefinedBinding is what a symbol that its object does not define stands for: a weak one is an address of zero where no
 // member defines it, and is searched for in no library.
-function elfUndefinedBinding(symbol ElfSymbol) returns SymbolBinding throws target.FieldError
-	if symbol.binding == elfSymbolWeak then return SymbolBinding.weakExternal(Option.none, search: WeakSearch.noLibrary)
-	if symbol.binding == elfSymbolGlobal or symbol.binding == elfSymbolUnique then return SymbolBinding.undefined
-	if symbol.binding == elfSymbolLocal then throw target.FieldError.impossible("a symbol of one object that it does not define", at: symbol.at)
-	throw unknownElfBinding(symbol)
+function elfUndefinedBinding(reach ElfReach, at Count) returns SymbolBinding throws target.FieldError
+	return match reach 'reach'
+		own throws target.FieldError.impossible("a symbol of one object that it does not define", at: at)
+		link gives SymbolBinding.undefined
+		weakly gives SymbolBinding.weakExternal(Option.none, search: WeakSearch.noLibrary)
+	end 'reach'
 end 'elfUndefinedBinding'
-
-function unknownElfBinding(symbol ElfSymbol) returns target.FieldError
-	return target.FieldError.impossible("a symbol's binding", at: symbol.at)
-end 'unknownElfBinding'
 
 // readElfGroups makes a group of each COMDAT group, and one of each section that goes where another goes.
 function readElfGroups(file ByteArray, object ElfObject, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
@@ -482,10 +566,10 @@ function readElfGroup(file ByteArray, object ElfObject, section ElfSection, muta
 	try steps.charge(count, at: section.at)
 	if not object.hasSymbolTable(section.link) then throw target.FieldError.impossible("the name of a group", at: section.at)
 	let signature = try parts.symbols.get(section.info) otherwise throw target.FieldError.impossible("the name of a group", at: section.at)
-	let name = signature.name.clone()
-	if name.byteLength() == 0 then throw target.FieldError.impossible("the name of a group", at: section.at)
+	if signature.name.byteLength() == 0 then throw target.FieldError.impossible("the name of a group", at: section.at)
 	// Many groups may name one symbol.
-	try names.charge(name, at: section.at)
+	try names.charge(signature.name, at: section.at)
+	let name = signature.name.clone()
 	var sections = SectionIndices.create(0)
 	for i in 1 upto count 'members'
 		let number = try littleWithin(file, span: try target.entryWithin(words, index: i, entryBytes: elfGroupWordBytes, what: what), at: 0, width: target.u32FieldBytes, what: what)
@@ -497,39 +581,109 @@ function readElfGroup(file ByteArray, object ElfObject, section ElfSection, muta
 	if not sections.isEmpty() then parts.groups.push(ObjectGroup.make(Selection.any, leader: GroupLeader.name(name), sections: sections))
 end 'readElfGroup'
 
-// readElfRelocations gives each section that an image holds, and each of call frames, its relocations.
-function readElfRelocations(file ByteArray, object ElfObject, arch ast.TargetArch, mutates parts ObjectParts, mutates steps StepBudget) throws target.FieldError
-	var relocated = table.IntMap.new() as table.IntMap with bool
+// ElfRelocationTables is the header of the table of a section's relocations, by the section's place in the model.
+typealias ElfRelocationTables = table.IntMap with Count
+
+// elfRelocationTablesOf are the tables of the sections whose relocations a link needs. One of another section that has any is passed
+// over, and one of a section that can have none would leave what it relocates as it is.
+function elfRelocationTablesOf(object ElfObject, roles ElfRoles, arch ast.TargetArch, mutates parts ObjectParts, mutates steps StepBudget) returns ElfRelocationTables throws target.FieldError
+	var tables = table.IntMap.new() as ElfRelocationTables
 	for i in 1 upto object.table.sections.count() 'tables'
 		let header = table.itemAt(object.table.sections, at: i)
-		let isUnread = header.kind == elfSectionBareRelocations or header.kind == elfSectionPackedRelocations
+		try steps.charge(1, at: header.at)
+		let isUnread = table.itemAt(roles, at: i - 1) == ElfRole.unreadRelocations
 		if header.kind != elfSectionRelocations and not isUnread then continue 'tables'
-		let at = (try elfModelSectionOf(object, number: header.info, what: "the section of a table of relocations", at: header.at)) as Count
-		var section = table.itemAt(parts.sections, at: at).clone()
-		if section.kind == SectionKind.discarded and not isElfCallFrames(section.name, section: table.itemAt(object.table.sections, at: header.info)) then continue 'tables'
+		// A form that relocates the image as a whole names no section.
+		if isUnread and header.info == 0 'whole'
+			parts.refuse(MemberRefusal.unreadRelocations(table.itemAt(parts.sections, at: i - 1).name.clone()))
+			return tables
+		end 'whole'
+		let what = "the section of a table of relocations"
+		let at = (try elfModelSectionOf(object, number: header.info, what: what, at: header.at)) as Count
+		match table.itemAt(roles, at: at) 'role'
+			loaded or
+			callFrames then break
+			unloaded then continue 'tables'
+			unrelocated or
+			unreadRelocations or
+			unknown then throw target.FieldError.impossible(what, at: header.at)
+		end 'role'
 		if isUnread 'unread'
-			parts.refuse(MemberRefusal.unreadRelocations(section.name.clone()))
-			return
+			parts.refuse(MemberRefusal.unreadRelocations(table.itemAt(parts.sections, at: at).name.clone()))
+			return tables
 		end 'unread'
-		if relocated.has(at) then throw target.FieldError.impossible("two tables of the relocations of one section", at: header.at)
-		relocated.insert(at, value: true)
-		let entries = try elfRelocationTableOf(object, header: header, steps: steps)
-		var relocations = Relocations.create(0)
-		for n in 0 upto entries.length / target.elfRelocationBytes 'relocations'
-			let entry = try target.entryWithin(entries, index: n, entryBytes: target.elfRelocationBytes, what: "a relocation")
-			let read = try elfRelocationOf(try ElfRelocation.read(file, entry: entry), section: section, arch: arch, parts: parts)
-			if not read.isSome() then continue 'relocations'
-			match read.unwrap() 'relocation'
-				placed(relocation) then relocations.push(relocation.clone())
-				refused(why) then parts.refuse(why.clone())
-			end 'relocation'
-			if parts.refused() then return
-		end 'relocations'
-		try orderApart(relocations, at: header.at)
-		section.relocations = relocations
-		table.setItemAt(parts.sections, at: at, value: section)
+		if tables.has(at) then throw target.FieldError.impossible("two tables of the relocations of one section", at: header.at)
+		tables.insert(at, value: i)
 	end 'tables'
+	return tables
+end 'elfRelocationTablesOf'
+
+// readElfRelocations gives each loaded section its relocations, and cuts the entries of each section of call frames into sections of
+// their own, which take its relocations along.
+function readElfRelocations(file ByteArray, object ElfObject, roles ElfRoles, tables ElfRelocationTables, arch ast.TargetArch, mutates parts ObjectParts, mutates steps StepBudget) throws target.FieldError
+	for (i, role) in roles.enumerated() 'sections'
+		let at = i as Count
+		match role 'role'
+			loaded or
+			callFrames then break
+			unloaded or
+			unrelocated or
+			unreadRelocations or
+			unknown then continue 'sections'
+		end 'role'
+		var relocated = ElfRelocated.none()
+		if tables.has(at) then relocated = try elfRelocatedOf(file, object: object, header: tables.expect(at, what: "a table of relocations"), section: at, arch: arch, parts: parts, steps: steps)
+		if parts.refused() then return
+		if role == ElfRole.callFrames 'frames'
+			try cutElfCallFrames(file, section: at, relocated: relocated, parts: parts, steps: steps)
+			continue 'sections'
+		end 'frames'
+		(try parts.sections.get(at) otherwise panic("objects: a section without its model")).relocations = relocated.relocations
+	end 'sections'
 end 'readElfRelocations'
+
+function cutElfCallFrames(file ByteArray, section Count, relocated ElfRelocated, mutates parts ObjectParts, mutates steps StepBudget) throws target.FieldError
+	let held = table.itemAt(parts.sections, at: section)
+	if held.size == 0 then return
+	let name = held.name.clone()
+	let contents = held.contents.clone().unwrap()
+	try addCallFrames(file, section: name, contents: contents, relocations: relocated.relocations, voided: relocated.voided, parts: parts, steps: steps)
+end 'cutElfCallFrames'
+
+// ElfRelocated is what a table of relocations asks for, in the order of the places, and the places at which it says that nothing is to
+// be written.
+type ElfRelocated
+	var relocations as Relocations
+	var voided as VoidedPlaces
+
+	static function none() returns ElfRelocated
+		return ElfRelocated{relocations: Relocations.create(0), voided: table.IntMap.new()}
+	end 'none'
+end 'ElfRelocated'
+
+// elfRelocatedOf reads the table of a section's relocations, up to the first that refuses the object.
+function elfRelocatedOf(file ByteArray, object ElfObject, header Count, section Count, arch ast.TargetArch, mutates parts ObjectParts, mutates steps StepBudget) returns ElfRelocated throws target.FieldError
+	let relocations = table.itemAt(object.table.sections, at: header)
+	let entries = try elfRelocationTableOf(object, header: relocations, steps: steps)
+	var relocated = ElfRelocated.none()
+	for n in 0 upto entries.length / target.elfRelocationBytes 'relocations'
+		let entry = try ElfRelocation.read(file, entry: try target.entryWithin(entries, index: n, entryBytes: target.elfRelocationBytes, what: "a relocation"))
+		match try elfRelocationOf(entry, section: table.itemAt(parts.sections, at: section), arch: arch, parts: parts) 'relocation'
+			some(read) then takePlaced(read, relocated: relocated, parts: parts)
+			none then relocated.voided.insert(entry.at, value: true)
+		end 'relocation'
+		if parts.refused() then return relocated
+	end 'relocations'
+	try orderApart(relocated.relocations, at: relocations.at)
+	return relocated
+end 'elfRelocatedOf'
+
+function takePlaced(read Placed, mutates relocated ElfRelocated, mutates parts ObjectParts)
+	match read 'read'
+		placed(relocation) then relocated.relocations.push(relocation.clone())
+		refused(why) then parts.refuse(why.clone())
+	end 'read'
+end 'takePlaced'
 
 function elfRelocationTableOf(object ElfObject, header ElfSection, mutates steps StepBudget) returns target.FileSpan throws target.FieldError
 	let what = "a table of relocations"
@@ -606,18 +760,3 @@ function requireInstruction(field Count, alignment Count, at Count) throws targe
 	let bytes = target.u32FieldBytes as Count
 	if field mod bytes != 0 or alignment < bytes then throw target.FieldError.impossible("an instruction at a place that is no multiple of its size", at: at)
 end 'requireInstruction'
-
-// readElfCallFrames cuts the entries of each section of call frames into sections of their own, which take its relocations along.
-function readElfCallFrames(file ByteArray, object ElfObject, mutates parts ObjectParts, mutates steps StepBudget) throws target.FieldError
-	for i in 1 upto object.table.sections.count() 'sections'
-		let at = i - 1
-		var section = table.itemAt(parts.sections, at: at).clone()
-		if not isElfCallFrames(section.name, section: table.itemAt(object.table.sections, at: i)) or section.size == 0 then continue 'sections'
-		let contents = section.contents.clone().unwrap()
-		let relocations = exchange(section.relocations, value: Relocations.create(0))
-		let name = section.name.clone()
-		table.setItemAt(parts.sections, at: at, value: section)
-		try addCallFrames(file, section: name, contents: contents, relocations: relocations, parts: parts, steps: steps)
-		if parts.refused() then return
-	end 'sections'
-end 'readElfCallFrames'

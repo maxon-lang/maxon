@@ -48,9 +48,13 @@ type FrameRecord
 	end 'isEnd'
 end 'FrameRecord'
 
+// VoidedPlaces are the places of a section at which a relocation says that nothing is to be written.
+typealias VoidedPlaces = table.IntMap with bool
+
 // addCallFrames cuts a section of call frames and adds what it makes to the parts of its object. The section's relocations come
-// in the order of their places, and no two share a byte.
-function addCallFrames(file ByteArray, section String, contents target.FileSpan, relocations Relocations, mutates parts ObjectParts, mutates steps StepBudget) throws target.FieldError
+// in the order of their places, and no two share a byte. An FDE whose code address is voided is of code that a linker which joined
+// objects has dropped, and is left out.
+function addCallFrames(file ByteArray, section String, contents target.FileSpan, relocations Relocations, voided VoidedPlaces, mutates parts ObjectParts, mutates steps StepBudget) throws target.FieldError
 	let frames = FrameSection.make(section, contents: contents)
 	// The symbol of each CIE by the CIE's offset.
 	var shared = table.IntMap.new() as table.IntMap with SymbolIndex
@@ -76,6 +80,8 @@ function addCallFrames(file ByteArray, section String, contents target.FileSpan,
 		end 'shared'
 		let from = try target.sum(start, b: frameKindAt) - behind otherwise throw noSharedFrame(frame, what: frames.what)
 		let symbol = try shared.get(from) otherwise throw noSharedFrame(frame, what: frames.what)
+		let isRelocated = frame.relocations.count() > 0 and table.itemAt(frame.relocations, at: 0).at as Count == frameCodeAt
+		if not isRelocated and voided.has(target.sum(start, b: frameCodeAt)) then continue 'entries'
 		if not addCodeFrame(parts, frames: frames, frame: frame, shared: symbol) 'unbound'
 			parts.refuse(MemberRefusal.unboundFrame(section.clone(), at: start))
 			return

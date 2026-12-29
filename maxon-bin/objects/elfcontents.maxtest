@@ -144,7 +144,7 @@ function sectionHeaderAt(file ByteArray, section Count) returns Count
 end 'sectionHeaderAt'
 
 function platformOf(machine Count) returns ast.Target
-	return ast.Target.make(target.elfArchOf(machine).unwrap(), system: ast.TargetSystem.linux)
+	return linuxTargetOf(target.elfArchOf(machine).unwrap())
 end 'platformOf'
 
 // fileLines are the lines of an object's model but those of the sections that no image holds and of the entry for no symbol.
@@ -248,8 +248,8 @@ end 'relocated'
 
 test 'a relocation stands in the bytes of its section, by itself, and names a symbol that is there'
 	let data = held(".data", flags: flagsData)
-	try expectDamage(relocated(data.clone(), entries: relaEntry(1, number: 1, symbol: 1, addend: 0)), reason: "a relocation past its section")
-	try expectDamage(relocated(data.clone(), entries: relaEntry(0xFFFFFFFFFFFFFFFF, number: 1, symbol: 1, addend: 0)), reason: "a relocation")
+	try expectDamage(relocated(data.clone(), entries: relaEntry(1, number: 1, symbol: 1, addend: 0)), reason: "a relocation at 1 of a section of 8 bytes")
+	try expectDamage(relocated(data.clone(), entries: relaEntry(0xFFFFFFFFFFFFFFFF, number: 1, symbol: 1, addend: 0)), reason: "a relocation at 18446744073709551615 of a section of 8 bytes")
 	try expectDamage(relocated(data.clone(), entries: relaEntry(0, number: 1, symbol: 2, addend: 0)), reason: "the symbol of a relocation")
 	try expectDamage(relocated(CraftedElfSection.zeros(".bss", flags: flagsData, size: 8), entries: relaEntry(0, number: 1, symbol: 1, addend: 0)), reason: "a relocation in a section without bytes")
 	var twice = relaEntry(4, number: 2, symbol: 1, addend: 0)
@@ -266,7 +266,7 @@ test 'a relocation stands in the bytes of its section, by itself, and names a sy
 end 'a relocation stands in the bytes of its section, by itself, and names a symbol that is there'
 
 test 'relocations without addends and packed ones are refused, but of a section that no image holds'
-	for kind in [elfSectionBareRelocations, elfSectionPackedRelocations] 'forms'
+	for kind in [9 as Count, 0x40000014] 'forms'
 		for (flags, expected) in [(flagsData, "0.obj: unread relocations of .data"), (0, "symbol far undefined")] 'sections'
 			var object = relocatedObject(held(".data", flags: flags), entries: relaEntry(0, number: 1, symbol: 1, addend: 0))
 			var table = table.itemAt(object.sections, at: 1).clone()
@@ -282,6 +282,47 @@ function changedField(object CraftedElf, section Count, field Count, width Count
 	let file = object.file()
 	return fileLines(patched(file, at: target.sum(sectionHeaderAt(file, section: section), b: field), width: width, value: value), platform: platformOf(object.machine))
 end 'changedField'
+
+test 'a table of relocations in any other form is refused, though it names no section'
+	for kind in [9 as Count, 19, 0x40000014, 0x4000000F, 0x60000001, 0x60000002, 0x6FFFFF00] 'forms'
+		Expect.equal(alone(held(".relocated", flags: 0, kind: kind)), expected: "0.obj: unread relocations of .relocated")
+	end 'forms'
+	for (machine, expected) in [(target.elfMachineArm64, "0.obj: unread relocations of .relocated"), (target.elfMachineX64, "")] 'processors'
+		Expect.equal(elfLines(CraftedElf.make([held(".relocated", flags: 0, kind: 0x70000004)], symbols: CraftedElfSymbols.create(0), machine: machine)), expected: expected)
+	end 'processors'
+end 'a table of relocations in any other form is refused, though it names no section'
+
+// passingOver is what an object is read as whose table of relocations names a section of a type and flags, beside code that calls.
+function passingOver(kind Count, flags Count) returns String
+	let relocations = CraftedElfSection.make(".rela.text", kind: elfSectionRelocations, flags: 0, bytes: relaEntry(0, number: 4, symbol: 1, addend: 0), link: 4, info: 2, entryBytes: target.elfRelocationBytes)
+	return elfLines(CraftedElf.make([held(".text", flags: flagsCode), held("x", flags: flags, kind: kind), relocations], symbols: [CraftedElfSymbol.make("far", binding: elfSymbolGlobal, section: 0)]))
+end 'passingOver'
+
+test 'relocations are passed over of bytes that no image holds, and of nothing else'
+	let code = "section 1 .text code align=8 size=8 contents | symbol far undefined"
+	// Debug information, a note of the assembler's that is not loaded, as SystemTap's, and what the link is not to take.
+	for (kind, flags) in [(kindBits, 0 as Count), (elfSectionNote, 0), (kindBits, flagsData or elfFlagExcluded), (0x6FFF4C09 as Count, elfFlagExcluded)] 'passed'
+		Expect.equal(passingOver(kind, flags: flags), expected: code)
+	end 'passed'
+	for (kind, flags) in [(elfSectionInactive, 0 as Count), (elfSectionStrings, 0), (elfSectionNote, flagsConstants), (elfSectionWideIndexes, 0)] 'unrelocated'
+		try expectDamage(passingOver(kind, flags: flags), reason: "the section of a table of relocations")
+	end 'unrelocated'
+	// Its own table, the symbols and their names.
+	let object = relocatedObject(held(".text", flags: flagsCode), entries: relaEntry(0, number: 4, symbol: 1, addend: 0))
+	for section in [2 as Count, 3, 4, 5] 'own'
+		try expectDamage(changedField(object, section: 2, field: elfSectionInfoAt, width: 4, value: section), reason: "the section of a table of relocations")
+	end 'own'
+end 'relocations are passed over of bytes that no image holds, and of nothing else'
+
+test 'a type of a section that is not known is passed over only where it can say nothing of what is loaded'
+	for (kind, flags) in [(0x6FFF4C99 as Count, flagsConstants), (0x6FFF4C99, 0x100), (5, flagsConstants), (11, flagsConstants), (0x80000001, flagsData)] 'refused'
+		Expect.equal(alone(held("x", flags: flags, kind: kind)), expected: "0.obj: type {kind} of x")
+	end 'refused'
+	Expect.equal(alone(held("x", flags: 0, kind: 0x6FFF4C99)), expected: "")
+	Expect.equal(changedField(CraftedElf.make([held("x", flags: 0, kind: 0x6FFF4C99)], symbols: CraftedElfSymbols.create(0)), section: 1, field: elfSectionInfoAt, width: 4, value: 1), expected: "0.obj: type {0x6FFF4C99} of x")
+	let frames = CraftedElf.make([held(".eh_frame", flags: flagsConstants, kind: 0x70000001)], symbols: CraftedElfSymbols.create(0), machine: target.elfMachineArm64)
+	Expect.equal(elfLines(frames), expected: "0.obj: type {0x70000001} of .eh_frame")
+end 'a type of a section that is not known is passed over only where it can say nothing of what is loaded'
 
 test 'a table of relocations that does not fit what it says is damage'
 	let object = relocatedObject(held(".data", flags: flagsData), entries: relaEntry(0, number: 1, symbol: 1, addend: 0))
@@ -302,7 +343,7 @@ test 'a table of relocations that does not fit what it says is damage'
 end 'a table of relocations that does not fit what it says is damage'
 
 test 'what a section is for is said by its name, its type and its flags'
-	let rows = [(".text.f", kindBits, flagsCode, "code"), (".rodata.str1.1", kindBits, 0x32 as Count, "constants"), (".data.rel.local", kindBits, flagsData, "data"), (".data.rel.ro", kindBits, flagsData, "constants"), (".data.rel.ro.local.x", kindBits, flagsData, "constants"), (".data.rel.rox", kindBits, flagsData, "data"), (".gcc_except_table", kindBits, flagsConstants, "constants"), (".ltext", kindBits, 0x10000006 as Count, "code"), ("my_set", kindBits, flagsConstants, "constants")]
+	let rows = [(".text.f", kindBits, flagsCode, "code"), (".rodata.str1.1", kindBits, 0x32 as Count, "constants"), (".data.rel.local", kindBits, flagsData, "data"), (".data.rel.ro", kindBits, flagsData, "constants"), (".data.rel.ro.local.x", kindBits, flagsData, "constants"), (".data.rel.rox", kindBits, flagsData, "data"), (".gcc_except_table", kindBits, flagsConstants, "constants"), (".sframe.text", kindBits, flagsCode, "code"), (".ltext", kindBits, 0x10000006 as Count, "code"), ("my_set", kindBits, flagsConstants, "constants")]
 	for (name, kind, flags, said) in rows 'rows'
 		Expect.equal(alone(held(name, flags: flags, kind: kind)), expected: "section 1 {name} {said} align=8 size=8 contents")
 	end 'rows'
@@ -313,13 +354,13 @@ test 'what a section is for is said by its name, its type and its flags'
 	Expect.equal(alone(CraftedElfSection.zeros(".bss.x", flags: flagsData, size: 0x100000000)), expected: "section 1 .bss.x zero align=8 size=4294967296")
 	Expect.equal(alone(held(".data", flags: flagsData or elfFlagRetained)), expected: "{dataLine} kept")
 	// What is not loaded, what is for the linker, a note and frames of another form.
-	for (name, kind, flags) in [(".debug_info", kindBits, 0x800 as Count), (".llvm_addrsig", 0x6FFF4C03 as Count, 0x80000000 as Count), (".x", kindBits, flagsData or elfFlagExcluded), (".note.gnu.property", elfSectionNote, flagsConstants), (".sframe", kindBits, flagsConstants), (".note.GNU-stack", kindBits, 0), (".tdata", kindBits, elfFlagThreadLocal)] 'discarded'
+	for (name, kind, flags) in [(".debug_info", kindBits, 0x800 as Count), (".llvm_addrsig", 0x6FFF4C03 as Count, 0x80000000 as Count), (".x", kindBits, flagsData or elfFlagExcluded), (".note.gnu.property", elfSectionNote, flagsConstants), (".sframe", kindBits, flagsConstants), (".frames", elfSectionShortFrames, flagsConstants), (".note.GNU-stack", kindBits, 0), (".tdata", kindBits, elfFlagThreadLocal)] 'discarded'
 		Expect.equal("{name}: {alone(held(name, flags: flags, kind: kind))}", expected: "{name}: ")
 	end 'discarded'
 end 'what a section is for is said by its name, its type and its flags'
 
 test 'a section that no part can hold refuses its object'
-	let rows = [(".note.GNU-stack", elfFlagExecutes, "executable stack"), (".data", flagsData or elfFlagCompressed, "compressed .data"), (".eh_frame", flagsConstants or elfFlagCompressed, "compressed .eh_frame"), (".tdata.x", flagsData or elfFlagThreadLocal, "thread-local .tdata.x"), (".init", flagsCode, "start fragment .init"), (".fini", flagsCode, "start fragment .fini"), (".text", 0x7 as Count, "writable code .text")]
+	let rows = [(".note.GNU-stack", elfFlagExecutes, "executable stack"), (".data", flagsData or elfFlagCompressed, "compressed .data"), (".eh_frame", flagsConstants or elfFlagCompressed, "compressed .eh_frame"), (".tdata.x", flagsData or elfFlagThreadLocal, "thread-local .tdata.x"), (".init", flagsCode, "start fragment .init"), (".fini", flagsCode, "start fragment .fini"), (".text", 0x7 as Count, "writable code .text"), (".init_array", 0x7, "writable code .init_array"), (".ctors", 0x7, "writable code .ctors"), (".fini_array", 0x7, "writable code .fini_array"), (".eh_frame", 0x7, "writable code .eh_frame")]
 	for (name, flags, said) in rows 'rows'
 		Expect.equal(alone(held(name, flags: flags)), expected: "0.obj: {said}")
 	end 'rows'
@@ -362,7 +403,7 @@ end 'priorities are numbers in either spelling, and what has none runs after the
 
 test 'a symbol is bound as its binding, its section and its visibility say'
 	let hidden = elfVisibilityHidden
-	let rows = [(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, value: 8), "strong s1+8"), (CraftedElfSymbol.make("x", binding: elfSymbolUnique, section: 1), "strong s1+0"), (CraftedElfSymbol.make("x", binding: elfSymbolWeak, section: 1), "weak s1+0"), (CraftedElfSymbol.make("x", binding: elfSymbolLocal, section: 1, visibility: hidden), "local s1+0"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0xFFF1, value: 7), "strong absolute 7"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0), "undefined"), (CraftedElfSymbol.make("x", binding: elfSymbolWeak, section: 0), "weakExternal noLibrary -"), (CraftedElfSymbol.make("x", binding: elfSymbolWeak, section: 0, visibility: hidden), "weakExternal noLibrary - inner"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0, visibility: hidden), "undefined inner"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, visibility: elfVisibilityInternal), "strong s1+0 inner"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, visibility: 3), "strong s1+0"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0, kind: elfSymbolResolved), "undefined")]
+	let rows = [(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, value: 8), "strong s1+8"), (CraftedElfSymbol.make("x", binding: elfSymbolUnique, section: 1), "strong s1+0"), (CraftedElfSymbol.make("x", binding: elfSymbolWeak, section: 1), "weak s1+0"), (CraftedElfSymbol.make("x", binding: elfSymbolLocal, section: 1, visibility: hidden), "local s1+0"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0xFFF1, value: 7), "strong absolute 7"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0), "undefined"), (CraftedElfSymbol.make("x", binding: elfSymbolWeak, section: 0), "weakExternal noLibrary -"), (CraftedElfSymbol.make("x", binding: elfSymbolWeak, section: 0, visibility: hidden), "weakExternal noLibrary - inner"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0, visibility: hidden), "undefined inner"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, visibility: elfVisibilityInternal), "strong s1+0 inner"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, visibility: 3), "strong s1+0")]
 	for (symbol, said) in rows 'rows'
 		Expect.equal(onSymbol(symbol.clone()), expected: "{dataLine} | symbol x {said}")
 	end 'rows'
@@ -380,15 +421,29 @@ test 'a common symbol has the alignment that its value says'
 end 'a common symbol has the alignment that its value says'
 
 test 'a symbol of a thread, one that a function gives and one that no object can have are refused'
-	for section in [1 as Count, elfSectionCommon] 'threads'
-		Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: section, kind: elfSymbolThreadLocal, value: 8)), expected: "0.obj: thread-local x")
-	end 'threads'
+	// What a symbol's type says is so wherever it is defined, and where it is not.
+	for section in [0 as Count, 1, elfSectionAbsolute, elfSectionCommon] 'places'
+		for binding in [elfSymbolGlobal, elfSymbolWeak] 'bindings'
+			Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: binding, section: section, kind: elfSymbolThreadLocal, value: 8)), expected: "0.obj: thread-local x")
+			Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: binding, section: section, kind: elfSymbolResolved, value: 8)), expected: "0.obj: indirect function x")
+			for kind in [7 as Count, 13] 'kinds'
+				try expectDamage(onSymbol(CraftedElfSymbol.make("x", binding: binding, section: section, kind: kind, value: 8)), reason: "a symbol's type")
+			end 'kinds'
+		end 'bindings'
+	end 'places'
 	Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: elfSymbolLocal, section: 1, kind: elfSymbolResolved)), expected: "0.obj: indirect function x")
-	let rows = [(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, value: 9), "a symbol past its section"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 5), "a symbol's section"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0xFF00), "a symbol's section"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0xFFFF), "a symbol's section"), (CraftedElfSymbol.make("", binding: elfSymbolWeak, section: 0), "an empty name that the link sees"), (CraftedElfSymbol.make("x", binding: elfSymbolLocal, section: 0), "a symbol of one object that it does not define"), (CraftedElfSymbol.make("x", binding: 3, section: 1), "a symbol's binding"), (CraftedElfSymbol.make("x", binding: 3, section: 0), "a symbol's binding"), (CraftedElfSymbol.make("x", binding: 3, section: elfSectionCommon, value: 8), "a symbol's binding"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, kind: 9), "a symbol's type")]
+	let rows = [(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 5), "a symbol's section"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0xFF00), "a symbol's section"), (CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 0xFFFF), "a symbol's section"), (CraftedElfSymbol.make("", binding: elfSymbolWeak, section: 0), "an empty name that the link sees"), (CraftedElfSymbol.make("x", binding: elfSymbolLocal, section: 0), "a symbol of one object that it does not define"), (CraftedElfSymbol.make("x", binding: 3, section: 1), "a symbol's binding"), (CraftedElfSymbol.make("x", binding: 3, section: 0), "a symbol's binding"), (CraftedElfSymbol.make("x", binding: 3, section: elfSectionCommon, value: 8), "a symbol's binding")]
 	for (symbol, reason) in rows 'rows'
 		try expectDamage(onSymbol(symbol.clone()), reason: reason)
 	end 'rows'
 end 'a symbol of a thread, one that a function gives and one that no object can have are refused'
+
+test 'a symbol that stands before its section or past it is told apart from damage'
+	// GNU's assembler writes a negative place for `.set before, x - 8`.
+	for value in [9 as Count, 0xFFFFFFFFFFFFFFF8] 'values'
+		Expect.equal(onSymbol(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 1, value: value)), expected: "0.obj: symbol x outside .data")
+	end 'values'
+end 'a symbol that stands before its section or past it is told apart from damage'
 
 // words are 32-bit words, as a group's table and one of wide indexes hold them.
 function words(values table.Places) returns ByteArray
@@ -490,6 +545,10 @@ test 'the entries of call frames take their relocations in the order of their pl
 	let entry = "section 8 .eh_frame frameEntry align=4 size=16 contents | reloc 8 pcRelative32/0 .text@s1+0 4 itself | reloc 4 behind32 .eh_frame@s7+0 0 itself | section 9 .eh_frame frameEntry align=4 size=16 contents | reloc 8 pcRelative32/0 .text@s1+0 8 itself | reloc 4 behind32 .eh_frame@s7+0 0 itself"
 	Expect.equal(elfLines(object), expected: "section 1 .text code align=8 size=8 contents | section 7 .eh_frame frameShared align=4 size=12 contents | {entry} | symbol .text local s1+0 | symbol .eh_frame local s7+0 | group any section 7 | group associative 1 section 8 | group associative 1 section 9")
 	Expect.equal(alone(CraftedElfSection.make(".eh_frame", kind: kindBits, flags: flagsConstants, bytes: ByteArray.create(0))), expected: "")
+	// The address of the second is of code that a linker dropped, as `ld.lld -r` leaves it.
+	let voided = patched(object.file(), at: target.sum(target.readLittle(object.file(), at: target.sum(sectionHeaderAt(object.file(), section: 3), b: elfSectionOffsetAt), width: 8), b: elfRelocationInfoAt), width: 4, value: 0)
+	Expect.equal(fileLines(voided, platform: platformOf(target.elfMachineX64)).contains("frameEntry"), expected: true)
+	Expect.equal(fileLines(voided, platform: platformOf(target.elfMachineX64)).contains("section 9 "), expected: false)
 end 'the entries of call frames take their relocations in the order of their places'
 
 test 'the target of a link decides which objects it takes'
@@ -524,6 +583,27 @@ test 'the names of ELF members are those that they define for others'
 	Expect.equal(readingOf(archiveOfOne(late), platform: platformOf(target.elfMachineX64)), expected: "0.obj: link-time code of gcc")
 end 'the names of ELF members are those that they define for others'
 
+test 'a member that spends its names is the one that is not read'
+	var long = "a_long_name_that_many_symbols_have"
+	long = "{long}{long}{long}{long}{long}{long}"
+	var symbols = CraftedElfSymbols.create(0)
+	for i in 0 upto 200 'symbols'
+		symbols.push(CraftedElfSymbol.make(long.clone() if i == 0 else "", binding: elfSymbolGlobal, section: 1))
+	end 'symbols'
+	var spent = CraftedElf.make([held(".data", flags: flagsData)], symbols: symbols).file()
+	let entries = target.readLittle(spent, at: target.sum(sectionHeaderAt(spent, section: 2), b: elfSectionOffsetAt), width: 8)
+	for i in 1 to 200 'names'
+		target.writeLittle(spent, at: target.sum(entries, b: target.product(i, b: target.elfSymbolBytes)), width: 4, value: 1)
+	end 'names'
+	let good = CraftedElf.make([held(".data", flags: flagsData)], symbols: [CraftedElfSymbol.make("good", binding: elfSymbolGlobal, section: 1)]).file()
+	var archive = try readObjectArchive(craftedArchive([good.clone(), spent, good]), platform: platformOf(target.elfMachineX64)) otherwise (refusal) 'refused'
+		Expect.equal(refusalText(refusal), expected: "an archive")
+		return
+	end 'refused'
+	Expect.equal(definerText(archive, name: "good"), expected: "0.obj")
+	Expect.equal(whyUnreadText(archive).startsWith("1.obj: damaged: ") and whyUnreadText(archive).endsWith(namesTooLong), expected: true)
+end 'a member that spends its names is the one that is not read'
+
 test 'headers that name the same bytes many times are damage past what those bytes allow'
 	// The names of a hundred groups are one long name.
 	var long = ""
@@ -539,6 +619,20 @@ test 'headers that name the same bytes many times are damage past what those byt
 	end 'groups'
 	let grouped = CraftedElf.make(sections.clone(), symbols: [CraftedElfSymbol.make(long, binding: elfSymbolGlobal, section: 0)])
 	try expectDamage(elfLines(grouped), reason: namesTooLong)
+	// Tables of the relocations of one section that no image holds, whose name is half of the file: none may read it again.
+	var name = "a_long_name_of_a_section"
+	for _ in 0 upto 16 'doubled'
+		name = "{name}{name}"
+	end 'doubled'
+	var tables = [held(name, flags: 0)] as CraftedElfSections
+	for _ in 0 upto 24000 'tables'
+		tables.push(CraftedElfSection.make("", kind: elfSectionRelocations, flags: 0, bytes: ByteArray.create(0), link: 24002, info: 1, entryBytes: target.elfRelocationBytes))
+	end 'tables'
+	let many = CraftedElf.make(tables, symbols: CraftedElfSymbols.create(0)).file()
+	let began = Clock.nowMs()
+	Expect.equal(fileLines(many, platform: platformOf(target.elfMachineX64)), expected: "")
+	// Reading the name for each table takes far longer than this, and not reading it a small part.
+	Expect.equal(Clock.elapsedMs(began) < 10000, expected: true)
 	// Every section of a hundred is the whole file.
 	var file = CraftedElf.make(sections, symbols: CraftedElfSymbols.create(0)).file()
 	for i in 1 to 100 'headers'

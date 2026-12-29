@@ -31,6 +31,8 @@ function memberRefusalText(why MemberRefusal) returns String
 		unknownRelocation(number, section) gives "relocation {number} in {section}"
 		unknownDirective(text) gives "directive {text}"
 		unknownSelection(number, section) gives "selection {number} of {section}"
+		unknownSection(number, section) gives "type {number} of {section}"
+		symbolOutside(symbol, section) gives "symbol {symbol} outside {section}"
 		unknownWeakSearch(number, symbol) gives "weak search {number} of {symbol}"
 		writableCode(section) gives "writable code {section}"
 		terminators(section) gives "terminators {section}"
@@ -186,27 +188,44 @@ function selectionText(selection Selection) returns String
 	end 'selection'
 end 'selectionText'
 
+// sectionLineOf is a section of a model as the facts have it, without its relocations.
+function sectionLineOf(at Count, section ObjectSection) returns String
+	let contents = " contents" if section.contents.isSome() else ""
+	return "section {table.successor(at)} {section.name} {kindText(section.kind)} align={section.alignment} size={section.size}{contents}{" kept" if section.isKept else ""}"
+end 'sectionLineOf'
+
+function relocationLineOf(model ObjectFile, relocation Relocation) returns String
+	return "reloc {relocation.at} {relocationKindText(relocation.kind)} {targetText(model, at: relocation.symbol as Count)} {relocation.addend}{routeText(relocation.route)}"
+end 'relocationLineOf'
+
+function symbolLineOf(model ObjectFile, symbol ObjectSymbol) returns String
+	return "symbol {symbol.name} {bindingText(model, binding: symbol.binding)}{" inner" if symbol.isInner else ""}"
+end 'symbolLineOf'
+
+function pushGroupLines(mutates lines ast.StringList, model ObjectFile, group ObjectGroup)
+	let leader = match group.leader 'leader'
+		symbol(at) gives " {symbolNameAt(model, at: at as Count)}"
+		name(text) gives " {text}"
+		none gives ""
+	end 'leader'
+	for section in group.sections 'members'
+		lines.push("group {selectionText(group.selection)}{leader} section {table.successor(section as Count)}")
+	end 'members'
+end 'pushGroupLines'
+
 function pushModelLines(mutates lines ast.StringList, model ObjectFile)
 	for i in 0 upto model.sections.count() 'sections'
 		let section = model.sections.get(i)
-		let contents = " contents" if section.contents.isSome() else ""
-		lines.push("section {table.successor(i)} {section.name} {kindText(section.kind)} align={section.alignment} size={section.size}{contents}{" kept" if section.isKept else ""}")
+		lines.push(sectionLineOf(i, section: section))
 		for relocation in section.relocations 'relocations'
-			lines.push("reloc {relocation.at} {relocationKindText(relocation.kind)} {targetText(model, at: relocation.symbol as Count)} {relocation.addend}{routeText(relocation.route)}")
+			lines.push(relocationLineOf(model, relocation: relocation))
 		end 'relocations'
 	end 'sections'
 	for symbol in model.symbols 'symbols'
-		lines.push("symbol {symbol.name} {bindingText(model, binding: symbol.binding)}{" inner" if symbol.isInner else ""}")
+		lines.push(symbolLineOf(model, symbol: symbol))
 	end 'symbols'
 	for group in model.groups 'groups'
-		let leader = match group.leader 'leader'
-			symbol(at) gives " {symbolNameAt(model, at: at as Count)}"
-			name(text) gives " {text}"
-			none gives ""
-		end 'leader'
-		for section in group.sections 'members'
-			lines.push("group {selectionText(group.selection)}{leader} section {table.successor(section as Count)}")
-		end 'members'
+		pushGroupLines(lines, model: model, group: group)
 	end 'groups'
 	for directive in model.directives 'directives'
 		match directive 'directive'
@@ -257,19 +276,23 @@ function answeredLines(mutates archive ObjectArchive, facts ast.StringList) retu
 	return lines
 end 'answeredLines'
 
+// expectLines holds what is answered to what is expected line by line, each said with what it is of.
+function expectLines(answered ast.StringList, expected ast.StringList, of String) throws TestFailure
+	for i in 0 upto expected.count() 'lines'
+		let line = expected.get(i)
+		let actual = try answered.get(i) otherwise "no line"
+		try Expect.equal("{of}: {actual}", expected: "{of}: {line}")
+	end 'lines'
+	try Expect.equal(answered.count(), expected: expected.count())
+end 'expectLines'
+
 function expectFacts(name String) throws TestFailure
 	let facts = factLines(name)
 	var archive = try readObjectArchive(staticFixture("{name}.lib"), platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
 		try Expect.equal(refusalText(refusal), expected: "an archive")
 		return
 	end 'refused'
-	let answered = answeredLines(archive, facts: facts)
-	for i in 0 upto facts.count() 'lines'
-		let expected = facts.get(i)
-		let actual = try answered.get(i) otherwise "no line"
-		try Expect.equal("{name}: {actual}", expected: "{name}: {expected}")
-	end 'lines'
-	try Expect.equal(answered.count(), expected: facts.count())
+	try expectLines(answeredLines(archive, facts: facts), expected: facts, of: name)
 end 'expectFacts'
 
 test 'every archive that reads into models says what llvm-readobj and llvm-nm say'
@@ -553,7 +576,7 @@ end 'a long name of a section is read from the string table in both its spelling
 test 'a relocation past the end of its section, or against no symbol, is damage'
 	let symbols = oneSymbol(CraftedObjectSymbol.make("far", value: 0, section: 0, class: craftedExternal))
 	let past = craftedReading(relocatedSection(craftedData, relocations: oneRelocation(13, symbol: 0, relocationType: 3)), symbols: symbols.clone())
-	try expectDamage(past, reason: "a relocation past its section")
+	try expectDamage(past, reason: "a relocation at 13 of a section of 16 bytes")
 	let withOwn = sectionSymbol(".data", section: 1, number: 1, selection: 0)
 	let atOwn = craftedReading(relocatedSection(craftedData, relocations: oneRelocation(0, symbol: 1, relocationType: 3)), symbols: oneSymbol(withOwn))
 	try expectDamage(atOwn, reason: "the symbol of a relocation")
@@ -967,7 +990,7 @@ function whyUnreadText(archive ObjectArchive) returns String
 	return lines.joined(separator: ", ")
 end 'whyUnreadText'
 
-test 'names past what the archive may give refuse it rather than leave a member out'
+test 'a member whose names are past what its bytes allow is not read, and says so'
 	var strings = ByteArray.create(0)
 	for _ in 0 upto 4000 'long'
 		strings.push('n')
@@ -981,8 +1004,13 @@ test 'names past what the archive may give refuse it rather than leave a member 
 	for i in 0 upto 100 'entries'
 		target.writeLittle(object, at: target.sum(craftedSectionHeaderAt, b: target.sum(target.product(i, b: coffSymbolBytes), b: 4)), width: 4, value: 4)
 	end 'entries'
-	try expectDamage(definersText(archiveOfOne(object), names: ast.StringList.create(0)), reason: namesTooLong)
-end 'names past what the archive may give refuse it rather than leave a member out'
+	let archive = try readObjectArchive(craftedArchive([object, definingObject(["after"])]), platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
+		Expect.equal(refusalText(refusal), expected: "an archive")
+		return
+	end 'refused'
+	try expectDamage(whyUnreadText(archive), reason: namesTooLong)
+	Expect.equal("{whyUnreadText(archive).startsWith("0.obj: ")} {definerText(archive, name: "after")}", expected: "true 1.obj")
+end 'a member whose names are past what its bytes allow is not read, and says so'
 
 // commonSymbols are a common symbol of eight bytes, `x`.
 function commonReading(directives String) returns String

@@ -1,0 +1,583 @@
+// The model that the reader of ELF objects gives for each archive under tests/support/objects/static/elf, against the facts
+// beside it, which llvm-readobj, llvm-nm and readelf say, and what it refuses of them. The facts name a relocation as its ABI
+// does and have a section of call frames whole, which the model cuts: a model is put back in that shape to be held to them.
+
+// Every archive of both processors, and those of one alone, each with its facts.
+let elfArchivesOfBoth = ["asm", "atomics", "comdat", "common", "ctors", "debug", "direct", "fortify", "fpic", "frames", "glue", "ifunc", "int128", "large", "legacy", "lto_gcc", "lto_llvm", "missing", "nopic", "noplt", "old_ctors", "refused", "sets", "strings", "tls", "trampoline", "weak"]
+
+let elfArchivesOfX64 = ["large_pic", "medium"]
+
+let elfArchivesOfArm64 = ["tiny"]
+
+// The processors whose objects are ELF's.
+let elfArches = [ast.TargetArch.x64, ast.TargetArch.arm64]
+
+// Where the augmentation of a CIE starts: after its length, its zero and its version.
+let cieAugmentationAt = 9 as Count
+
+// The names of the sections that the facts leave out, beside those of the tables of relocations: the tables of an object.
+let unlistedSectionNames = [".symtab", ".symtab_shndx", ".strtab", ".shstrtab", ".group"]
+
+// The rank of a section of constructors or terminators that says no number, past every number's.
+let unnumberedRank = 70000 as Count
+
+function elfArchivesFor(arch ast.TargetArch) returns ast.StringList
+	var names = elfArchivesOfBoth.clone()
+	match arch 'arch'
+		x64 then names.append(elfArchivesOfX64.clone())
+		arm64 then names.append(elfArchivesOfArm64.clone())
+		wasm32 then panic("elf facts: no ELF archives for WebAssembly")
+	end 'arch'
+	return names
+end 'elfArchivesFor'
+
+function linuxTargetOf(arch ast.TargetArch) returns ast.Target
+	return ast.Target.make(arch, system: ast.TargetSystem.linux)
+end 'linuxTargetOf'
+
+// elfFixture is an archive of a processor, or its facts, without their extension.
+function elfFixture(arch ast.TargetArch, name String) returns String
+	return "elf/{linuxTargetOf(arch).archText().toLower()}/{name}"
+end 'elfFixture'
+
+function sortLines(mutates lines ast.StringList)
+	lines.sortBy(function(a String, b String) gives a.compare(b))
+end 'sortLines'
+
+// FactNames are what the facts of a member say elsewhere that the reading of a relocation needs: the names that are weak,
+// by whether they are defined, and the places of the FDEs' code addresses, each with its section's number.
+type FactNames
+	var weakUndefined as table.StringMap with bool
+	var weakDefined as table.StringMap with bool
+	var codeAddresses as table.StringMap with bool
+
+	static function of(lines ast.StringList) returns FactNames
+		var names = FactNames{weakUndefined: table.StringMap.new() as table.StringMap with bool, weakDefined: table.StringMap.new() as table.StringMap with bool, codeAddresses: table.StringMap.new() as table.StringMap with bool}
+		var section = ""
+		for line in lines 'lines'
+			let words = line.split(" ")
+			let first = table.itemAt(words, at: 0)
+			if first == "section" 'section'
+				section = table.itemAt(words, at: 1).clone()
+			end 'section' else if first == "entry" and table.itemAt(words, at: 1) == "fde" 'fde'
+				names.codeAddresses.insert("{section}:{target.sum(decimal(table.itemAt(words, at: 3)), b: frameCodeAt)}", value: true)
+			end 'fde' else if first == "symbol" 'symbol'
+				let binding = table.itemAt(words, at: 2)
+				if binding == "weakUndefined" then names.weakUndefined.insert(table.itemAt(words, at: 1).clone(), value: true)
+				if binding == "weak" then names.weakDefined.insert("{table.itemAt(words, at: 1)}@{table.itemAt(words, at: 3)}", value: true)
+			end 'symbol'
+		end 'lines'
+		return names
+	end 'of'
+end 'FactNames'
+
+// placeOfTarget is what stands after the last `@` of a fact's target, a versioned name having one of its own.
+function placeOfTarget(said String) returns String
+	let parts = said.split("@")
+	return table.itemAt(parts, at: try parts.count() - 1 otherwise panic("elf facts: a target of no part")).clone()
+end 'placeOfTarget'
+
+// expectedTargetOf is a fact's target as the model has it. An FDE whose code is that of a weak name stays with the code of
+// its own object, by a local name of its own.
+function expectedTargetOf(said String, names FactNames, isCodeAddress bool) returns String
+	if said == "-" then return "@absolute0"
+	let place = placeOfTarget(said)
+	if isCodeAddress and names.weakDefined.has(said) then return "{elfCallFrames}@{place}"
+	let name = said.sliceBytes(0, endPos: try said.byteLength() - place.byteLength() - 1 otherwise panic("elf facts: a target without a name"))
+	if place == "undefined" and names.weakUndefined.has(name) then return "{name}@weakExternal"
+	return "{"" if name == "-" else name.clone()}@{place}"
+end 'expectedTargetOf'
+
+// SaidRelocation is what the model says of a relocation: its kind, its route, and the bytes that the model's addend counts
+// past the object's.
+typealias SaidRelocation = (String, String, FullRangeInt)
+
+// saidRelocationOf reads a relocation that is taken, by the name that its ABI gives it.
+function saidRelocationOf(raw String) returns SaidRelocation
+	return match raw 'name'
+		"R_X86_64_64" or
+		"R_AARCH64_ABS64" gives ("absolute64", "itself", 0)
+		"R_X86_64_PC64" or
+		"R_AARCH64_PREL64" gives ("distance64", "itself", 0)
+		"R_X86_64_PC32" or
+		"R_AARCH64_PREL32" gives ("pcRelative32/0", "itself", 4)
+		"R_X86_64_PLT32" gives ("pcRelative32/0", "code", 4)
+		"R_X86_64_GOTPCREL" or
+		"R_X86_64_GOTPCRELX" or
+		"R_X86_64_REX_GOTPCRELX" gives ("pcRelative32/0", "word", 4)
+		"R_AARCH64_CALL26" or
+		"R_AARCH64_JUMP26" gives ("branch26", "code", 0)
+		"R_AARCH64_CONDBR19" gives ("branch19", "code", 0)
+		"R_AARCH64_TSTBR14" gives ("branch14", "code", 0)
+		"R_AARCH64_ADR_PREL_PG_HI21" or
+		"R_AARCH64_ADR_PREL_PG_HI21_NC" gives ("page21", "itself", 0)
+		"R_AARCH64_ADR_PREL_LO21" gives ("near21", "itself", 0)
+		"R_AARCH64_LD_PREL_LO19" gives ("branch19", "itself", 0)
+		"R_AARCH64_ADD_ABS_LO12_NC" or
+		"R_AARCH64_LDST8_ABS_LO12_NC" gives ("pageOffset12/0", "itself", 0)
+		"R_AARCH64_LDST16_ABS_LO12_NC" gives ("pageOffset12/1", "itself", 0)
+		"R_AARCH64_LDST32_ABS_LO12_NC" gives ("pageOffset12/2", "itself", 0)
+		"R_AARCH64_LDST64_ABS_LO12_NC" gives ("pageOffset12/3", "itself", 0)
+		"R_AARCH64_LDST128_ABS_LO12_NC" gives ("pageOffset12/4", "itself", 0)
+		"R_AARCH64_ADR_GOT_PAGE" gives ("page21", "word", 0)
+		"R_AARCH64_LD64_GOT_LO12_NC" gives ("pageOffset12/3", "word", 0)
+		"R_AARCH64_GOT_LD_PREL19" gives ("branch19", "word", 0)
+		default gives panic("elf facts: no reading of a relocation {raw}")
+	end 'name'
+end 'saidRelocationOf'
+
+// expectedSymbolOf is a fact's symbol as the model has it: what hides a name makes it the part's alone, and nothing else
+// of its visibility and binding says more.
+function expectedSymbolOf(words StringArray) returns String
+	var last = words.count()
+	var isHidden = false
+	while last > 3 'marks'
+		let mark = table.itemAt(words, at: last - 1)
+		if mark == "hidden" or mark == "internal" 'hidden'
+			isHidden = true
+		end 'hidden' else if mark != "protected" and mark != "unique" 'binding'
+			break 'marks'
+		end 'binding'
+		last = last - 1
+	end 'marks'
+	var said = ast.StringList.create(0)
+	for i in 2 upto last 'binding'
+		said.push(table.itemAt(words, at: i).clone())
+	end 'binding'
+	var binding = said.joined(separator: " ")
+	if binding == "weakUndefined" then binding = "weakExternal noLibrary -"
+	let name = table.itemAt(words, at: 1)
+	let inner = " inner" if isHidden and table.itemAt(words, at: 2) != "local" else ""
+	return "symbol {"" if name == "-" else name.clone()} {binding}{inner}"
+end 'expectedSymbolOf'
+
+// expectedFdeOf is a fact's FDE as the model has it: its code by the target that a relocation reads as, without the addend,
+// which the relocation has, and the section that the FDE goes with.
+function expectedFdeOf(words StringArray, names FactNames) returns String
+	let code = table.itemAt(words, at: 9)
+	let parent = table.itemAt(placeOfTarget(code).split("+"), at: 0).clone()
+	return "entry fde at {table.itemAt(words, at: 3)} size {table.itemAt(words, at: 5)} cie {table.itemAt(words, at: 7)} code {expectedTargetOf(code, names: names, isCodeAddress: true)} of {parent}"
+end 'expectedFdeOf'
+
+// expectedElfLines are the facts of a member as the lines of its model, the groups last and in the order of their text.
+function expectedElfLines(facts ast.StringList) returns ast.StringList
+	let names = FactNames.of(facts)
+	var lines = ast.StringList.create(0)
+	var groups = ast.StringList.create(0)
+	var section = ""
+	for line in facts 'facts'
+		let words = line.split(" ")
+		let first = table.itemAt(words, at: 0)
+		if first == "section" 'section'
+			section = table.itemAt(words, at: 1).clone()
+			lines.push(line.replace(" callFrames ", with: " discarded "))
+		end 'section' else if first == "reloc" 'relocation'
+			// A relocation that asks for nothing is none of the model's.
+			if table.itemAt(words, at: 2).endsWith("_NONE") then continue 'facts'
+			let at = table.itemAt(words, at: 1)
+			let (kind, route, past) = saidRelocationOf(table.itemAt(words, at: 2))
+			let said = try FullRangeInt.fromString(table.itemAt(words, at: 4)) otherwise panic("elf facts: an addend that is no number")
+			let addend = try said + past otherwise panic("elf facts: an addend past its range")
+			let to = expectedTargetOf(table.itemAt(words, at: 3), names: names, isCodeAddress: names.codeAddresses.has("{section}:{at}"))
+			lines.push("reloc {at} {kind} {to} {addend} {route}")
+		end 'relocation' else if first == "entry" 'entry'
+			lines.push(line.clone() if table.itemAt(words, at: 1) == "cie" else expectedFdeOf(words, names: names))
+		end 'entry' else if first == "symbol" 'symbol'
+			lines.push(expectedSymbolOf(words))
+		end 'symbol' else if first == "group" 'group'
+			groups.push(line.clone())
+		end 'group' else 'unknown'
+			panic("elf facts: a line of no kind: {line}")
+		end 'unknown'
+	end 'facts'
+	sortLines(groups)
+	lines.append(groups)
+	return lines
+end 'expectedElfLines'
+
+// CutEntry is an entry of a section of call frames as the model has it: the section that it was cut from, where in it, and
+// its own section.
+type CutEntry
+	var holder as Count
+	var at as Count
+	var section as Count
+
+	static function make(holder Count, at Count, section Count) returns CutEntry
+		return CutEntry{holder: holder, at: at, section: section}
+	end 'make'
+end 'CutEntry'
+
+typealias CutEntries = Array with CutEntry
+
+function isCutEntry(kind SectionKind) returns bool
+	return match kind 'kind'
+		frameShared or
+		frameEntry gives true
+		code or
+		constants or
+		data or
+		zero or
+		unwindRows or
+		unwindData or
+		statusInitializers or
+		initializers or
+		reversedInitializers or
+		terminators or
+		forwardTerminators or
+		threadLocal or
+		discarded or
+		directives gives false
+	end 'kind'
+end 'isCutEntry'
+
+function contentsOf(model ObjectFile, at Count) returns target.FileSpan
+	let section = try model.sections.get(at) otherwise panic("elf facts: no section {at}")
+	return match section.contents 'contents'
+		some(span) gives span.clone()
+		none gives panic("elf facts: a section of call frames without bytes")
+	end 'contents'
+end 'contentsOf'
+
+// cutEntriesOf are the entries of the model in the order of the sections that they were cut from and of their places there.
+function cutEntriesOf(model ObjectFile) returns CutEntries
+	var holders = table.Places.create(0)
+	var cuts = table.Places.create(0)
+	for i in 0 upto model.sections.count() 'sections'
+		let section = model.sections.get(i)
+		if isCutEntry(section.kind) then cuts.push(i)
+		if section.name == elfCallFrames and section.kind == SectionKind.discarded and section.contents.isSome() then holders.push(i)
+	end 'sections'
+	var entries = CutEntries.create(0)
+	for cut in cuts 'cuts'
+		let span = contentsOf(model, at: cut)
+		var found = false
+		for holder in holders 'holders'
+			let whole = contentsOf(model, at: holder)
+			if span.start < whole.start or span.finish() > whole.finish() then continue 'holders'
+			entries.push(CutEntry.make(holder, at: span.start - whole.start, section: cut))
+			found = true
+		end 'holders'
+		if not found then panic("elf facts: an entry of no section of call frames")
+	end 'cuts'
+	entries.sortBy(function(a CutEntry, b CutEntry) gives table.countOrder(a.at, b: b.at) if a.holder == b.holder else table.countOrder(a.holder, b: b.holder))
+	return entries
+end 'cutEntriesOf'
+
+// groupTextsOf are what is said of the groups that a section is of.
+function groupTextsOf(model ObjectFile, section Count) returns ast.StringList
+	var texts = ast.StringList.create(0)
+	for group in model.groups 'groups'
+		if not group.sections.contains(section as SectionIndex) then continue 'groups'
+		var lines = ast.StringList.create(0)
+		pushGroupLines(lines, model: model, group: group)
+		texts.append(lines)
+	end 'groups'
+	return texts
+end 'groupTextsOf'
+
+function augmentationOf(file ByteArray, span target.FileSpan) returns String
+	var bytes = ByteArray.create(0)
+	for at in target.sum(span.start, b: cieAugmentationAt) upto span.finish() 'bytes'
+		let b = try file.get(at) otherwise panic("elf facts: an entry past its file")
+		if b == 0 then return String.from(bytes)
+		bytes.push(b)
+	end 'bytes'
+	panic("elf facts: an augmentation without its end")
+end 'augmentationOf'
+
+// sharedPlaceOf is where in its section the CIE stands that an FDE points back at, by a local symbol at the CIE's start.
+function sharedPlaceOf(model ObjectFile, behind Relocation, entries CutEntries) returns Option with Count
+	let symbol = try model.symbols.get(behind.symbol as Count) otherwise return Option.none
+	let said = bindingText(model, binding: symbol.binding)
+	for entry in entries 'entries'
+		let section = try model.sections.get(entry.section) otherwise return Option.none
+		if section.kind == SectionKind.frameShared and said == "local s{table.successor(entry.section)}+0" then return Option.some(entry.at)
+	end 'entries'
+	return Option.none
+end 'sharedPlaceOf'
+
+// pushCutLines puts the entries that were cut from a section back into it: their relocations by their places there, and
+// then a line for each. Every entry is held to the shape that the cut gives.
+function pushCutLines(mutates lines ast.StringList, file ByteArray, model ObjectFile, entries CutEntries, holder Count) throws TestFailure
+	var said = ast.StringList.create(0)
+	for entry in entries 'entries'
+		if entry.holder != holder then continue 'entries'
+		let section = try model.sections.get(entry.section) otherwise panic("elf facts: no section {entry.section}")
+		let span = contentsOf(model, at: entry.section)
+		try Expect.equal("{section.name} {section.family} {section.orderKey} align={section.alignment} size={section.size} kept={section.isKept}", expected: "{elfCallFrames} {elfCallFrames} {elfCallFrames} align=4 size={span.length} kept=false")
+		let isShared = section.kind == SectionKind.frameShared
+		var own = section.relocations.count()
+		var cie = 0 as Count
+		if not isShared 'behind'
+			own = try own - 1 otherwise panic("elf facts: an FDE without a relocation")
+			let behind = try section.relocations.get(own) otherwise panic("elf facts: an FDE without its last relocation")
+			try Expect.equal("{behind.at} {relocationKindText(behind.kind)} {behind.addend}{routeText(behind.route)}", expected: "{frameKindAt} behind32 0 itself")
+			let found = sharedPlaceOf(model, behind: behind, entries: entries)
+			try Expect.equal(found.isSome(), expected: true)
+			cie = found.unwrap()
+		end 'behind'
+		for i in 0 upto own 'relocations'
+			let relocation = try section.relocations.get(i) otherwise panic("elf facts: no such relocation")
+			try Expect.equal(target.sum(relocation.at as Count, b: relocation.kind.width() as Count) <= span.length, expected: true)
+			lines.push("reloc {target.sum(entry.at, b: relocation.at as Count)} {relocationKindText(relocation.kind)} {targetText(model, at: relocation.symbol as Count)} {relocation.addend}{routeText(relocation.route)}")
+		end 'relocations'
+		let groups = groupTextsOf(model, section: entry.section).joined(separator: ", ")
+		let number = table.successor(entry.section)
+		if isShared 'shared'
+			try Expect.equal(groups, expected: "group any section {number}")
+			said.push("entry cie at {entry.at} size {span.length} augmentation {augmentationOf(file, span: span)}")
+			continue 'entries'
+		end 'shared'
+		let code = try section.relocations.get(0) otherwise panic("elf facts: an FDE without its code")
+		try Expect.equal(code.at as Count, expected: frameCodeAt)
+		let rest = try groups.cutPrefix("group associative ") otherwise ""
+		let parent = table.itemAt(rest.split(" "), at: 0).clone()
+		try Expect.equal(groups, expected: "group associative {parent} section {number}")
+		said.push("entry fde at {entry.at} size {span.length} cie {cie} code {targetText(model, at: code.symbol as Count)} of s{parent}")
+	end 'entries'
+	lines.append(said)
+end 'pushCutLines'
+
+// listedSectionsOf are the numbers of the sections that a member's facts have.
+function listedSectionsOf(facts ast.StringList) returns table.StringMap with bool
+	var listed = table.StringMap.new() as table.StringMap with bool
+	for line in facts 'facts'
+		let words = line.split(" ")
+		if table.itemAt(words, at: 0) == "section" then listed.insert(table.itemAt(words, at: 1).clone(), value: true)
+	end 'facts'
+	return listed
+end 'listedSectionsOf'
+
+// elfModelLines are the lines of a model in the shape of its member's facts.
+function elfModelLines(file ByteArray, model ObjectFile, facts ast.StringList) returns ast.StringList throws TestFailure
+	let listed = listedSectionsOf(facts)
+	let entries = cutEntriesOf(model)
+	var lines = ast.StringList.create(0)
+	for i in 0 upto model.sections.count() 'sections'
+		let section = model.sections.get(i)
+		if isCutEntry(section.kind) then continue 'sections'
+		if not listed.has("{table.successor(i)}") 'unlisted'
+			try Expect.equal("{section.name} {kindText(section.kind)} {section.relocations.count()} {section.name.startsWith(".rela") or unlistedSectionNames.contains(section.name)}", expected: "{section.name} discarded 0 true")
+			continue 'sections'
+		end 'unlisted'
+		lines.push(sectionLineOf(i, section: section))
+		for relocation in section.relocations 'relocations'
+			lines.push(relocationLineOf(model, relocation: relocation))
+		end 'relocations'
+		try pushCutLines(lines, file: file, model: model, entries: entries, holder: i)
+	end 'sections'
+	var symbols = 0 as Count
+	for line in facts 'facts'
+		if line.startsWith("symbol ") then symbols = table.successor(symbols)
+	end 'facts'
+	for (i, symbol) in model.symbols.enumerated() 'symbols'
+		if i as Count < symbols 'own'
+			lines.push(symbolLineOf(model, symbol: symbol))
+			continue 'symbols'
+		end 'own'
+		// The symbols past the object's own are those that the cut adds.
+		try Expect.equal("{symbol.name} {bindingText(model, binding: symbol.binding).startsWith("local ")}", expected: "{elfCallFrames} true")
+	end 'symbols'
+	var groups = ast.StringList.create(0)
+	for group in model.groups 'groups'
+		var isCut = true
+		for member in group.sections 'members'
+			let section = try model.sections.get(member as Count) otherwise panic("elf facts: a group of no section")
+			if not isCutEntry(section.kind) then isCut = false
+		end 'members'
+		if not isCut then pushGroupLines(groups, model: model, group: group)
+	end 'groups'
+	sortLines(groups)
+	lines.append(groups)
+	try Expect.equal(model.directives.count(), expected: 0)
+	return lines
+end 'elfModelLines'
+
+// refusalGroundOf is a reason that the facts give to refuse a member, as the refusal of the member says it.
+function refusalGroundOf(words StringArray) returns String
+	return match table.itemAt(words, at: 2) 'why'
+		"linkTimeCode" gives "link-time code of {table.itemAt(words, at: 3)}"
+		"startFragment" gives "start fragment {table.itemAt(words, at: 3)}"
+		"writableCode" gives "writable code {table.itemAt(words, at: 3)}"
+		"executableStack" gives "executable stack"
+		// A section, a symbol, or the relocation of a section against a symbol.
+		"threadLocal" gives "thread-local {table.itemAt(words, at: 4 if table.itemAt(words, at: 3) == "section" or table.itemAt(words, at: 3) == "symbol" else 5)}"
+		"indirectFunction" gives "indirect function {table.itemAt(words, at: 3)}"
+		"absolute32" gives "absolute32 in {table.itemAt(words, at: 3)} to {table.itemAt(words, at: 5)}"
+		"absoluteInCode" gives "absolute address in code {table.itemAt(words, at: 3)} to {table.itemAt(words, at: 5)}"
+		"largeModel" gives "large model in {table.itemAt(words, at: 3)} to {table.itemAt(words, at: 5)}"
+		"smallGot" gives "small GOT in {table.itemAt(words, at: 3)} to {table.itemAt(words, at: 5)}"
+		"unknownRelocation" gives "relocation {table.itemAt(words, at: 3)} in {table.itemAt(words, at: 4)}"
+		"unboundFrame" gives "unbound frame at {table.itemAt(words, at: 5)} of {table.itemAt(words, at: 3)}"
+		default gives panic("elf facts: no reading of the reason {table.itemAt(words, at: 2)}")
+	end 'why'
+end 'refusalGroundOf'
+
+// MemberFacts are what an archive's facts say of one member: what its refusal may say, and the lines of its model.
+type MemberFacts
+	var grounds as ast.StringList
+	var lines as ast.StringList
+
+	static function of(facts ast.StringList, member String) returns MemberFacts
+		var said = MemberFacts{grounds: ast.StringList.create(0), lines: ast.StringList.create(0)}
+		var isOwn = false
+		for line in facts 'facts'
+			let words = line.split(" ")
+			let first = table.itemAt(words, at: 0)
+			if first == "member" or first == "refused" or first == "map" 'head'
+				isOwn = first == "member" and table.itemAt(words, at: 1) == member
+				if first == "refused" and table.itemAt(words, at: 1) == member then said.grounds.push("{member}: {refusalGroundOf(words)}")
+			end 'head' else if isOwn 'own'
+				said.lines.push(line.clone())
+			end 'own'
+		end 'facts'
+		return said
+	end 'of'
+end 'MemberFacts'
+
+// expectDefiners holds the member that each name is taken from to the facts' map: the first of those that define it best,
+// a common symbol being less than any other definition, and no name that the map lacks.
+function expectDefiners(archive ObjectArchive, facts ast.StringList, fixture String) throws TestFailure
+	var mapped = ast.StringList.create(0)
+	var definers = table.StringMap.new() as table.StringMap with Count
+	var commons = table.StringMap.new() as table.StringMap with bool
+	for at in 0 upto archive.memberCount() 'members'
+		let member = archive.memberName(at)
+		for line in MemberFacts.of(facts, member: member).lines 'lines'
+			let words = line.split(" ")
+			if table.itemAt(words, at: 0) == "symbol" and table.itemAt(words, at: 2) == "common" then commons.insert("{at} {table.itemAt(words, at: 1)}", value: true)
+		end 'lines'
+	end 'members'
+	for line in facts 'facts'
+		let words = line.split(" ")
+		if table.itemAt(words, at: 0) != "map" then continue 'facts'
+		let name = table.itemAt(words, at: 1)
+		let at = memberNamed(archive, name: table.itemAt(words, at: 2))
+		var found as Count
+		if not definers.find(name, slot: found) 'first'
+			mapped.push(name.clone())
+			definers.insert(name.clone(), value: at)
+			continue 'facts'
+		end 'first'
+		let held = definers.valueAt(found)
+		let isCommon = commons.has("{at} {name}")
+		let isHeldCommon = commons.has("{held} {name}")
+		if (isHeldCommon and not isCommon) or (isHeldCommon == isCommon and at < held) then definers.insert(name.clone(), value: at)
+	end 'facts'
+	for name in mapped 'mapped'
+		let at = try definers.get(name) otherwise panic("elf facts: a name of the map without a definer")
+		try Expect.equal("{fixture}: map {name} {definerText(archive, name: name)}", expected: "{fixture}: map {name} {archive.memberName(at)}")
+	end 'mapped'
+	var defined = ast.StringList.create(0)
+	archive.addDefinedNames(defined)
+	for name in defined 'defined'
+		try Expect.equal("{fixture}: {name} {definers.has(name)}", expected: "{fixture}: {name} true")
+	end 'defined'
+end 'expectDefiners'
+
+function openedElfArchive(arch ast.TargetArch, name String) returns ObjectArchive
+	return try readObjectArchive(staticFixture("{elfFixture(arch, name: name)}.a"), platform: linuxTargetOf(arch)) otherwise panic("elf facts: {name} is not read")
+end 'openedElfArchive'
+
+function expectElfFacts(arch ast.TargetArch, name String) throws TestFailure
+	let fixture = elfFixture(arch, name: name)
+	let facts = factLines(fixture)
+	let file = staticFixture("{fixture}.a")
+	var archive = openedElfArchive(arch, name: name)
+	try expectDefiners(archive, facts: facts, fixture: fixture)
+	// Each member that the facts name is one of the archive's: `memberNamed` stops the run at one that is none.
+	for line in facts 'named'
+		let words = line.split(" ")
+		let first = table.itemAt(words, at: 0)
+		if first != "member" and first != "refused" then continue 'named'
+		let named = table.itemAt(words, at: 1)
+		try Expect.equal(archive.memberName(memberNamed(archive, name: named)), expected: named)
+	end 'named'
+	for at in 0 upto archive.memberCount() 'members'
+		let member = archive.memberName(at)
+		let said = MemberFacts.of(facts, member: member)
+		var model = try archive.object(at) otherwise (refusal) 'refused'
+			let text = refusalText(refusal)
+			if not said.grounds.contains(text) then try Expect.equal("{fixture}: {text}", expected: "{fixture}: {said.grounds.joined(separator: " | ")}")
+			continue 'members'
+		end 'refused'
+		if not said.grounds.isEmpty() then try Expect.equal("{fixture}: {member} reads", expected: "{fixture}: {said.grounds.joined(separator: " | ")}")
+		try Expect.equal(model.arch == arch, expected: true)
+		try expectLines(try elfModelLines(file, model: model, facts: said.lines), expected: expectedElfLines(said.lines), of: "{fixture} {member}")
+	end 'members'
+end 'expectElfFacts'
+
+test 'every archive of ELF objects reads into the models that its facts say, or is refused for a reason that they give'
+	for arch in elfArches 'arches'
+		for name in elfArchivesFor(arch) 'archives'
+			try expectElfFacts(arch, name: name)
+		end 'archives'
+	end 'arches'
+end 'every archive of ELF objects reads into the models that its facts say, or is refused for a reason that they give'
+
+// priorityRankOf is where a section of constructors or terminators stands among those of its family: `.preinit_array` before
+// every number, then the numbers, then what says none.
+function priorityRankOf(name String) returns Count
+	if name.startsWith(".preinit_array") then return 0
+	for prefix in [".init_array.", ".fini_array."] 'numbered'
+		let number = try name.cutPrefix(prefix) otherwise continue 'numbered'
+		return table.successor(decimal(number))
+	end 'numbered'
+	return unnumberedRank
+end 'priorityRankOf'
+
+// Ordered is a section by what orders it in its family.
+type Ordered
+	var name as String
+	var family as String
+	var key as String
+	var rank as Count
+
+	static function make(section ObjectSection, rank Count) returns Ordered
+		return Ordered{name: section.name.clone(), family: section.family.clone(), key: section.orderKey.clone(), rank: rank}
+	end 'make'
+end 'Ordered'
+
+typealias OrderedSections = Array with Ordered
+
+// pushOrdered holds the family and the key of each section of a member to their forms, and adds those whose keys are compared.
+function pushOrdered(mutates ordered OrderedSections, model ObjectFile) throws TestFailure
+	for section in model.sections 'sections'
+		if section.kind == SectionKind.discarded then continue 'sections'
+		let name = section.name.clone()
+		let family = section.family.clone()
+		if name.startsWith(".preinit_array") 'preinit'
+			try Expect.equal("{name}: {family}", expected: "{name}: .init_array")
+		end 'preinit' else if name != family and not name.startsWith("{family}.") 'family'
+			try Expect.equal("{name}: {family}", expected: "{name}: a family that the name starts with")
+		end 'family'
+		let isByName = section.kind == SectionKind.reversedInitializers or section.kind == SectionKind.forwardTerminators
+		if isByName 'named'
+			try Expect.equal("{name}: {section.orderKey}", expected: "{name}: {name}")
+			continue 'sections'
+		end 'named'
+		let isNumbered = section.kind == SectionKind.initializers or section.kind == SectionKind.terminators
+		ordered.push(Ordered.make(section, rank: priorityRankOf(name) if isNumbered else unnumberedRank))
+	end 'sections'
+end 'pushOrdered'
+
+test 'a section of a family is ordered as its priority says, and one of no priority keeps the order of its object'
+	for arch in elfArches 'arches'
+		for name in elfArchivesFor(arch) 'archives'
+			var archive = openedElfArchive(arch, name: name)
+			var ordered = OrderedSections.create(0)
+			for at in 0 upto archive.memberCount() 'members'
+				var model = try archive.object(at) otherwise continue 'members'
+				try pushOrdered(ordered, model: model)
+			end 'members'
+			for first in ordered 'first'
+				for second in ordered 'second'
+					if first.family != second.family then continue 'second'
+					let keys = first.key.compare(second.key)
+					let ranks = table.countOrder(first.rank, b: second.rank)
+					if keys != ranks then try Expect.equal("{first.name} {second.name}: {keys}", expected: "{first.name} {second.name}: {ranks}")
+				end 'second'
+			end 'first'
+		end 'archives'
+	end 'arches'
+end 'a section of a family is ordered as its priority says, and one of no priority keeps the order of its object'

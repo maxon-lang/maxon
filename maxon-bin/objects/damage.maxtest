@@ -117,8 +117,20 @@ let damagedSeveralCopies = 4000 as Count
 
 let objectDamageSeed = 1013 as Count
 
+let elfDamageSeedX64 = 1019 as Count
+
+let elfDamageSeedArm64 = 1021 as Count
+
+let damagedElfSeveralCopies = 2000 as Count
+
 // The most relocations of a section whose fields are written.
 let damagedRelocations = 8 as Count
+
+// The least bytes that make a section of a model: an entry of call frames of ELF's, whose bytes a hostile file may give
+// two sections, and a header of a section, the smaller of the formats'.
+let leastFrameBytes = 8 as Count
+
+let leastSectionHeaderBytes = 40 as Count
 
 // outgrows is whether a model holds more than the bytes of the file it was read from allow.
 function outgrows(model ObjectFile, fileBytes Count) returns bool
@@ -136,7 +148,10 @@ function outgrows(model ObjectFile, fileBytes Count) returns bool
 	for symbol in model.symbols 'symbols'
 		names = target.sum(names, b: symbol.name.byteLength())
 	end 'symbols'
-	return contents > target.product(fileBytes, b: 2) or relocations > fileBytes or model.symbols.count() > fileBytes or names > target.product(fileBytes, b: objectNameBytesPerFileByte)
+	let mostSections = target.sum(target.product(fileBytes, b: 2) / leastFrameBytes, b: fileBytes / leastSectionHeaderBytes)
+	// A section is of one group by its name and of one by the section that it goes with.
+	let isCrowded = model.sections.count() > mostSections or model.groups.count() > target.product(mostSections, b: 2)
+	return isCrowded or contents > target.product(fileBytes, b: 2) or relocations > fileBytes or model.symbols.count() > fileBytes or names > target.product(fileBytes, b: objectNameBytesPerFileByte)
 end 'outgrows'
 
 // MemberField is a place of a member that holds a number, and how many bytes wide it is.
@@ -173,8 +188,63 @@ function pushRecords(mutates fields MemberFields, member ByteArray, at Count, co
 	end 'records'
 end 'pushRecords'
 
-// memberFields are where a member that is an object, in either form of its header, holds what is read.
+function isElfMember(member ByteArray) returns bool
+	return member.count() >= target.u32FieldBytes as Count and target.readLittle(member, at: 0, width: target.u32FieldBytes as Count) == target.elfMagic
+end 'isElfMember'
+
+// The fields of ELF64's header, of a section's header, of a symbol and of a relocation with an addend.
+let elfHeaderLayout = [(4 as Count, 1 as Count), (5, 1), (6, 1), (7, 1), (16, 2), (18, 2), (20, 4), (24, 8), (32, 8), (40, 8), (48, 4), (52, 2), (54, 2), (56, 2), (58, 2), (60, 2), (62, 2)] as RecordLayout
+
+let elfSectionLayout = [(0 as Count, 4 as Count), (4, 4), (8, 8), (16, 8), (24, 8), (32, 8), (40, 4), (44, 4), (48, 8), (56, 8)] as RecordLayout
+
+let elfSymbolLayout = [(0 as Count, 4 as Count), (4, 1), (5, 1), (6, 2), (8, 8), (16, 8)] as RecordLayout
+
+let elfRelocationLayout = [(0 as Count, 8 as Count), (8, 4), (12, 4), (16, 8)] as RecordLayout
+
+// The start of an entry of call frames: its length, the pointer to its CIE, then a CIE's version and augmentation or an
+// FDE's address of code and its range.
+let elfFrameLayout = [(0 as Count, 4 as Count), (4, 4), (8, 1), (8, 4), (9, 1), (12, 4)] as RecordLayout
+
+// The most entries of call frames of a section whose fields are written.
+let damagedFrames = 8 as Count
+
+function pushFrameFields(mutates fields MemberFields, member ByteArray, section ElfSection)
+	let finish = target.sum(section.offset, b: section.size)
+	var at = section.offset
+	for _ in 0 upto damagedFrames 'entries'
+		if target.sum(at, b: target.u32FieldBytes as Count) > finish or target.sum(at, b: target.u32FieldBytes as Count) > member.count() then return
+		let length = target.readLittle(member, at: at, width: target.u32FieldBytes as Count)
+		pushRecord(fields, member: member, at: at, layout: elfFrameLayout)
+		at = target.sum(at, b: target.sum(length, b: target.u32FieldBytes as Count))
+	end 'entries'
+end 'pushFrameFields'
+
+// elfMemberFields are where an object of ELF holds what is read: its header, each section's header, and the entries of its
+// symbol tables, its tables of relocations, its groups and its call frames.
+function elfMemberFields(member ByteArray) returns MemberFields throws target.FieldError
+	let image = target.wholeFile(member)
+	var fields = MemberFields.create(0)
+	pushRecord(fields, member: member, at: 0, layout: elfHeaderLayout)
+	let headers = try elfSectionsOf(member, image: image)
+	let names = try elfSectionNames(member, image: image, table: headers)
+	for section in headers.sections 'sections'
+		pushRecord(fields, member: member, at: section.at, layout: elfSectionLayout)
+		if section.kind == elfSectionSymbols 'symbols'
+			pushRecords(fields, member: member, at: section.offset, count: section.size / target.elfSymbolBytes, stride: target.elfSymbolBytes, layout: elfSymbolLayout)
+		end 'symbols' else if section.kind == elfSectionRelocations 'relocations'
+			pushRecords(fields, member: member, at: section.offset, count: min(section.size / target.elfRelocationBytes, damagedRelocations), stride: target.elfRelocationBytes, layout: elfRelocationLayout)
+		end 'relocations' else if section.kind == elfSectionGroup 'group'
+			pushRecords(fields, member: member, at: section.offset, count: section.size / elfGroupWordBytes, stride: elfGroupWordBytes, layout: [(0 as Count, elfGroupWordBytes)])
+		end 'group' else if startsAt(member, span: names, at: section.nameAt, prefix: elfCallFrames) 'frames'
+			pushFrameFields(fields, member: member, section: section)
+		end 'frames'
+	end 'sections'
+	return fields
+end 'elfMemberFields'
+
+// memberFields are where a member that is an object, of COFF in either form of its header or of ELF, holds what is read.
 function memberFields(member ByteArray) returns MemberFields throws target.FieldError
+	if isElfMember(member) then return try elfMemberFields(member)
 	let image = target.wholeFile(member)
 	var fields = MemberFields.create(0)
 	var header as CoffHeader
@@ -206,16 +276,25 @@ function memberFields(member ByteArray) returns MemberFields throws target.Field
 	return fields
 end 'memberFields'
 
+// allBits is every bit of a field of a width.
+function allBits(width Count) returns Count
+	let unused = try (8 as Count) - width otherwise panic("damage test: a field wider than a word")
+	return (0xFFFFFFFFFFFFFFFF as Count) shr target.product(unused, b: 8)
+end 'allBits'
+
 // writtenField is a member with one field written, cut to the field's width.
 function writeField(mutates member ByteArray, field MemberField, value Count)
-	let past = try (1 as Count) shl target.product(field.width, b: 8) otherwise panic("damage test: a field past a word")
-	target.writeLittle(member, at: field.at, width: field.width, value: value and table.predecessor(past))
+	target.writeLittle(member, at: field.at, width: field.width, value: value and allBits(field.width))
 end 'writeField'
 
-// sweptValues are what each field takes by itself: nothing, one, a small number, all its bits, and one past what it held.
+// sweptValues are what each field takes by itself: nothing, one, a small number, all its bits, and one past what it held,
+// and in a field of a word also the bits of its low half alone.
 function sweptValues(member ByteArray, field MemberField) returns table.Places
 	let held = target.readLittle(member, at: field.at, width: field.width)
-	return [0 as Count, 1, 3, 0xFFFFFFFF, table.successor(held)]
+	let past = 0 as Count if held == allBits(field.width) else table.successor(held)
+	var values = [0 as Count, 1, 3, allBits(field.width), past] as table.Places
+	if field.width == target.u64FieldBytes as Count then values.push(0xFFFFFFFF)
+	return values
 end 'sweptValues'
 
 // damagedValue is what a field of a copy with several writes is made: an extreme, a number near what it held or near the
@@ -231,7 +310,9 @@ function damagedValue(held Count, width Count, bytes Count, mutates random table
 	end 'turned'
 	let near = held if kind == 1 else bytes
 	let step = table.itemAt(steps, at: random.below(steps.count()))
-	return target.sum(near, b: step) if random.below(2) == 0 or near < step else near - step
+	let goesDown = random.below(2) == 1
+	if goesDown and near >= step then return near - step
+	return try near + step otherwise near
 end 'damagedValue'
 
 function damagedMember(member ByteArray, fields MemberFields, mutates random table.DamageRandom) returns ByteArray
@@ -244,17 +325,21 @@ function damagedMember(member ByteArray, fields MemberFields, mutates random tab
 	return copy
 end 'damagedMember'
 
-// pushMembers adds the members of a fixture, each as a file of its own.
-function pushMembers(mutates members DamagedFiles, name String)
-	let file = staticFixture("{name}.lib")
+// pushMembers adds the members of an archive of the fixtures, each as a file of its own, or the one that is named.
+function pushMembers(mutates members DamagedFiles, archive String, only Option with String = Option.none)
+	let file = staticFixture(archive)
 	var budget = NameBudget.forFile(file.count())
-	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) otherwise panic("damage test: {name} is not read") 'members'
+	var pushed = false
+	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) otherwise panic("damage test: {archive} is not read") 'members'
+		if only.isSome() and member.name != only.clone().unwrap() then continue 'members'
+		pushed = true
 		var bytes = ByteArray.create(0)
 		for at in member.span.start upto member.span.finish() 'bytes'
 			bytes.push(try file.get(at) otherwise panic("damage test: a member past its archive"))
 		end 'bytes'
 		members.push(bytes)
 	end 'members'
+	if not pushed then panic("damage test: {archive} has no member to take")
 end 'pushMembers'
 
 // DamageTally is what a run of damaged copies came to.
@@ -263,15 +348,17 @@ type DamageTally
 	var refusals as Count
 	var outgrown as Count
 	var pastContainer as Count
+	// The reasons of damage that the run must reach, and those of them that it has.
+	var wanted as ast.StringList
 	var reached as table.StringMap with bool
 
-	static function new() returns DamageTally
-		return DamageTally{models: 0, refusals: 0, outgrown: 0, pastContainer: 0, reached: table.StringMap.new() as table.StringMap with bool}
+	static function new(consumes wanted ast.StringList) returns DamageTally
+		return DamageTally{models: 0, refusals: 0, outgrown: 0, pastContainer: 0, wanted: wanted, reached: table.StringMap.new() as table.StringMap with bool}
 	end 'new'
 
 	function refused(mutates self, why String)
 		refusals = table.successor(refusals)
-		for reason in reachedDamage 'reasons'
+		for reason in wanted 'reasons'
 			if why.endsWith(": {reason}") then reached.insert(reason.clone(), value: true)
 		end 'reasons'
 	end 'refused'
@@ -283,9 +370,9 @@ type DamageTally
 end 'DamageTally'
 
 // readWhole reads every member of an archive, past those that are refused.
-function readWhole(consumes file ByteArray, mutates tally DamageTally)
+function readWhole(consumes file ByteArray, platform ast.Target, mutates tally DamageTally)
 	let bytes = file.count()
-	var archive = try readObjectArchive(file, platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
+	var archive = try readObjectArchive(file, platform: platform) otherwise (refusal) 'refused'
 		tally.refused(refusalText(refusal))
 		return
 	end 'refused'
@@ -300,9 +387,9 @@ function readWhole(consumes file ByteArray, mutates tally DamageTally)
 end 'readWhole'
 
 // readAlone gives a member to the reader of objects, whatever the reader of the archive's names makes of it.
-function readAlone(member ByteArray, mutates tally DamageTally)
+function readAlone(member ByteArray, platform ast.Target, mutates tally DamageTally)
 	tally.pastContainer = table.successor(tally.pastContainer)
-	var read = try readObjectMember(member, image: target.wholeFile(member), platform: ast.Target.windowsX64()) otherwise (fault) 'damaged'
+	var read = try readObjectMember(member, image: target.wholeFile(member), platform: platform) otherwise (fault) 'damaged'
 		tally.refused("damaged: {fault.describe()}")
 		return
 	end 'damaged'
@@ -312,6 +399,59 @@ function readAlone(member ByteArray, mutates tally DamageTally)
 	end 'read'
 end 'readAlone'
 
+// ObjectDamage is what a run of damaged copies of objects of one format is made of: the archives damaged whole, the members
+// that take several writes, the members in which each field is written by itself, and the reasons of damage that the copies
+// must reach.
+type ObjectDamage
+	var platform as ast.Target
+	var archives as DamagedFiles
+	var members as DamagedFiles
+	var swept as DamagedFiles
+	var severalCopies as Count
+	var reasons as ast.StringList
+	var seed as Count
+
+	static function make(platform ast.Target, consumes archives DamagedFiles, consumes members DamagedFiles, consumes swept DamagedFiles, severalCopies Count, consumes reasons ast.StringList, seed Count) returns ObjectDamage
+		return ObjectDamage{platform: platform.clone(), archives: archives, members: members, swept: swept, severalCopies: severalCopies, reasons: reasons, seed: seed}
+	end 'make'
+end 'ObjectDamage'
+
+// expectDamageHeld reads every damaged copy: each ends in a model within what its bytes allow or in a refusal.
+function expectDamageHeld(damage ObjectDamage) throws TestFailure
+	var random = table.DamageRandom.seeded(damage.seed)
+	var tally = DamageTally.new(damage.reasons.clone())
+	for i in 0 upto damagedWholeCopies 'whole'
+		readWhole(damagedCopy(damage.archives, turn: i, random: random), platform: damage.platform, tally: tally)
+	end 'whole'
+	var alone = 0 as Count
+	for seed in damage.swept 'swept'
+		for field in try memberFields(seed) otherwise panic("damage test: a member of a fixture is not read") 'fields'
+			for value in sweptValues(seed, field: field) 'values'
+				var damaged = seed.clone()
+				writeField(damaged, field: field, value: value)
+				alone = table.successor(alone)
+				readAlone(damaged, platform: damage.platform, tally: tally)
+				readWhole(archiveOfOne(damaged), platform: damage.platform, tally: tally)
+			end 'values'
+		end 'fields'
+	end 'swept'
+	for _ in 0 upto damage.severalCopies 'several'
+		let seed = table.itemAt(damage.members, at: random.below(damage.members.count()))
+		let fields = try memberFields(seed) otherwise panic("damage test: a member of a fixture is not read")
+		let damaged = damagedMember(seed, fields: fields, random: random)
+		alone = table.successor(alone)
+		readAlone(damaged, platform: damage.platform, tally: tally)
+		readWhole(archiveOfOne(damaged), platform: damage.platform, tally: tally)
+	end 'several'
+	try Expect.equal(tally.outgrown, expected: 0)
+	try Expect.equal(tally.models > 0 and tally.refusals > 0, expected: true)
+	// Most copies are of one member, which the reader of objects takes past its container.
+	try Expect.equal(alone > target.product(damagedWholeCopies, b: 3) and tally.pastContainer > alone, expected: true)
+	for reason in damage.reasons 'reasons'
+		try Expect.equal("{reason}: {tally.reached.has(reason)}", expected: "{reason}: true")
+	end 'reasons'
+end 'expectDamageHeld'
+
 test 'every damaged copy of an archive of objects reads into models or is refused, within what its bytes allow'
 	var archives = DamagedFiles.create(0)
 	for name in damagedObjectArchives 'archives'
@@ -319,42 +459,47 @@ test 'every damaged copy of an archive of objects reads into models or is refuse
 	end 'archives'
 	var members = DamagedFiles.create(0)
 	for name in modelledArchives 'seeds'
-		pushMembers(members, name: name)
+		pushMembers(members, archive: "{name}.lib")
 	end 'seeds'
 	var swept = DamagedFiles.create(0)
 	for name in sweptArchives 'chosen'
-		pushMembers(swept, name: name)
+		pushMembers(swept, archive: "{name}.lib")
 	end 'chosen'
-	var random = table.DamageRandom.seeded(objectDamageSeed)
-	var tally = DamageTally.new()
-	for i in 0 upto damagedWholeCopies 'whole'
-		readWhole(damagedCopy(archives, turn: i, random: random), tally: tally)
-	end 'whole'
-	var alone = 0 as Count
-	for seed in swept 'swept'
-		for field in try memberFields(seed) otherwise panic("damage test: a member of a fixture is not read") 'fields'
-			for value in sweptValues(seed, field: field) 'values'
-				var damaged = seed.clone()
-				writeField(damaged, field: field, value: value)
-				alone = table.successor(alone)
-				readAlone(damaged, tally: tally)
-				readWhole(archiveOfOne(damaged), tally: tally)
-			end 'values'
-		end 'fields'
-	end 'swept'
-	for _ in 0 upto damagedSeveralCopies 'several'
-		let seed = table.itemAt(members, at: random.below(members.count()))
-		let fields = try memberFields(seed) otherwise panic("damage test: a member of a fixture is not read")
-		let damaged = damagedMember(seed, fields: fields, random: random)
-		alone = table.successor(alone)
-		readAlone(damaged, tally: tally)
-		readWhole(archiveOfOne(damaged), tally: tally)
-	end 'several'
-	Expect.equal(tally.outgrown, expected: 0)
-	Expect.equal(tally.models > 0 and tally.refusals > 0, expected: true)
-	// Most copies are of one member, which the reader of objects takes past its container.
-	Expect.equal(alone > target.product(damagedWholeCopies, b: 3) and tally.pastContainer > alone, expected: true)
-	for reason in reachedDamage 'reasons'
-		Expect.equal("{reason}: {tally.reached.has(reason)}", expected: "{reason}: true")
-	end 'reasons'
+	try expectDamageHeld(ObjectDamage.make(ast.Target.windowsX64(), archives: archives, members: members, swept: swept, severalCopies: damagedSeveralCopies, reasons: reachedDamage.clone(), seed: objectDamageSeed))
 end 'every damaged copy of an archive of objects reads into models or is refused, within what its bytes allow'
+
+// The members of ELF objects in which every field is written by itself, by their archive and their name without the
+// processor's directory. Between them they hold COMDAT groups, constructors, call frames with personality and language
+// tables, and sections kept by the object's word.
+let sweptElfMembers = [("comdat", "comdat_a_gcc.o"), ("ctors", "ctors_clang.o"), ("frames", "frames_cleanup_gcc.o"), ("sets", "sets_gcc.o")]
+
+// The reasons of damage that only a reading past an ELF object's headers can give.
+let reachedElfDamage = ["a symbol's type", "the section of a table of relocations", "a symbol's section", "a section of two groups", "the name of a group", "two relocations of the same bytes", "the symbol of a relocation", "the CIE of an entry of .eh_frame", "a relocation of no address of an entry of .eh_frame", "the length of an entry of .eh_frame"]
+
+function elfDamageOf(arch ast.TargetArch, severalCopies Count, seed Count) returns ObjectDamage
+	var archives = DamagedFiles.create(0)
+	var members = DamagedFiles.create(0)
+	for name in elfArchivesFor(arch) 'archives'
+		let fixture = "{elfFixture(arch, name: name)}.a"
+		archives.push(staticFixture(fixture))
+		pushMembers(members, archive: fixture)
+	end 'archives'
+	var swept = DamagedFiles.create(0)
+	for (name, member) in sweptElfMembers 'chosen'
+		pushMembers(swept, archive: "{elfFixture(arch, name: name)}.a", only: Option.some(member.clone()))
+	end 'chosen'
+	// A member of link-time code of LLVM's is bitcode, which has no fields of ELF.
+	var objects = DamagedFiles.create(0)
+	for member in members 'members'
+		if isElfMember(member) then objects.push(member.clone())
+	end 'members'
+	return ObjectDamage.make(linuxTargetOf(arch), archives: archives, members: objects, swept: swept, severalCopies: severalCopies, reasons: reachedElfDamage.clone(), seed: seed)
+end 'elfDamageOf'
+
+test 'every damaged copy of an archive of ELF objects of x64 reads into models or is refused, within what its bytes allow'
+	try expectDamageHeld(elfDamageOf(ast.TargetArch.x64, severalCopies: damagedElfSeveralCopies, seed: elfDamageSeedX64))
+end 'every damaged copy of an archive of ELF objects of x64 reads into models or is refused, within what its bytes allow'
+
+test 'every damaged copy of an archive of ELF objects of arm64 reads into models or is refused, within what its bytes allow'
+	try expectDamageHeld(elfDamageOf(ast.TargetArch.arm64, severalCopies: damagedElfSeveralCopies, seed: elfDamageSeedArm64))
+end 'every damaged copy of an archive of ELF objects of arm64 reads into models or is refused, within what its bytes allow'
