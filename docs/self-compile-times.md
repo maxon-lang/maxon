@@ -2201,6 +2201,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 13:27:24 | 3a8ea936 | fuzz --joins writes closures that return from inside what they give, and holds each to its twin | 576981 | 10421 | 10330 | 10152 | 28257280 | 2157.0 | 2270.7 | eric-pc x64-windows | Lint +2.8% since 1860e96c, Instructions +4.33% since f885fe9b | 5404 | 125256 | 3.2 | 1.4 | 0.3 | 34253 | — | 286110130614 (index 98.276291, 201d02f6) |
 | 2026-12-29 13:32:00 | 15f0035a | A refill of a heap's stack pops its slot itself, so a door keeps no entry check on arm64 | 576981 | 10493 | 10209 | 10060 | 28257920 | 2156.6 | 2270.5 | eric-pc x64-windows | Lint +2.1% since 1860e96c, Instructions +4.19% since f885fe9b | 5399 | 125258 | 2.2 | 1.1 | 0.3 | 34038 | — | 285506696526 (index 98.137350, 201d02f6) |
 | 2026-12-29 13:33:45 | c8359388 | --verify-ir holds every return of a function to one kind | 576997 | 10527 | 10347 | 10018 | 28259648 | 2153.9 | 2273.6 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +4.34% since f885fe9b | 5435 | 125258 | 2.6 | 1.6 | 0.4 | 34150 | — | 285924684044 (index 98.276554, 201d02f6) |
+| 2026-12-29 13:38:12 | e2e8d901 | The nightly runs the plants file in six shares, a job each | 576997 | 10492 | 10293 | 9919 | 28259648 | 2151.0 | 2272.0 | eric-pc x64-windows | Lint +2.4% since 1860e96c, Instructions +4.26% since f885fe9b | 5405 | 125258 | 2.5 | 0.3 | 0.2 | 34141 | — | 285997235960 (index 98.205801, 201d02f6) |
 
 ## Accepted rises
 
@@ -3567,6 +3568,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 13:27:24 | 3a8ea936 | eric-pc x64-windows | 6 | 51305985 | 11395.2 | 15390 | 1200.7 | 1.998 | 2.21 | 1.82 | — | 31707651 | 2.000 |
 | 2026-12-29 13:32:00 | 15f0035a | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15281 | 1188.2 | 1.998 | 2.12 | 1.80 | — | 31707651 | 2.000 |
 | 2026-12-29 13:33:45 | c8359388 | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15437 | 1201.6 | 1.998 | 2.25 | 1.84 | — | 31707651 | 2.000 |
+| 2026-12-29 13:38:12 | e2e8d901 | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15218 | 1202.9 | 1.998 | 2.18 | 1.81 | — | 31707651 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
