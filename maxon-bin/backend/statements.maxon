@@ -212,6 +212,7 @@ type StatementPlaces
 		bodies = table.IntMap.new()
 		self.noteAnchors(u, p: p, f: f, fn: fn)
 		if anchorAt.isEmpty() then return
+		self.openHeadingAnchors(u, f: f, fn: fn, lay: lay)
 		self.noteRows(u, p: p)
 		placedBy.clear()
 		placedApart.clear()
@@ -343,16 +344,48 @@ type StatementPlaces
 		stopKept.push(kept)
 	end 'noteStop'
 
-	// placeAnchor gives the statement of the anchor n a place where its line has no stop, and one on a way past a block that ran
-	// it, where it heads its line, unless the way comes at once to a stop of the line: resumeLines finds which of the line's
-	// stops it comes to later.
+	// openHeadingAnchors gives every heading statement anchor whose code is laid out in place an entry row of its line, so
+	// unrolled rounds on the same line each stop once without splitting single-line compound statements or wrapped expressions.
+	function openHeadingAnchors(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
+		let entry = fn.orderAt(0) as Count
+		let body = fn.edgeAt(refIndex(fn.instrAt(bodyJumpOf(fn, b: entry)))).target as Count
+		for n in 0 upto anchorAt.count() 'anchors'
+			if not self.beginsLine(u, f: f, n: n) then continue 'anchors'
+			let i = table.itemAt(anchorAt, at: n)
+			let on = table.itemAt(anchorLines, at: n)
+			let b = table.itemAt(fn.anchorBlock, at: i)
+			if lay.codeEndAt(b) == notPlaced then continue 'anchors'
+			let k = anchorPlace(fn, i: i)
+			if k >= fn.blockEnd(b) then continue 'anchors'
+			let at = lay.codeAtAt(k)
+			if at >= lay.codeEndAt(b) then continue 'anchors'
+			if self.startsFirstRow(u, fn: fn, entry: entry, body: body, b: b, k: k, on: on) then continue 'anchors'
+			let own = fn.spanAt(k)
+			if not startsStatement(own) then continue 'anchors'
+			let s = ir.movedSpan(own, base: u.originBase)
+			if lineOf.getOr(spanMapKey(s), fallback: noItem) != on then continue 'anchors'
+			u.markAt(at, s: s, from: RowArrival.starts, arrival: RowArrival.enters)
+		end 'anchors'
+	end 'openHeadingAnchors'
+
+	// startsFirstRow is whether instruction k of block b is the function's first statement, already covered by its first row.
+	function startsFirstRow(u CodeUnit, fn MirFunction, entry Count, body Count, b Count, k Count, on Count) returns bool
+		if u.lineOffsets.count() <= u.firstRow then return false
+		if lineOf.getOr(spanMapKey(u.lineSpanAt(u.firstRow)), fallback: noItem) != on then return false
+		return b == entry or (b == body and k == fn.blockFirst(body))
+	end 'startsFirstRow'
+
+	// placeAnchor gives each heading statement anchor a place unless its forward walk lands on a stop of its line, and gives a
+	// non-heading anchor one only where its line has no stop and no place yet.
 	function placeAnchor(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, n Count)
 		let i = table.itemAt(anchorAt, at: n)
 		let on = table.itemAt(anchorLines, at: n)
 		let heading = self.beginsLine(u, f: f, n: n)
-		if not (heading and f.debugAt(i).bypassed) and self.line(on).lastStop != noItem then return
-		if not heading and self.line(on).placed then return
-		if f.debugAt(i).bypassed and self.landsOnStop(fn, lay: lay, i: i, on: on) then return
+		if not heading 'other'
+			if self.line(on).lastStop != noItem or self.line(on).placed then return
+		end 'other' else 'heading'
+			if self.landsOnStop(u, fn: fn, lay: lay, i: i, on: on) then return
+		end 'heading'
 		let before = u.debugPlaces.count()
 		placing = i
 		blocksApart = 0
@@ -362,25 +395,42 @@ type StatementPlaces
 		if u.debugPlaces.count() > before then self.line(on).placed = true
 	end 'placeAnchor'
 
-	// landsOnStop is whether the code that the way of the anchor of the statement i runs next is a stop of the line on.
-	function landsOnStop(fn MirFunction, lay BlockLayout, i Count, on Count) returns bool
+	// landsOnStop is whether the code that the way of the anchor of the statement i runs next is a stop of the line on,
+	// walking past neutral code and continuation lines of the same multi-line statement (lines with no statement anchor of their own).
+	function landsOnStop(u CodeUnit, fn MirFunction, lay BlockLayout, i Count, on Count) returns bool
 		let b = table.itemAt(fn.anchorBlock, at: i)
-		var at = lay.codeEndAt(b)
-		if at == notPlaced 'jumped'
+		let entry = fn.orderAt(0) as Count
+		let body = fn.edgeAt(refIndex(fn.instrAt(bodyJumpOf(fn, b: entry)))).target as Count
+		if self.startsFirstRow(u, fn: fn, entry: entry, body: body, b: b, k: anchorPlace(fn, i: i), on: on) then return true
+		if lay.codeEndAt(b) == notPlaced 'jumped'
 			let lands = try landingOf(lay, b: b) as Count otherwise panic("backend: a block that lands in none")
-			at = codeFrom(fn, lay: lay, b: lands, k: fn.blockFirst(lands))
-		end 'jumped' else if anchorPlace(fn, i: i) >= fn.blockEnd(b) and not runsOnInto(fn, lay: lay, b: b).isSome() 'left'
-			return false
-		end 'left' else 'here'
-			at = codeFrom(fn, lay: lay, b: b, k: anchorPlace(fn, i: i))
-		end 'here'
+			return self.hasStopAt(on, at: codeFrom(fn, lay: lay, b: lands, k: fn.blockFirst(lands)))
+		end 'jumped'
+		let start = anchorPlace(fn, i: i)
+		if start >= fn.blockEnd(b) 'left'
+			if not runsOnInto(fn, lay: lay, b: b).isSome() then return false
+			return self.hasStopAt(on, at: lay.codeEndAt(b))
+		end 'left'
+		for k in start upto fn.blockEnd(b) 'walk'
+			let at = lay.codeAtAt(k)
+			if self.hasStopAt(on, at: at) then return true
+			if at >= codeFrom(fn, lay: lay, b: b, k: table.successor(k)) then continue 'walk'
+			let own = fn.spanAt(k)
+			if not startsStatement(own) then continue 'walk'
+			let other = lineOf.getOr(spanMapKey(ir.movedSpan(own, base: u.originBase)), fallback: noItem)
+			if other != noItem and self.line(other).lastAnchor != noItem then return false
+		end 'walk'
+		return false
+	end 'landsOnStop'
+
+	function hasStopAt(on Count, at Count) returns bool
 		var n = self.line(on).lastStop
 		while n != noItem 'stops'
 			if table.itemAt(stopAt, at: n) == at then return true
 			n = table.itemAt(priorStop, at: n)
 		end 'stops'
 		return false
-	end 'landsOnStop'
+	end 'hasStopAt'
 
 	function findStops(mutates self, fn MirFunction, lay BlockLayout)
 		stopBlock.clear()
@@ -594,14 +644,14 @@ type StatementPlaces
 			let last = self.line(on).lastStop
 			if last == noItem or not self.line(on).resumable then continue 'lines'
 			let bypassed = self.line(on).bypassed
-			if not bypassed and table.itemAt(priorStop, at: last) == noItem then continue 'lines'
+			if not bypassed and not self.line(on).placed and table.itemAt(priorStop, at: last) == noItem then continue 'lines'
 			self.findEntries(fn, lay: lay)
 			self.markPoints(u, f: f, fn: fn, on: on)
 			if bypassed then self.openRowsPast(u, f: f, fn: fn, lay: lay, on: on)
 			self.resumeStops(u, f: f, fn: fn, lay: lay, reach: reach, on: on)
 		end 'lines'
 		for (j, at) in openedAt.enumerated() 'opened'
-			u.resumeAt(at, s: table.itemAt(openedSpans, at: j as Count))
+			u.markAt(at, s: table.itemAt(openedSpans, at: j as Count), from: RowArrival.continues, arrival: RowArrival.resumes)
 		end 'opened'
 	end 'resumeLines'
 
@@ -821,11 +871,13 @@ type StatementPlaces
 			if theirs == mine 'shared'
 				if within == noItem then return CodeClass.own if below == noItem else CodeClass.inner
 				if below == noItem or not self.inOneCopy(u, a: below, b: within) then return CodeClass.around
+				if self.line(below).lastAnchor == noItem then return CodeClass.neutral
 				return CodeClass.other
 			end 'shared'
 			below = mine
 			mine = self.line(mine).call
 		end 'calls'
+		if below != noItem and self.line(below).lastAnchor == noItem and self.line(on).call == noItem then return CodeClass.neutral
 		return CodeClass.other
 	end 'spanClass'
 

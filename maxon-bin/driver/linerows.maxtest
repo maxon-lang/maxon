@@ -146,19 +146,20 @@ function sidecarFunction(reader mxdbg.MxdbgReader, name String) returns (Count, 
 	panic("the sidecar has no function {name}")
 end 'sidecarFunction'
 
-// lineEntries is how many places of program, built as of, a breakpoint on line plants at: the line entry rows of the line.
-function lineEntries(reader mxdbg.MxdbgReader, of String, line Count) returns Count
-	var entries = 0 as Count
+// lineRowsMatching is how many rows of line in program (built as of) have or lack the line-entry flag.
+function lineRowsMatching(reader mxdbg.MxdbgReader, of String, line Count, entries bool) returns Count
+	var found = 0 as Count
 	for r in 0 upto reader.lineCount() 'rows'
 		let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
-		if isRowOf(reader, r: r, of: of, line: line) and (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then entries = try entries + 1 otherwise panic("more rows than a count")
+		let isEntry = (flags and mxdbg.MxdbgLineFlagLineEntry) != 0
+		if isRowOf(reader, r: r, of: of, line: line) and isEntry == entries then found = try found + 1 otherwise panic("more rows than a count")
 	end 'rows'
-	return entries
-end 'lineEntries'
+	return found
+end 'lineRowsMatching'
 
 // requireEntries holds the line of program that starts with marker to that many places a breakpoint on it plants at.
 function requireEntries(reader mxdbg.MxdbgReader, of String, program String, marker String, expected Count)
-	let found = lineEntries(reader, of: of, line: programLine(program, marker: marker))
+	let found = lineRowsMatching(reader, of: of, line: programLine(program, marker: marker), entries: true)
 	if found != expected then panic("a breakpoint on the line `{marker}` of {of} plants at {found} places, and {expected} was expected")
 end 'requireEntries'
 
@@ -192,3 +193,40 @@ test 'what a block starts with before its first statement is no statement of the
 	let reader = builtSidecar(zeroedProgram, of: "zeroed", coverage: false, target: ast.Target.linuxX64())
 	requireEntries(reader, of: "zeroed", program: zeroedProgram, marker: "if n > 2 then return", expected: 1)
 end 'what a block starts with before its first statement is no statement of the block laid out before'
+
+// An unrolled loop whose body is one statement on its line opens a stop for each round, while a wrapped expression
+// whose arguments are evaluated across lines stays a single stop.
+let unrolledLineProgram = "typealias Count = int(0 to 1000000)\n\nfunction step(x Count, depth Count) returns Count\n\tif depth > 0 then return step(x, depth: depth - 1)\n\treturn (x + 1) mod 1000\nend 'step'\n\nfunction pair(a Count, b Count) returns Count\n\treturn (a * 3 + b) mod 1000\nend 'pair'\n\nfunction rounds(n Count, depth Count) returns Count\n\tif depth > 0 then return rounds(n, depth: depth - 1)\n\tvar x = n\n\tfor _ in 0 upto 3 'u'\n\t\tx = (x * 3 + 1) mod 1000\n\tend 'u'\n\tlet wrapped = pair(\n\t\tstep(x, depth: 1),\n\t\tb: step(n, depth: 1)\n\t)\n\treturn wrapped\nend 'rounds'\n\nfunction main() returns ExitCode\n\tprint(\"\{rounds(4, depth: 1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// stopPlaces is how many places a breakpoint on line of program (built as of) plants at: its statement line entries plus its
+// statement places.
+function stopPlaces(reader mxdbg.MxdbgReader, of String, line Count) returns Count
+	var stops = 0 as Count
+	for r in 0 upto reader.lineCount() 'rows'
+		let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
+		if isRowOf(reader, r: r, of: of, line: line) and mxdbg.mxdbgBreaksOnLine(flags) then stops = try stops + 1 otherwise panic("more rows than a count")
+	end 'rows'
+	for p in 0 upto reader.placeCount() 'places'
+		if reader.word(reader.places, i: p, field: mxdbg.MxdbgPlaceLine) as Count != line then continue 'places'
+		if reader.nameOf(reader.files, i: reader.word(reader.places, i: p, field: mxdbg.MxdbgPlaceFileId) as Count) == "{of}.maxon" then stops = try stops + 1 otherwise panic("more places than a count")
+	end 'places'
+	return stops
+end 'stopPlaces'
+
+test 'each unrolled round on one line gets a line entry and a wrapped call keeps one'
+	let reader = builtSidecar(unrolledLineProgram, of: "unrolledline", coverage: false, target: ast.Target.linuxX64())
+	requireEntries(reader, of: "unrolledline", program: unrolledLineProgram, marker: "x = (x * 3 + 1) mod 1000", expected: 3)
+	let wrapped = stopPlaces(reader, of: "unrolledline", line: programLine(unrolledLineProgram, marker: "let wrapped = pair("))
+	if wrapped != 1 then panic("a breakpoint on the wrapped call plants at {wrapped} places, and 1 was expected")
+end 'each unrolled round on one line gets a line entry and a wrapped call keeps one'
+
+// A block-exit drop at the end of an if block keeps a real source row for traces and panics, without starting a second
+// statement or line entry on the if's line.
+let droppedIfProgram = "typealias Texts = Array with String\n\nfunction work(flag bool, n Count) returns Count\n\tif flag 'blk'\n\t\tvar items = Texts.create(0)\n\t\titems.push(\"item \{n\}\")\n\t\tprint(\"\{items.count()\}\\n\")\n\tend 'blk'\n\treturn n\nend 'work'\n\nfunction main() returns ExitCode\n\tprint(\"\{work(true, n: 5)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a block-exit drop keeps a real source row without adding a second line entry on its if'
+	let reader = builtSidecar(droppedIfProgram, of: "droppedif", coverage: false, target: ast.Target.linuxX64())
+	let ifLine = programLine(droppedIfProgram, marker: "if flag 'blk'")
+	requireEntries(reader, of: "droppedif", program: droppedIfProgram, marker: "if flag 'blk'", expected: 1)
+	if lineRowsMatching(reader, of: "droppedif", line: ifLine, entries: false) == 0 then panic("the block-exit drop of `if flag 'blk'` lost its source row")
+end 'a block-exit drop keeps a real source row without adding a second line entry on its if'
