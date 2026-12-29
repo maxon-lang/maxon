@@ -220,6 +220,24 @@ test 'a socket relay can wake through its child but an unrelated timer cannot'
 	Expect.contains(m.outcome().ending.text(), needle: "the hang oracle failed: the event queue waits without a deadline")
 end 'a socket relay can wake through its child but an unrelated timer cannot'
 
+test 'a listener can wake a TCP client only until its peer is accepted'
+	var m = newRig()
+	let (listener, port, client) = newDial(m)
+	Expect.equal(connects(m, fd: client, port: port), expected: 0)
+	enterPeer(m, fd: client)
+	let waiter = m.current
+	try waitForInput(m, fd: client)
+	let local = m.waiters()
+	m.judge(Owed.eventIfWaiting, waiters: local)
+	Expect.isFalse(m.ended(), message: "the listener can accept the peer")
+	m.switchTo(mainThread)
+	let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	enterPeer(m, fd: server)
+	m.thread.state = probeFutex()
+	m.switchTo(waiter)
+	Expect.isFalse(m.otherMayWake(), message: "only the listener's owner can run")
+end 'a listener can wake a TCP client only until its peer is accepted'
+
 test 'a TCP wait can end through work the monitor of its peer must take'
 	var m = newRig()
 	let talk = newTalk(m)
@@ -231,6 +249,23 @@ test 'a TCP wait can end through work the monitor of its peer must take'
 	Expect.isFalse(m.otherMayWake())
 	Expect.isTrue(m.otherMayWake([owner] as ProcessIndexes))
 end 'a TCP wait can end through work the monitor of its peer must take'
+
+test 'a parent that can still act may end a child whose leader left'
+	var m = newRig()
+	let child = probeChild(m)
+	m.switchTo(child)
+	let peer = placeOf(m.system.threads.count())
+	m.addThread(runner(idOfThread(peer)), index: peer)
+	m.thread.state = ThreadState.exited
+	m.switchTo(peer)
+	m.thread.state = probeFutex()
+	Expect.isTrue(m.waiters().canWakeFromOutside)
+	Expect.isTrue(m.otherMayWake())
+	m.switchTo(mainThread)
+	m.thread.state = probeFutex()
+	m.switchTo(peer)
+	Expect.isFalse(m.otherMayWake())
+end 'a parent that can still act may end a child whose leader left'
 
 test 'a child watching the parent pidfd can wake when the parent runs'
 	var m = newRig()

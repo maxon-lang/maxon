@@ -9805,6 +9805,9 @@ same routines and the same image.
   | `timerOwed` | with no thread spinning, an idle processor's timer is armed and every processor is idle with nobody holding the event queue's claim, or the claim's holder waits past that timer, or for no timer, or its word says that it waits no later than the timer and no thread waits in the event queue until a deadline; or a wait for an event is pending with no timer armed, and either every processor is idle with nobody holding the claim, or the claim is held and no thread is in the event queue's wait |
   | `hang` | an event queue in a search with children waits indefinitely with no work for the monitor, no other runnable thread, no deadline, arrival or deliverable signal and no wake source through the other processes' waits, even though a thread holds the claim. The oracle also fires when every thread waits with no deadline anywhere, nothing on its way over the loopback and no signal a waiter could take; or `main` has not returned, every processor is idle and nothing is queued, armed, in a call or waiting for an event, so that nothing runs again. Where the scheduler still counts a thread that runs, which a thread with no processor is, the second is found only where no thread but the monitor waits until a deadline or for what is on its way; or `main` has not returned, a processor is held, nothing is queued, armed or waited for as an event that the monitor could find, and no thread but the monitor waits until a deadline or for what is on its way, so that its rounds alone go on: not where a test watches the runtime (`testWatch`), where the thread that holds a processor lets the monitor's signal through or where a timer of processor time is armed, any of which may end a wait, and such a run ends as a `livelock` |
 
+  A TCP client waiting for its peer can wake through a process that holds the listener while the connection is queued for
+  `accept`, and through a holder of the peer's descriptor once accepted.
+
   **Skips.** An instant is not judged, and is counted by its reason, where the program has made no scheduler, `main` has returned,
   the exit is under way, a dump or a fatal listing has frozen the world, a test holds a party (any bit of the hold set but
   `testWatch`), the scheduler's lock or a processor's timers lock is held, or a debugger holds a green thread. A thread that spins
@@ -9956,6 +9959,7 @@ same routines and the same image.
   A pidfd becomes readable at exit and on 6.12 gains a hangup at reap.
   Seeds with bit 1 set reuse reaped pids early. A pidfd keeps the original identity even when its number is assigned again.
   `strayKill` reports a numeric signal outside the sender's ancestry or descendants, or unordered with the target's creation.
+  A signal sent by group number checks the assignment of the leader's number. Other members can join without the sender seeing their creation.
   `reapedTwice` reports a fresh consuming wait for a named child that the caller already reaped. Concurrent waiters and
   nonblocking checks can receive `ECHILD` without a finding.
   `leftBehind` checks a program that started a child. On return from main it reports a live or unreaped child or a retained

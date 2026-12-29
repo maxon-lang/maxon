@@ -16,7 +16,12 @@ extension Machine
 			let index = processIndexOf(at)
 			let member = table.itemAt(system.children, at: at as Count)
 			if index == processAt or member.pgid != group or member.state == ChildState.reaped then continue 'members'
-			let answer = self.processSignal(index, signal: signal, byNumber: selector != 0, outsideGroup: group != own)
+			// The sender knows the group number. Members can join it without notifying the sender.
+			if selector != 0 and signal != noSignal and target.signalNumbered(signal, linuxSystem: true).isSome() 'numeric'
+				self.checkRecipient(index, checkAssignment: member.id == group)
+				if self.ended() then return SyscallOutcome.returned(0)
+			end 'numeric'
+			let answer = self.processSignal(index, signal: signal, outsideGroup: group != own)
 			if result != 0 then result = answer
 		end 'members'
 		// A fatal send to the caller can finish the search. Post to every other member first.
@@ -24,7 +29,7 @@ extension Machine
 		return SyscallOutcome.returned(result)
 	end 'killGroup'
 
-	function checkRecipient(mutates self, index ProcessIndex)
+	function checkRecipient(mutates self, index ProcessIndex, checkAssignment bool = true)
 		let child = table.itemAt(system.children, at: index as Count)
 		if child.state != ChildState.live then return
 		let id = child.id
@@ -33,7 +38,7 @@ extension Machine
 			self.found(interp.Oracle.strayKill, what: "process {process.id} signalled process {id} outside its tree by number")
 			return
 		end 'outside'
-		if assigned.isSome() and not memory.races.before(assigned.unwrap()) 'unordered'
+		if checkAssignment and assigned.isSome() and not memory.races.before(assigned.unwrap()) 'unordered'
 			self.found(interp.Oracle.strayKill, what: "process {process.id} signalled pid {id} without observing its assignment to process {index}")
 		end 'unordered'
 	end 'checkRecipient'

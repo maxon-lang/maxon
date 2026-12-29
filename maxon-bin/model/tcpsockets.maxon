@@ -485,11 +485,23 @@ type TcpSocket implements FileObject
 		return events
 	end 'ready'
 
+	function awaitsAccept(child ObjectIndex) returns bool
+		for arrival in arrivals 'queued'
+			if arrival.child == child then return true
+		end 'queued'
+		return false
+	end 'awaitsAccept'
+
 	function wakeSources(at ObjectIndex, files OpenFiles, mutates sources WakeSources)
-		// Every process can connect to the loopback. A connection has just its peer.
 		if state == TcpState.listening then sources.accepts = true
-		if peer.isSome() then sources.objects.push(peer.clone().unwrap())
 		sources.objects.push(at)
+		if not peer.isSome() then return
+		let other = peer.clone().unwrap()
+		sources.objects.push(other)
+		// Until accept gives the peer an fd, only the listener can hand it out or close it.
+		if not opener.isSome() then return
+		let listener = opener.clone().unwrap()
+		if files.object(listener).awaitsAccept(other) then sources.objects.push(listener)
 	end 'wakeSources'
 
 	function watchPoints(at ObjectIndex, events Count) returns Option with Points
