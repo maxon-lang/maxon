@@ -198,8 +198,8 @@ export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeCo
 	let records = symbol == ir.Rt.rtRecsElem or symbol == ir.Rt.rtRecsOpen
 	let sized = records and constants.constantAt(recordSizeOperand).isSome()
 	let size = recordSize(constants) if sized else 0 as Count
-	// A word appended to a byte array is written in place where its width is a constant whole word and its order the
-	// little-endian one, as appendWord gives them.
+	// A word appended to a byte array is written in place where its width is a constant and its order the little-endian one, as
+	// appendWord gives them.
 	let appends = symbol == ir.Rt.rtBytesAppendWord
 	let wordWidth = appendedWidthOf(constants) if appends else 0 as Count
 	if not ir.writtenInPlace(symbol) or (reads and ins.dst == ir.noReg) or (records and not sized) or (appends and wordWidth == 0) 'call'
@@ -249,17 +249,24 @@ function recordSize(constants RuntimeConstants) returns Count
 	end 'size'
 end 'recordSize'
 
-// appendedWidthOf is the width of a word a byte array's appendWord writes in place, 0 where it is written by the entry:
-// one that is no constant whole word, or whose order is not the little-endian one.
+// appendedWidthOf is how many bytes of a word a byte array's appendWord writes in place, 0 where it is written by the entry:
+// a count that is no constant from 1 to a word's, or an order that is not the little-endian one.
 function appendedWidthOf(constants RuntimeConstants) returns Count
 	let width = match consumes constants.constantAt(appendWordWidthOperand) 'width'
 		some(bytes) gives bytes
 		none gives 0 as ir.Word
 	end 'width'
-	if width != 2 and width != 4 and width != 8 then return 0
+	if width < 1 or width > wordBytes as ir.Word then return 0
 	if not holdsConstant(constants, at: appendWordOrderOperand, value: littleEndianOrder) then return 0
-	return try width as Count otherwise panic("backend: a word of a width below 0")
+	return width as Count
 end 'appendedWidthOf'
+
+// storedWidthOf is the width of the one store that appends width bytes in place: the least of 1, 2, 4 and 8 that holds them. The bytes it
+// writes past them lie past the array's length, in room that the append asks for.
+function storedWidthOf(width Count) returns Count
+	if width <= 2 then return width
+	return 4 if width <= 4 else wordBytes
+end 'storedWidthOf'
 
 // holdsConstant is whether a constant defines the operand at index as value.
 function holdsConstant(constants RuntimeConstants, at Count, value ir.Word) returns bool

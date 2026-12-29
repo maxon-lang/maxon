@@ -2156,17 +2156,19 @@ function emitBytesInsert(mutates sel Selector, fn ir.IrFunction, start Count, bo
 	sel.grew(done)
 end 'emitBytesInsert'
 
-// emitAppendWord appends a word of width bytes where the room past the length holds it, as the capacity says: the length
-// grows by the width and the word is one store where the length was; a buffer that has to grow is the entry's.
+// emitAppendWord appends the low width bytes of a word where the room past the length holds the store of them (storedWidthOf), as
+// the capacity says: the length grows by the width and the word is one store where the length was; any other is the entry's.
 function emitAppendWord(mutates sel Selector, box MReg, word MReg, slow MBlockID, done MBlockID, width Count)
 	let length = sel.load(box, disp: imm32Of(arrayLengthOffset))
-	let room = sel.offset(length, disp: imm32Of(width))
+	let stored = storedWidthOf(width)
+	let room = sel.offset(length, disp: imm32Of(stored))
 	let capacity = sel.load(box, disp: imm32Of(arrayCapacityOffset))
 	sel.compare(room, b: capacity)
 	sel.branchTo(MCond.above, block: slow)
-	sel.store(box, disp: imm32Of(arrayLengthOffset), src: room)
+	let grown = room if stored == width else sel.offset(length, disp: imm32Of(width))
+	sel.store(box, disp: imm32Of(arrayLengthOffset), src: grown)
 	let at = sel.arrayElementAddress(box, index: length, shift: 0)
-	sel.storeWidth(at, src: word, width: ir.rawWidthOfBytes(width))
+	sel.storeWidth(at, src: word, width: ir.rawWidthOfBytes(stored))
 	sel.grew(done)
 end 'emitAppendWord'
 

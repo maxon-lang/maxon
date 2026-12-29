@@ -3,6 +3,11 @@
 
 let decimalBase = 10 as Count
 
+// twoDigits and fourDigits are the bases that a decimal text is written and measured by, for a division to a few digits.
+let twoDigits = 100 as Count
+
+let fourDigits = 10000 as Count
+
 // digitZero is the byte of '0'; the digit d is digitZero + d.
 let digitZero = 48 as Byte
 
@@ -66,11 +71,13 @@ function decimalLength(n Count, unsigned bool) returns Count
 		magnitude = __Raw.wrappingSub(0, right: n)
 		length = 2
 	end 'sign'
-	var rest = (magnitude / decimalBase) as Count
-	while rest != 0 'count'
-		length = __Raw.wrappingAdd(length, right: 1)
-		rest = rest / decimalBase
-	end 'count'
+	while magnitude >= fourDigits 'fours'
+		length = __Raw.wrappingAdd(length, right: 4)
+		magnitude = magnitude / fourDigits
+	end 'fours'
+	if magnitude >= 1000 then return __Raw.wrappingAdd(length, right: 3)
+	if magnitude >= twoDigits then return __Raw.wrappingAdd(length, right: 2)
+	if magnitude >= decimalBase then return __Raw.wrappingAdd(length, right: 1)
 	return length
 end 'decimalLength'
 
@@ -85,11 +92,15 @@ function writeDecimal(at Count, n Count, unsigned bool, length Count)
 		__Raw.storeByte(at, offset: 0, value: minusSign)
 	end 'sign'
 	var place = length
-	for _ in 0 upto digits 'digit'
-		place = __Raw.wrappingSub(place, right: 1)
-		__Raw.storeByte(at, offset: place, value: digitZero + value mod decimalBase)
-		value = value / decimalBase
-	end 'digit'
+	while digits >= 2 'pairs'
+		let pair = value mod twoDigits
+		value = value / twoDigits
+		place = __Raw.wrappingSub(place, right: 2)
+		__Raw.storeByte(at, offset: place, value: digitZero + pair / decimalBase)
+		__Raw.storeByte(at, offset: __Raw.wrappingAdd(place, right: 1), value: digitZero + pair mod decimalBase)
+		digits = __Raw.wrappingSub(digits, right: 2)
+	end 'pairs'
+	if digits != 0 then __Raw.storeByte(at, offset: __Raw.wrappingSub(place, right: 1), value: digitZero + value mod decimalBase)
 end 'writeDecimal'
 
 // storeNextText writes the bytes of a text at an offset from an address and gives the offset after them: the way a name is put

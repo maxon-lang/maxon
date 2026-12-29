@@ -61,11 +61,18 @@ function textOf(mutates l Lowerer, p ast.Project, part TextPart) returns Reg
 	return part.value
 end 'textOf'
 
-// interpolatedParts is the parts of the literal that e is, where it is one that interpolates.
-function interpolatedParts(l Lowerer, p ast.Project, e ast.NodeID) returns Option with diag.U32
+// literalOf is the parts of the string literal that e is, where it is one.
+function literalOf(l Lowerer, p ast.Project, e ast.NodeID) returns Option with diag.U32
 	let literal = ast.through(p.moduleAt(l.mi).tree, e: e)
 	if p.moduleAt(l.mi).tree.kindOf(literal) != ast.NodeKind.strLit then return Option.none
-	let partsRef = ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal)
+	return Option.some(ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal))
+end 'literalOf'
+
+// interpolatedParts is the parts of the literal that e is, where it is one that interpolates.
+function interpolatedParts(l Lowerer, p ast.Project, e ast.NodeID) returns Option with diag.U32
+	let literal = literalOf(l, p: p, e: e)
+	if not literal.isSome() then return Option.none
+	let partsRef = literal.unwrap()
 	if p.moduleAt(l.mi).tree.strIsPlain(partsRef) then return Option.none
 	return Option.some(partsRef)
 end 'interpolatedParts'
@@ -153,22 +160,51 @@ function dropFresh(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'parts'
 end 'dropFresh'
 
-// appendPartsTo adds the texts of the parts to the byte array arr in order, each straight into its room.
+// appendPartsTo adds the texts of the parts to the byte array arr in order, each straight into its room. The literal parts that
+// stand beside each other, as those around an escape do, are one text.
 function appendPartsTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, parts TextParts)
 	requirePacked(p, ms: ms, box: box)
 	let owned = ownArray(l, arr: arr, packed: true)
+	var literal = ByteArray.create(0)
 	for i in 0 upto parts.count() 'parts'
-		if parts.get(i).known and parts.get(i).length == 0 then continue 'parts'
+		if parts.get(i).known 'known'
+			literal.append(p.moduleAt(l.mi).tree.strPartText(parts.get(i).partsRef, index: parts.get(i).index).toByteArray())
+			continue 'parts'
+		end 'known'
+		appendLiteral(l, p: p, ms: ms, box: box, arr: owned, bytes: literal)
+		literal.clear()
 		if parts.get(i).isText() 'text'
-			let text = textOf(l, p: p, part: parts.get(i))
-			arrayAppendText(l, p: p, ms: ms, box: box, arr: owned, text: text)
+			arrayAppendText(l, p: p, ms: ms, box: box, arr: owned, text: parts.get(i).value)
 		end 'text' else 'digits'
 			let unsigned = flag(l, on: parts.get(i).unsigned)
 			entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesAppendDecimal, args: argsOf3(owned, b: parts.get(i).value, c: unsigned))
 		end 'digits'
 	end 'parts'
+	appendLiteral(l, p: p, ms: ms, box: box, arr: owned, bytes: literal)
 	dropFresh(l, p: p, ms: ms, parts: parts)
 end 'appendPartsTo'
+
+// WordShift is how far a byte is shifted into its place in a word, and past the last of them.
+typealias WordShift = int(0 to 64)
+
+// appendLiteral appends the bytes of a literal: those that a word holds as one word, written in place, and more by the call that
+// copies a String. Either makes the room of them all at once.
+function appendLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, bytes ByteArray)
+	if bytes.isEmpty() then return
+	if bytes.count() > wordBytes 'long'
+		let text = strReg(l, value: String.from(bytes))
+		arrayAppendText(l, p: p, ms: ms, box: box, arr: arr, text: text)
+		return
+	end 'long'
+	var word = 0 as Word64
+	var shift = 0 as WordShift
+	for byte in bytes 'bytes'
+		word = word or (byte as Word64) shl shift
+		shift = try shift + (bitsOfByte as WordShift) otherwise panic("lower: a word of more than eight bytes")
+	end 'bytes'
+	let held = konst(l, value: word as Word)
+	appendWordTo(l, p: p, site: box.site, arr: arr, word: held, bytes: bytes.count())
+end 'appendLiteral'
 
 // appendsTo is whether an assignment of value to target appends to target: the value is an interpolated literal of more
 // than one part whose first is target itself, a String read with no format.
