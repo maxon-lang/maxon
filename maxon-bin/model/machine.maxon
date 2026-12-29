@@ -111,7 +111,7 @@ let unsetWord = 0xBAD0BAD0BAD0BAD0 as Count
 
 // Machine is what executes: the thread that runs (threads.maxon), its process and that process's memory, each out of its table while it
 // runs; the simulated system, which holds the others and whose scheduler decides which of the threads runs; the program's code and image;
-// the count of the switch points that the scheduler was asked at, the returns held to a stop (stops.maxon), the layouts of the functions of
+// the count of the switch points that the scheduler was asked at, the tally of stops across processes, the layouts of the functions of
 // the IR entered so far, the bytes of the host that the frames of the IR of every thread and parked chain hold (framesHeld),
 // whether the run asks what the runtime owes (probes, probe.maxon), whether the running thread is a probe's, with the steps that it has
 // taken, and what the probes came to, the instants at which a reader from outside has it stand (holds.maxon), how many times a green thread's stack moved, the names of the words of the races found (raceMet), and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
@@ -135,7 +135,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var probing as bool
 	var probeSteps as Count
 	var tally as ProbeTally
-	var stops as StopsOwed
+	var stops as StopTally
 	var holding as Holds
 	var moves as Count
 	var forcedMoves as Count
@@ -155,7 +155,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		whole.tree.holds(working)
 		let process = Process.make(firstProcessId, main: mainThread, memory: firstMemory, fds: FdTable.ofStreams(), image: image, working: working)
 		let main = ModelThread.make(id, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, schedule: ScheduleFold.new(), ending: Option.none, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
+		return Machine{memory: memory, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, schedule: ScheduleFold.new(), ending: Option.none, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
 	end 'make'
 
 	function imageSystem() returns ast.TargetSystem
@@ -177,7 +177,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		var outcome = ModelOutcome.make(how, out: system.files.written(backend.linuxStdoutFd), err: system.files.written(backend.linuxStderrFd), switchPoints: switchPoints, steps: retired)
 		outcome.scheduleDigest = schedule.digest()
 		outcome.probes = tally.clone()
-		outcome.stops = stops.tally.clone()
+		outcome.stops = stops.clone()
 		outcome.holds = holding.tally.clone()
 		outcome.moves = moves
 		outcome.forcedMoves = forcedMoves

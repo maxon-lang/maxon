@@ -122,8 +122,9 @@
 
 	// runStatusLost is whether the status of a wait's child is lost, which it stays: a Linux run whose reaper ended before it relayed it,
 	// though the child may run on, or had not relayed that of an ended child by the bound that a deadline waits for it (statusAwaited).
+	// Like Go's Process.pidStatus this reads outside the lock that publishes the state: a loss waiter holds only the list lock.
 	function runStatusLost(wait Count) returns bool
-		return wordAt(wait, offset: waitLostKeyOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
+		return __Raw.loadAcquire(wait, offset: waitLostKeyOffset) != noEntry and not isReaped(wait)
 	end 'runStatusLost'
 
 	// isReaped is whether a look at the child has taken its status, kept in the wait: on macOS it reaped the child, on Linux it read the
@@ -169,6 +170,12 @@
 	// the mutexes that the settle is made under (settleRun), that a look at the child is made under (waitLookLockOffset) and that the
 	// end of the child's tree is held by (endClaim), what the reap that took the child's status measured of it (a usage), and a record
 	// for each of the two output streams and for the input.
+	//
+	// The child, pid, start and reaper are fixed while the wait is shared. The settle lock guards settling, the look lock
+	// guards status and usage, and the loss lock guards the list of waiters. A look publishes usage through isReaped.
+	// The end lock guards the route, end state, sweep, refusal, remaining members and route result. The exit report is
+	// immutable once its verdict publishes it. Outside these locks the settle, cut, survived, reaped, run end, dump grace,
+	// verdict and entry keys are read with acquire and published with release or an atomic exchange.
 	let waitProcessKeyOffset = 0
 
 	let waitChildOffset = 8
@@ -775,8 +782,8 @@
 		freeUncounted(wordAt(stream, offset: streamTextOffset))
 	end 'freeStream'
 
-	// What ended a run before its child and its output did (waitCutOffset), which only the green thread that waits for the run writes, so
-	// that a run has one end: nothing; its deadline while the child ran, which the run answers as a timeout (or the tree's survival); its
+	// What ended a run before its child and its output did (waitCutOffset), also read by a watch while the waiter publishes the end:
+	// nothing; its deadline while the child ran, which the run answers as a timeout (or the tree's survival); its
 	// deadline after the child's exit, which the run answers as its output held where an output stream had not ended (or as the tree's
 	// survival), and else as the exit; or the cancel of the coroutine that waits for it (cancelEnd).
 	let cutByNothing = 0 as Count
@@ -789,7 +796,7 @@
 
 	// expiredBeforeExit is whether a run's deadline came while its child ran.
 	function expiredBeforeExit(wait Count) returns bool
-		return wordAt(wait, offset: waitCutOffset) == cutBeforeExit
+		return __Raw.loadAcquire(wait, offset: waitCutOffset) == cutBeforeExit
 	end 'expiredBeforeExit'
 
 	// What a run ended with (runVerdict): its child's exit; that exit with an output stream that a process held at a deadline after it;
@@ -818,13 +825,14 @@
 	// held stream is one of its effects. What the deadline found is the answer over an end of the child's run that came after it
 	// (deadlineJudged). An end of the child's run is the answer over a cancel beside it, whose answer says that no process was ended.
 	function runVerdict(wait Count) returns Count
-		let survived = wordAt(wait, offset: waitSurvivedOffset) != 0
-		if expiredBeforeExit(wait) then return verdictTreeSurvived if survived else verdictTimedOut
+		let survived = endOutlived(wait)
+		let cut = __Raw.loadAcquire(wait, offset: waitCutOffset)
+		if cut == cutBeforeExit then return verdictTreeSurvived if survived else verdictTimedOut
 		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
-		let cutAfter = wordAt(wait, offset: waitCutOffset) == cutAfterExit
+		let cutAfter = cut == cutAfterExit
 		if not cutAfter and runEnded == runEndedSurvived then return verdictRunEndSurvived
 		if not cutAfter and runEnded == runEndedTree then return verdictRunEnded
-		if wordAt(wait, offset: waitCutOffset) == cutByCancel then return verdictCancelled
+		if cut == cutByCancel then return verdictCancelled
 		if survived then return verdictTreeSurvived
 		if runStatusLost(wait) then return verdictLost
 		if heldStreams(wait) != 0 then return verdictHeld
@@ -908,7 +916,7 @@
 		if state != endMade 'owed'
 			forestallExitEnd(wait)
 			_ = endAttempted(wait, state: state)
-		end 'owed' else if exitEndMade(wait) 'exited'
+		end 'owed' else if exitEndMade(wordAt(wait, offset: waitLeftVerdictOffset)) 'exited'
 			_ = endTree(wait, names: false)
 		end 'exited'
 		// The mark of an end that was made changes under the claim alone. One that is only asked for settles its own (endTreeOf).
@@ -941,7 +949,7 @@
 
 	// exitEndAsked is whether a run asks for an end at its child's exit that has not been made yet.
 	function exitEndAsked(wait Count) returns bool
-		let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
+		let verdict = __Raw.loadAcquire(wait, offset: waitLeftVerdictOffset)
 		return verdict == leftArmed or verdict == leftAwaited
 	end 'exitEndAsked'
 
@@ -950,19 +958,18 @@
 	// outlives it until the session of the distribution that wsl.exe ran has ended, and is no leftover of the program's. A run that
 	// returned at the transport's exit would leave it running in this process's tree. An end at the exit already made is kept.
 	function transportAwaited(wait Count)
-		if not exitEndMade(wait) then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftAwaited)
+		if not exitEndMade(wordAt(wait, offset: waitLeftVerdictOffset)) then __Raw.storeRelease(wait, offset: waitLeftVerdictOffset, value: leftAwaited)
 	end 'transportAwaited'
 
 	// exitEndMade is whether the end at the child's exit has been made (exitEnd), whatever its verdict.
-	function exitEndMade(wait Count) returns bool
-		let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
+	function exitEndMade(verdict Count) returns bool
 		return verdict == leftEnded or verdict == leftUnlisted or verdict == leftUnfinished or verdict == leftSurvived
 	end 'exitEndMade'
 
 	// forestallExitEnd is what an end that the deadline or the caller makes leaves of the end at the child's exit, which it takes the
 	// place of: nothing. The caller holds the end (endClaim).
 	function forestallExitEnd(wait Count)
-		if exitEndAsked(wait) then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftNotAsked)
+		if exitEndAsked(wait) then __Raw.storeRelease(wait, offset: waitLeftVerdictOffset, value: leftNotAsked)
 	end 'forestallExitEnd'
 
 	// exitEnd ends every member of a flagged run's tree (endsTreeAtExit) once the run has seen the child's exit, before its streams have
@@ -1003,7 +1010,8 @@
 		__Raw.storeWord(wait, offset: waitLeftOffset, value: room)
 		__Raw.storeWord(wait, offset: waitLeftLengthOffset, value: length)
 		__Raw.storeWord(wait, offset: waitLeftUnendedOffset, value: unended)
-		__Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: verdict)
+		// A caller can ask for the report while the streaming child's exit watcher is still writing it.
+		__Raw.storeRelease(wait, offset: waitLeftVerdictOffset, value: verdict)
 	end 'noteLeft'
 
 	// freeLeft frees the report that the end at the child's exit kept in a wait, once the run is let go.
@@ -1030,7 +1038,7 @@
 	// launcher route is asked through it (routeAsked), the grace starting once the route's program has exited: the child's own process
 	// is no Maxon scheduler, and its program runs where the child's id names nothing.
 	function askedForDump(wait Count)
-		let grace = wordAt(wait, offset: waitDumpGraceOffset)
+		let grace = __Raw.loadAcquire(wait, offset: waitDumpGraceOffset)
 		if grace == noDumpGrace or childOver(wait) then return
 		var asked = false
 		if wordAt(wait, offset: waitRouteOffset) == noRoute 'direct'
@@ -1438,9 +1446,9 @@
 			var finds = DeadlineFinds.childExited
 			if until != untilOutputEnded 'exit'
 				finds = deadlineJudged(wait)
-				if finds == DeadlineFinds.childExited then __Raw.storeWord(wait, offset: waitCutOffset, value: cutAfterExit)
+				if finds == DeadlineFinds.childExited then __Raw.storeRelease(wait, offset: waitCutOffset, value: cutAfterExit)
 				if finds != DeadlineFinds.childRunning and childSettled(wait) then return true
-			end 'exit' else if wordAt(wait, offset: waitCutOffset) != cutAfterExit and runEndCame(wait) 'ended'
+			end 'exit' else if __Raw.loadAcquire(wait, offset: waitCutOffset) != cutAfterExit and runEndCame(wait) 'ended'
 				finds = DeadlineFinds.runEnded
 			end 'ended'
 			deadlineEnd(wait, finds: finds)
@@ -1697,7 +1705,7 @@
 	function noteInputRefused(input Count, result Count)
 		if not transferRefused(result) then return
 		let error = transferError(result)
-		if not readerGone(error) then __Raw.storeWord(input, offset: inputRefusedOffset, value: error)
+		if not readerGone(error) then __Raw.storeRelease(input, offset: inputRefusedOffset, value: error)
 	end 'noteInputRefused'
 
 	// inputWritten writes the length bytes at an address to a run's input, parked while its pipe is full, under a use of its end
@@ -1728,11 +1736,6 @@
 		panic("the use of an input's end left the loop that only its answers leave")
 	end 'inputUse'
 
-	// inputOpen is whether an input's end takes writes: it is not closing (inputClose) and it is not closed.
-	function inputOpen(input Count) returns bool
-		return (__Raw.loadAcquire(input, offset: inputUsesOffset) and inputClosing) == 0 and __Raw.loadAcquire(input, offset: endKeyOffset) != noEntry
-	end 'inputOpen'
-
 	// inputDone gives back a use of the input's end (inputUse), as Go's fdMutex decref does: the last use of an input that is closing
 	// closes its end (inputReleased).
 	function inputDone(input Count)
@@ -1761,7 +1764,7 @@
 		drainInFlight(input)
 		releaseOurEnd(input)
 		__Raw.storeRelease(input, offset: inputQueuedOffset, value: unset)
-		__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
+		__Raw.storeRelease(input, offset: inputBlockedOffset, value: 0)
 	end 'inputReleased'
 
 	// awaitChild serves a run whose child has started, until the child has exited, the run is settled (settleRun) and both its output
@@ -1785,15 +1788,15 @@
 		greenSetArgument(exitWaiter, index: 2, value: cancelledWith)
 		greenReady(exitWaiter)
 		var outputReader = noGreen
-		if wordAt(outputRecord, offset: endKeyOffset) != noEntry 'output'
+		if endKeyOf(wait, stream: waitOutputOffset) != noEntry 'output'
 			outputReader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: outputRecord)
 		end 'output'
 		var errorReader = noGreen
-		if wordAt(errorRecord, offset: endKeyOffset) != noEntry 'errors'
+		if endKeyOf(wait, stream: waitErrorOffset) != noEntry 'errors'
 			errorReader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: errorRecord)
 		end 'errors'
 		var inputWriter = noGreen
-		if wordAt(inputRecord, offset: endKeyOffset) != noEntry and wordAt(inputRecord, offset: inputHoldOffset) == 0 'input'
+		if endKeyOf(wait, stream: waitInputOffset) != noEntry and wordAt(inputRecord, offset: inputHoldOffset) == 0 'input'
 			__Raw.storeWord(inputRecord, offset: inputWaitOffset, value: wait)
 			inputWriter = startHelper(__Raw.codeAddress("inputWriterMain"), argument: inputRecord)
 		end 'input'
@@ -1817,7 +1820,7 @@
 	// exited, and has the run's answer. A test holds the deadline between the end of the streams and that of the tree
 	// (testHoldDeadlineEnd).
 	function deadlineEnd(wait Count, finds DeadlineFinds)
-		if finds != DeadlineFinds.runEnded or not settled(wait) then __Raw.storeWord(wait, offset: waitCutOffset, value: cutAfterExit if finds == DeadlineFinds.childExited else cutBeforeExit)
+		if finds != DeadlineFinds.runEnded or not settled(wait) then __Raw.storeRelease(wait, offset: waitCutOffset, value: cutAfterExit if finds == DeadlineFinds.childExited else cutBeforeExit)
 		var complete as bool
 		if finds == DeadlineFinds.childExited 'exited'
 			settleOutputs(wait, endedBy: streamEndedAtDeadline)
@@ -1840,7 +1843,7 @@
 	// go (finishRun). Go's exec.CommandContext kills the child at the cancel of its context, since the caller named that context for the
 	// command; a cancel here reaches a run that nothing named it for, and the end that a program asks for is the deadline's.
 	function cancelEnd(wait Count)
-		__Raw.storeWord(wait, offset: waitCutOffset, value: cutByCancel)
+		__Raw.storeRelease(wait, offset: waitCutOffset, value: cutByCancel)
 		settleOutputs(wait, endedBy: streamEndedPlain)
 		inputClose(fieldAt(wait, offset: waitInputOffset))
 	end 'cancelEnd'

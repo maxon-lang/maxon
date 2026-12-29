@@ -40,13 +40,12 @@ export type StopTally
 	end 'text'
 end 'StopTally'
 
-// StopsOwed are the returns that a run holds to a stop, by the address of the word of the stack that holds each, and the tally.
+// Each process can have a different return held at the same virtual address.
 type StopsOwed
 	var bySlot as table.IntMap with StopOwed
-	var tally as StopTally
 
 	static function none() returns StopsOwed
-		return StopsOwed{bySlot: table.IntMap.new(), tally: StopTally.none()}
+		return StopsOwed{bySlot: table.IntMap.new()}
 	end 'none'
 
 	function isEmpty() returns bool
@@ -55,7 +54,7 @@ type StopsOwed
 
 	// hold holds the return through the word at slot to a stop. An ask that lands again below the same return is the same
 	// return to judge.
-	function hold(mutates self, slot Count, consumes owed StopOwed)
+	function hold(mutates self, slot Count, consumes owed StopOwed, mutates tally StopTally)
 		if not bySlot.has(slot) then tally.judged = table.successor(tally.judged)
 		bySlot.insert(slot, value: owed)
 	end 'hold'
@@ -85,16 +84,18 @@ type StopsOwed
 		end 'slots'
 		return Option.none
 	end 'moveWith'
+end 'StopsOwed'
 
+extension StopTally
 	// settled counts a held return that is judged no more: taken where the ask was, excused where it stands.
 	function settled(mutates self, asked bool)
 		if asked 'stands'
-			tally.excused = table.successor(tally.excused)
+			excused = table.successor(excused)
 			return
 		end 'stands'
-		tally.taken = table.successor(tally.taken)
+		taken = table.successor(taken)
 	end 'settled'
-end 'StopsOwed'
+end 'StopTally'
 
 extension Machine
 	// preemptHandlerEntered notes, as the handler of signal is entered with its context at ucontext, whether an ask stands
@@ -261,7 +262,7 @@ extension Machine
 		if not self.hasStopRoom(green, returned: wordsPast(slot, words: 1)) then return
 		let kind = self.program.part(at).kind.irFunction()
 		let landed = self.program.symbolOf(kind.unwrap()).clone()
-		stops.hold(slot, owed: StopOwed.make(green, landed: landed))
+		process.stops.hold(slot, owed: StopOwed.make(green, landed: landed), tally: stops)
 	end 'holdWithRoom'
 
 	// hasStopRoom is whether the green thread's stack has, below the stack pointer returned, the room a stop takes.
@@ -276,9 +277,9 @@ extension Machine
 	// returnMade is a return through the word at slot to value: the runtime entry that a held return waits for is over, unless
 	// the runtime has changed it, whose stub goes through the word again.
 	function returnMade(mutates self, slot Count, value Count)
-		if stops.isEmpty() then return
+		if process.stops.isEmpty() then return
 		if self.linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt)).holds(value) then return
-		match consumes stops.made(slot) 'held'
+		match consumes process.stops.made(slot) 'held'
 			some(owed) then self.judgeStop(owed, value: value)
 			none then return
 		end 'held'
@@ -318,9 +319,9 @@ extension Machine
 	// leftStack settles the returns held on the stack [low, high), which the running thread switches away from: its green thread
 	// has left it.
 	function leftStack(mutates self, low Count, high Count)
-		if stops.isEmpty() then return
-		for slot in stops.within(low, high: high) 'slots'
-			match consumes stops.made(slot) 'held'
+		if process.stops.isEmpty() then return
+		for slot in process.stops.within(low, high: high) 'slots'
+			match consumes process.stops.made(slot) 'held'
 				some(owed) then self.settleLeft(owed)
 				none then panic("model: a return held at {slot:x} that is not held")
 			end 'held'

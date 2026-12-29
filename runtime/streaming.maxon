@@ -286,7 +286,7 @@
 		if child == 0 then return 0
 		var error = 0 as Count
 		if stream == inputStream as Count 'input'
-			error = wordAt(inputOf(child), offset: inputRefusedOffset)
+			error = __Raw.loadAcquire(inputOf(child), offset: inputRefusedOffset)
 		end 'input' else if stream == outputStream as Count or stream == errorStream as Count 'output'
 			let record = streamOf(child, which: streamOutputWord if stream == outputStream as Count else streamErrorWord)
 			if __Raw.loadAcquire(record, offset: streamStateOffset) == streamReadFailed then error = wordAt(record, offset: streamErrorOffset)
@@ -322,7 +322,7 @@
 		if child == 0 then return noHandle
 		let input = inputOf(child)
 		var answer = stdinQueuePending
-		if wordAt(input, offset: inputQueuedOffset) == 0 then answer = writeToInput(input, address: address, length: length)
+		if __Raw.loadAcquire(input, offset: inputQueuedOffset) == 0 then answer = writeToInput(input, address: address, length: length)
 		childDrop(child)
 		return answer
 	end 'writeStdin'
@@ -344,8 +344,8 @@
 
 	// pendingOf is how many bytes of the payload queued for an input are not written yet, 0 where none is queued.
 	function pendingOf(input Count) returns Count
-		if wordAt(input, offset: inputQueuedOffset) == 0 then return 0
-		return __Raw.wrappingSub(wordAt(input, offset: inputLengthOffset), right: wordAt(input, offset: inputDoneOffset))
+		if __Raw.loadAcquire(input, offset: inputQueuedOffset) == 0 then return 0
+		return __Raw.wrappingSub(wordAt(input, offset: inputLengthOffset), right: __Raw.loadAcquire(input, offset: inputDoneOffset))
 	end 'pendingOf'
 
 	// The outcome of a turn of a queued payload's write: some bytes were written or none could be (the pipe takes no more, or a write is
@@ -364,28 +364,28 @@
 			let overlapped = __Raw.wrappingAdd(entry, right: entryWriteOverlappedOffset)
 			if wordAt(input, offset: inputInflightOffset) != 0 'inFlight'
 				if not operationEnded(entry, mode: eventWrite) 'pending'
-					__Raw.storeWord(input, offset: inputBlockedOffset, value: set)
+					__Raw.storeRelease(input, offset: inputBlockedOffset, value: set)
 					return stepBlocked
 				end 'pending'
 				let status = dword(__Raw.loadWord(overlapped, offset: 0))
 				__Raw.storeWord(input, offset: inputInflightOffset, value: 0)
 				// A wait for the input that follows has no write to wait for.
-				__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
+				__Raw.storeRelease(input, offset: inputBlockedOffset, value: 0)
 				if status != statusSuccess then return transferRefusedBy(completionError(__Raw.loadWord(entry, offset: entryHandleOffset), overlapped: overlapped))
-				__Raw.storeWord(input, offset: inputDoneOffset, value: __Raw.wrappingAdd(wordAt(input, offset: inputDoneOffset), right: __Raw.loadWord(overlapped, offset: wordBytes)))
+				__Raw.storeRelease(input, offset: inputDoneOffset, value: __Raw.wrappingAdd(__Raw.loadAcquire(input, offset: inputDoneOffset), right: __Raw.loadWord(overlapped, offset: wordBytes)))
 				return stepMoved
 			end 'inFlight'
-			let done = wordAt(input, offset: inputDoneOffset)
+			let done = __Raw.loadAcquire(input, offset: inputDoneOffset)
 			let asked = inputChunk(input, done: done)
 			let error = transferStartError(__Raw.loadWord(entry, offset: entryHandleOffset), mode: eventWrite, buffer: __Raw.wrappingAdd(wordAt(input, offset: inputTextOffset), right: done), length: asked, overlapped: overlapped)
 			if error != errorSuccess 'notDone'
 				if error != errorIoPending then return transferRefusedBy(error)
 				operationStarted(entry, mode: eventWrite)
 				__Raw.storeWord(input, offset: inputInflightOffset, value: asked)
-				__Raw.storeWord(input, offset: inputBlockedOffset, value: set)
+				__Raw.storeRelease(input, offset: inputBlockedOffset, value: set)
 				return stepBlocked
 			end 'notDone'
-			__Raw.storeWord(input, offset: inputDoneOffset, value: __Raw.wrappingAdd(done, right: __Raw.loadWord(overlapped, offset: wordBytes)))
+			__Raw.storeRelease(input, offset: inputDoneOffset, value: __Raw.wrappingAdd(done, right: __Raw.loadWord(overlapped, offset: wordBytes)))
 			return stepMoved
 		end 'writeStep'
 
@@ -413,16 +413,16 @@
 		// writeStep is the one write that a turn of a queued payload makes, which never waits: the bytes the pipe takes now are counted,
 		// and a pipe that takes none (EAGAIN) is blocked until the event queue reports it writable.
 		function writeStep(input Count, entry Count) returns Count
-			let done = wordAt(input, offset: inputDoneOffset)
+			let done = __Raw.loadAcquire(input, offset: inputDoneOffset)
 			let asked = inputChunk(input, done: done)
 			let result = transferCall(__Raw.loadWord(entry, offset: entryHandleOffset), mode: eventWrite, buffer: __Raw.wrappingAdd(wordAt(input, offset: inputTextOffset), right: done), length: asked)
 			if not failed(result) 'moved'
-				__Raw.storeWord(input, offset: inputDoneOffset, value: __Raw.wrappingAdd(done, right: result))
+				__Raw.storeRelease(input, offset: inputDoneOffset, value: __Raw.wrappingAdd(done, right: result))
 				return stepMoved
 			end 'moved'
 			if interrupted(result) then return stepMoved
 			if not unready(result) then return transferRefusedBy(errnoOf(result))
-			__Raw.storeWord(input, offset: inputBlockedOffset, value: set)
+			__Raw.storeRelease(input, offset: inputBlockedOffset, value: set)
 			return stepBlocked
 		end 'writeStep'
 
@@ -439,14 +439,14 @@
 		let entry = inputUse(input)
 		if entry == noEntry then return 0
 		let length = wordAt(input, offset: inputLengthOffset)
-		if wordAt(input, offset: inputDoneOffset) < length 'unwritten'
+		if __Raw.loadAcquire(input, offset: inputDoneOffset) < length 'unwritten'
 			let step = transferRefusedBy(transferDeviceError) if holdTaken(testRefuseInputWrite) else writeStep(input, entry: entry)
 			if transferRefused(step) 'refused'
 				noteInputRefused(input, result: step)
 				inputClose(input)
 			end 'refused'
 		end 'unwritten'
-		if wordAt(input, offset: inputDoneOffset) >= length and wordAt(input, offset: inputInflightOffset) == 0 then inputClose(input)
+		if __Raw.loadAcquire(input, offset: inputDoneOffset) >= length and wordAt(input, offset: inputInflightOffset) == 0 then inputClose(input)
 		inputDone(input)
 		return pendingOf(input)
 	end 'pushInput'
@@ -460,19 +460,22 @@
 		if child == 0 then return noHandle
 		let input = inputOf(child)
 		var answer = noHandle
-		if wordAt(input, offset: inputQueuedOffset) != 0 'queued'
+		if __Raw.loadAcquire(input, offset: inputQueuedOffset) != 0 'queued'
 			answer = stdinQueuePending
-		end 'queued' else if inputOpen(input) and length <= __Raw.stringLength(data) 'open'
+		end 'queued' else if length <= __Raw.stringLength(data) and inputUse(input) != noEntry 'open'
+			// A close must drain the payload after publication. Hold the input through it as Go's fdMutex.incref holds a descriptor.
+			endHold(true, hold: testHoldQueueInput)
 			var payload = 0 as Count
 			if length != 0 then payload = bytesHeldOf(data, length: length)
 			__Raw.storeWord(input, offset: inputTextOffset, value: payload)
 			__Raw.storeWord(input, offset: inputLengthOffset, value: length)
-			__Raw.storeWord(input, offset: inputDoneOffset, value: 0)
+			__Raw.storeRelease(input, offset: inputDoneOffset, value: 0)
 			__Raw.storeWord(input, offset: inputInflightOffset, value: 0)
-			__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
-			__Raw.storeWord(input, offset: inputRefusedOffset, value: 0)
-			__Raw.storeRelease(input, offset: inputQueuedOffset, value: set)
+			__Raw.storeRelease(input, offset: inputBlockedOffset, value: 0)
+			__Raw.storeRelease(input, offset: inputRefusedOffset, value: 0)
 			__Raw.storeWord(child, offset: childQueueOffset, value: payload)
+			__Raw.storeRelease(input, offset: inputQueuedOffset, value: set)
+			inputDone(input)
 			answer = stdinAccepted
 		end 'open'
 		childDrop(child)
@@ -500,9 +503,9 @@
 		let input = inputOf(child)
 		let entry = inputUse(input)
 		if entry != noEntry 'used'
-			if pendingOf(input) != 0 and wordAt(input, offset: inputBlockedOffset) != 0 'blocked'
+			// Claim this turn before waiting so a later blocked push keeps its own request.
+			if pendingOf(input) != 0 and __Raw.atomicExchange(input, offset: inputBlockedOffset, value: 0) != 0 'blocked'
 				_ = eventWaitBeside(entry, mode: eventWrite, deadline: eventNoDeadline)
-				__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
 			end 'blocked'
 			inputDone(input)
 		end 'used'
@@ -543,7 +546,7 @@
 			return noHandle
 		end 'parked'
 		let wait = childWait(child)
-		__Raw.storeWord(wait, offset: waitCutOffset, value: cutByNothing)
+		__Raw.storeRelease(wait, offset: waitCutOffset, value: cutByNothing)
 		storeSequential(wait, offset: waitSurvivedOffset, value: unset)
 		// The answer of a run whose end did not finish is known, so a wait that no deadline bounds has nothing to park for; one with a
 		// deadline ends at it what of the tree survived. The run's end is read after the reset, so that one that comes now is not lost:
@@ -577,8 +580,8 @@
 	function cancelJudged(wait Count) returns bool
 		if not isCancelled(greenCurrent()) then return false
 		endAwaited(wait)
-		if not childSettled(wait) and wordAt(wait, offset: waitCutOffset) == cutByNothing 'running'
-			__Raw.storeWord(wait, offset: waitCutOffset, value: cutByCancel)
+		if not childSettled(wait) and __Raw.loadAcquire(wait, offset: waitCutOffset) == cutByNothing 'running'
+			__Raw.storeRelease(wait, offset: waitCutOffset, value: cutByCancel)
 		end 'running'
 		return true
 	end 'cancelJudged'
@@ -619,7 +622,8 @@
 	function subprocessChildUsage(handle Count, figure Count) returns Count
 		let child = streamingHold(handle)
 		if child == 0 then return 0
-		let answer = usageFigure(fieldAt(childWait(child), offset: waitUsageOffset), figure: figure)
+		let wait = childWait(child)
+		let answer = usageFigure(fieldAt(wait, offset: waitUsageOffset), figure: figure) if isReaped(wait) else 0
 		childDrop(child)
 		return answer
 	end 'subprocessChildUsage'

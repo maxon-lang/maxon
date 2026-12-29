@@ -653,6 +653,14 @@
 	// treeNotEnded's where a process of the tree is known to run on, and on Linux endTreeUnconfirmed where the end found none and the run's
 	// reaper, which alone could say that there is none, had ended (treeUntold).
 	function endLeft(wait Count) returns Count
+		// A RunEnd may retry an incomplete end while the streaming waiter reads its refusal and verdict.
+		let state = endClaim(wait)
+		let answer = endLeftHeld(wait)
+		if state != endClosed then endGiven(wait, state: state)
+		return answer
+	end 'endLeft'
+
+	function endLeftHeld(wait Count) returns Count
 		let refused = endRefusalOf(wait)
 		#if os(Linux)
 			if refused == 0 and treeUntold(wait) 'untold'
@@ -661,7 +669,7 @@
 			end 'untold'
 		#endif
 		return treeNotEnded(refused)
-	end 'endLeft'
+	end 'endLeftHeld'
 
 	// terminatedLength is the length of the zero-terminated bytes at an address.
 	function terminatedLength(address Count) returns Count
@@ -1010,7 +1018,7 @@
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTimedOut)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 		end 'late' else if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
-			_ = endLeft(wait)
+			_ = endLeftHeld(wait)
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTreeNotEnded)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 			__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
@@ -1060,8 +1068,8 @@
 	// heldStreams is which output streams of a run a process other than its exited child held at the run's deadline (resultHeldOffset).
 	function heldStreams(wait Count) returns Count
 		var held = 0 as Count
-		if wordAt(fieldAt(wait, offset: waitOutputOffset), offset: streamStateOffset) == streamHeld then held = held or resultHeldStdout
-		if wordAt(fieldAt(wait, offset: waitErrorOffset), offset: streamStateOffset) == streamHeld then held = held or resultHeldStderr
+		if __Raw.loadAcquire(fieldAt(wait, offset: waitOutputOffset), offset: streamStateOffset) == streamHeld then held = held or resultHeldStdout
+		if __Raw.loadAcquire(fieldAt(wait, offset: waitErrorOffset), offset: streamStateOffset) == streamHeld then held = held or resultHeldStderr
 		return held
 	end 'heldStreams'
 
@@ -1138,7 +1146,7 @@
 	function subprocessDumpGrace(handle Count, ms Count)
 		let child = childHold(handle)
 		if child == 0 then return
-		__Raw.storeWord(waitOf(wordAt(child, offset: childRunOffset)), offset: waitDumpGraceOffset, value: ms)
+		__Raw.storeRelease(waitOf(wordAt(child, offset: childRunOffset)), offset: waitDumpGraceOffset, value: ms)
 		childDrop(child)
 	end 'subprocessDumpGrace'
 
@@ -1154,7 +1162,6 @@
 		let length = collectionLength(argv)
 		if not blobHoldsTokens(collectionData(argv), length: length, argc: argc) then panic("subprocessLauncherRoute: the route is not argc tokens, each ended by a NUL")
 		let wait = waitOf(wordAt(child, offset: childRunOffset))
-		freeRoute(wait)
 		let programLength = __Raw.stringLength(program)
 		let route = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(routeBytesOffset, right: programLength), right: length))
 		__Raw.storeWord(route, offset: routeArgcOffset, value: argc)
@@ -1162,8 +1169,16 @@
 		__Raw.storeWord(route, offset: routeProgramLengthOffset, value: programLength)
 		copyBytes(__Raw.stringBytes(program), target: fieldAt(route, offset: routeBytesOffset), count: programLength)
 		copyBytes(collectionData(argv), target: fieldAt(route, offset: __Raw.wrappingAdd(routeBytesOffset, right: programLength)), count: length)
-		__Raw.storeWord(wait, offset: waitRouteOffset, value: route)
-		transportAwaited(wait)
+		// As in Go's Process.pidSignal, hold the resource through its use. RunEnd can still be using the old route.
+		let state = endClaim(wait)
+		if state == endClosed 'closed'
+			freeUncounted(route)
+		end 'closed' else 'replace'
+			freeRoute(wait)
+			__Raw.storeWord(wait, offset: waitRouteOffset, value: route)
+			transportAwaited(wait)
+			endGiven(wait, state: state)
+		end 'replace'
 		childDrop(child)
 	end 'subprocessLauncherRoute'
 
@@ -1212,7 +1227,7 @@
 		let finds = deadlineJudged(wait)
 		deadlineEnd(wait, finds: finds)
 		var answer = endTreeAfterExit if finds == DeadlineFinds.childExited else 0
-		if wordAt(wait, offset: waitSurvivedOffset) != 0 then answer = endLeft(wait)
+		if endOutlived(wait) then answer = endLeft(wait)
 		childDrop(child)
 		return answer
 	end 'subprocessEndAtDeadline'
@@ -1258,7 +1273,7 @@
 		var answer = 0 as Count
 		let judged = endJudged(wait)
 		if judged != endMade 'survived'
-			answer = endLeft(wait)
+			answer = endLeftHeld(wait)
 			if makesRunEnd 'noted'
 				__Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 				outlivedNoted(wait)
@@ -1295,9 +1310,9 @@
 		let child = childHold(handle)
 		if child == 0 then return leftNoSuchChildAnswer
 		let wait = waitOf(wordAt(child, offset: childRunOffset))
-		let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
+		let verdict = __Raw.loadAcquire(wait, offset: waitLeftVerdictOffset)
 		var answer = leftNotAskedAnswer
-		if exitEndMade(wait) 'made'
+		if exitEndMade(verdict) 'made'
 			let length = collectionLength(buffer)
 			let room = capacity if capacity < length else length
 			let report = collectionData(buffer)

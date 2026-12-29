@@ -770,7 +770,7 @@
 	// relayExited is childExitSeen under the look at the child (waitLookLockOffset), which another green thread may have made first.
 	function relayExited(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
-		if wordAt(wait, offset: waitLostKeyOffset) != noEntry then return hostEnded(child)
+		if runStatusLost(wait) then return hostEnded(child)
 		let entry = entryOfWord(wait, offset: waitProcessKeyOffset)
 		let record = fieldAt(runOfWait(wait), offset: runRelayRecordOffset)
 		let got = relayRead(__Raw.loadWord(entry, offset: entryHandleOffset), record: record)
@@ -899,7 +899,7 @@
 	// reaperSilent is whether nothing is to be had of a run's tree from its reaper: it ended, or the child's status is lost, after which
 	// the run asks it nothing. Neither says that the tree has ended.
 	function reaperSilent(wait Count) returns bool
-		return wordAt(wait, offset: waitLostKeyOffset) != noEntry or __Raw.loadAcquire(runOfWait(wait), offset: runChildlessOffset) == childlessUnsaid
+		return runStatusLost(wait) or __Raw.loadAcquire(runOfWait(wait), offset: runChildlessOffset) == childlessUnsaid
 	end 'reaperSilent'
 
 	// treeWatched is treeAwaited's wait on its watch of the relay, which no cancel ends: a cancelled coroutine still waits out the
@@ -912,7 +912,7 @@
 			let look = looked(__Raw.codeAddress("treeLooked"), subject: wait, deadline: deadline, greenThread: true)
 			if look == WaitLook.seen then return true
 			if look == WaitLook.spent then return false
-			if wordAt(wait, offset: waitLostKeyOffset) != noEntry then return memberEnded(wordAt(wait, offset: waitChildOffset), deadline: deadline, greenThread: true)
+			if runStatusLost(wait) then return memberEnded(wordAt(wait, offset: waitChildOffset), deadline: deadline, greenThread: true)
 			if not asked 'ask'
 				relayAsk(relayFd(runOfWait(wait), reaperEnd: false), request: relayAskedChildless)
 				asked = true
@@ -933,7 +933,7 @@
 	// the tree.
 	function treeLooked(wait Count) returns Count
 		if not endedNow(wait) then return set if statusWithTracer(wait) else unset
-		if wordAt(wait, offset: waitLostKeyOffset) != noEntry then return set
+		if runStatusLost(wait) then return set
 		return set if treeSaidChildless(wait) else unset
 	end 'treeLooked'
 
@@ -1002,7 +1002,7 @@
 	function letRunGo(wait Count)
 		let entry = entryOfWord(wait, offset: waitProcessKeyOffset)
 		if entry != noEntry then eventForget(entry)
-		__Raw.storeWord(wait, offset: waitProcessKeyOffset, value: noEntry)
+		__Raw.storeRelease(wait, offset: waitProcessKeyOffset, value: noEntry)
 		let lost = entryOfWord(wait, offset: waitLostKeyOffset)
 		if lost != noEntry then eventExitFree(lost)
 		let child = wordAt(wait, offset: waitChildOffset)
