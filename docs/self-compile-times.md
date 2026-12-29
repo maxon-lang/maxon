@@ -2197,6 +2197,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 12:16:03 | 8cec2ffd | A foreign library's worker on Windows keeps stack for the handlers of an exception, so an overflow of C's stack ends it as one | 576373 | 10478 | 10364 | 10048 | 28222144 | 2149.6 | 2266.6 | eric-pc x64-windows | Lint +2.2% since 1860e96c, Instructions +4.24% since f885fe9b | 5417 | 125256 | 3.1 | 2.4 | 0.3 | 34035 | — | 285751930776 (index 98.182633, 201d02f6) |
 | 2026-12-29 12:23:00 | a4f1c252 | Stop once per run of a statement across unrolled loops, folded branches, and block-exit drops | 576431 | 10417 | 10141 | 10227 | 28226112 | 2154.7 | 2269.9 | eric-pc x64-windows | Lint +2.1% since 1860e96c, Instructions +4.21% since f885fe9b | 5397 | 125256 | 7.2 | 0.8 | 0.7 | 33992 | — | 285527328590 (index 98.160389, 201d02f6) |
 | 2026-12-29 12:42:17 | 917c3421 | A return in a closure that names no result is held to the result its expression gives | 576527 | 10404 | 10247 | 9936 | 28232512 | 2153.6 | 2271.0 | eric-pc x64-windows | Lint +3.1% since 1860e96c, Instructions +4.26% since f885fe9b | 5375 | 125256 | 3.5 | 0.9 | 0.2 | 34324 | — | 285545653871 (index 98.210051, 201d02f6) |
+| 2026-12-29 13:25:03 | 36070e53 | A return in a closure tells its errors and names where the closure's value has none to hold it to | 576593 | 10501 | 10448 | 10007 | 28226240 | 2153.0 | 2268.8 | eric-pc x64-windows | Lint +3.0% since 1860e96c, Instructions +4.31% since f885fe9b | 5371 | 125256 | 0.0 | 1.4 | 0.2 | 34303 | — | 285564910466 (index 98.252563, 201d02f6) |
 
 ## Accepted rises
 
@@ -3559,6 +3560,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 12:16:03 | 8cec2ffd | eric-pc x64-windows | 6 | 51284836 | 11395.5 | 15281 | 1202.0 | 1.998 | 2.10 | 1.79 | — | 31680908 | 2.000 |
 | 2026-12-29 12:23:00 | a4f1c252 | eric-pc x64-windows | 6 | 51274468 | 11394.6 | 15312 | 1200.2 | 1.998 | 2.23 | 1.81 | — | 31680908 | 2.000 |
 | 2026-12-29 12:42:17 | 917c3421 | eric-pc x64-windows | 6 | 51275640 | 11394.7 | 15250 | 1204.2 | 1.998 | 2.21 | 1.81 | — | 31682076 | 2.000 |
+| 2026-12-29 13:25:03 | 36070e53 | eric-pc x64-windows | 6 | 51305985 | 11395.2 | 15640 | 1203.0 | 1.998 | 2.24 | 1.84 | — | 31707651 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
