@@ -1,0 +1,134 @@
+// What a user is told of the static libraries of a foreign type for arm64 macOS.
+
+function macosArchive(name String) returns NamedArchive
+	return linuxArchive("{name}.a", file: machoFixture(name))
+end 'macosArchive'
+
+// macosSaid is what is said of a type that names archives and declares functions.
+function macosSaid(consumes archives NamedArchives, functions ast.StringList) returns String
+	return findingsOn(macosPlatform, archives: archives, functions: functions, support: ownFile("support.a", platform: macosPlatform))
+end 'macosSaid'
+
+// machoRefusals are the reasons to refuse a member that the reader of Mach-O objects has.
+function machoRefusals() returns RefusedTexts
+	let damage = target.FieldError.impossible("the symbol table", at: 64)
+	let ofApple = "compile it with Apple's clang and its default switches"
+	var texts = RefusedTexts.create(0)
+	texts.push(RefusedText.make(MemberRefusal.damaged(damage.clone()), text: "damaged: {damage.describe()}: make the library again"))
+	texts.push(RefusedText.make(MemberRefusal.otherProcessor("x64"), text: "an object for x64: compile it for arm64"))
+	texts.push(RefusedText.make(MemberRefusal.otherTarget("an ELF object"), text: "an ELF object: a static library for arm64-macos holds Mach-O objects for macOS alone"))
+	texts.push(RefusedText.make(MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm), text: "LLVM bitcode, an object for link-time optimisation: compile it without `-flto`"))
+	texts.push(RefusedText.make(MemberRefusal.signedPointers, text: "an object for arm64e, whose pointers are signed: build it for arm64"))
+	texts.push(RefusedText.make(MemberRefusal.unknownProcessorKind(7), text: "an object for arm64 of the kind 7, which is not known: build it for arm64"))
+	texts.push(RefusedText.make(MemberRefusal.otherSystem("the iOS simulator"), text: "an object for the iOS simulator: build it for macOS"))
+	texts.push(RefusedText.make(MemberRefusal.objectiveC("__DATA,__objc_data"), text: "an Objective-C object (__DATA,__objc_data), whose classes only an image that macOS loads registers: name a dynamic library made of it, or call `objc_msgSend` from C"))
+	texts.push(RefusedText.make(MemberRefusal.swift("__TEXT,__swift5_types"), text: "a Swift object (__TEXT,__swift5_types), whose types only an image that macOS loads registers: name a dynamic library made of it"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.threadLocal("__DATA,__thread_data"), text: "an object with thread-local storage (__DATA,__thread_data), which is not linked so far: compile it without `thread_local`, `_Thread_local` and `__thread`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.absoluteInCode("__TEXT,__text", symbol: "table"), text: "an object with an absolute address of table in the code of __TEXT,__text: in assembly take the address with `adrp`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.writableCode("__DATA,__code"), text: "an object whose code in __DATA,__code may be written to: put the section in `__TEXT`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.terminators("__DATA,__mod_term_func"), text: "an object with functions that run when the program ends (__DATA,__mod_term_func), which are not linked: compile it without `-fno-register-global-dtors-with-atexit`, `-mkernel` and `-fapple-kext`, or register them with `atexit`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.indirectFunction("pick"), text: "an object whose function pick is chosen when the program starts, which is not linked: compile it without the attributes `ifunc`, `target_clones` and `target_version`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.symbolOutside("past", section: "__DATA,__data"), text: "an object whose symbol past stands outside its section __DATA,__data: in assembly define the symbol inside the section"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unknownSegment("__MINE,__rows"), text: "an object whose section __MINE,__rows is of a segment that is not known: put the section in `__TEXT` or `__DATA`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.distanceOfNames("__DATA,__data", from: "one", to: "two"), text: "an object with the distance of two names in __DATA,__data, from one to two, which is not linked: measure the distance from a name beside it"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.otherName("alias"), text: "an object whose symbol alias is another name of a symbol, which is not linked: give the symbol a definition of its own"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unknownCommand(2147483700), text: "an object with the load command 2147483700, which must be known to use it and is not: {ofApple}"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unknownRelocation(12, section: "__DATA,__data"), text: "an object with a relocation of type 12 in __DATA,__data, which is not known: {ofApple}"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unknownSection(19, section: "__DATA,__odd"), text: "an object whose section __DATA,__odd has the type 19, which is not known: {ofApple}"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unknownUnwindRow(5, section: "__LD,__compact_unwind"), text: "an object with an unwind row of the mode 5 in __LD,__compact_unwind, which is not known: {ofApple}"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unknownFrames("the augmentation zX", section: "__TEXT,__eh_frame"), text: "an object whose unwind entries in __TEXT,__eh_frame have the augmentation zX, which is not read: {ofApple}"))
+	return texts
+end 'machoRefusals'
+
+test 'each reason to refuse a member of a library for macOS says what is wrong and what to change'
+	for refused in machoRefusals() 'texts'
+		let refusal = PartRefusal.archive("b.a", why: ObjectRefusal.member("one.o", why: refused.why.clone()))
+		Expect.equal(refusalOn(macosPlatform, refusal: refusal), expected: "1 E3913: the member 'one.o' of 'b.a' cannot be linked: it is {refused.text}")
+	end 'texts'
+end 'each reason to refuse a member of a library for macOS says what is wrong and what to change'
+
+test 'what a part for macOS cannot give a member says what to change'
+	let text = "__TEXT,__text"
+	let faults = [FaultText.orDynamic(PartFault.misshapen("__DATA,__mod_init_func"), text: "its section '__DATA,__mod_init_func' is a table that the system reads, and is not one of whole entries: compile it again"), FaultText.orDynamic(PartFault.importedDirectly(text.clone(), name: "stdout"), text: "its section '{text}' uses 'stdout' of a dynamic library as if the program itself held it: in assembly load its address from `@GOTPAGE`"), FaultText.make(PartFault.importedData(text.clone(), name: "stdout", dll: "/usr/lib/libSystem.B.dylib"), text: "its section '{text}' uses the variable 'stdout' of /usr/lib/libSystem.B.dylib as if it were its own: declare it as a variable, as its header does"), FaultText.orDynamic(PartFault.pastReach(text.clone(), symbol: "far"), text: "its section '{text}' refers to 'far' where its instruction does not reach, too far off or at no multiple of the bytes that it loads: in assembly align what it names")] as FaultTexts
+	for fault in faults 'faults'
+		Expect.equal(refusalOn(macosPlatform, refusal: PartRefusal.member(ofMember("a.a"), why: fault.why.clone())), expected: "0 E3913: the member 'one.o' of 'a.a' cannot be linked: {fault.text}")
+	end 'faults'
+	Expect.equal(refusalOn(macosPlatform, refusal: PartRefusal.reserved(partStartRoutine.clone(), by: ofMember("b.a"))), expected: "1 E3915: the member 'one.o' of 'b.a' defines '__maxon_part_start', a name that is reserved for Maxon: give what it defines another name")
+end 'what a part for macOS cannot give a member says what to change'
+
+// macosSources has a row for each source of names of macOS's, in their order.
+function macosSources() returns SourceTexts
+	var texts = SourceTexts.create(0)
+	texts.push(SourceText.make("__asan_report_load4 __asan_version_mismatch_check_apple_clang_2100", advice: "compile without `-fsanitize=address`"))
+	texts.push(SourceText.make("__tsan_read4", advice: "compile without `-fsanitize=thread`"))
+	texts.push(SourceText.make("__tysan_check", advice: "compile without `-fsanitize=type`"))
+	texts.push(SourceText.make("__ubsan_handle_add_overflow", advice: "compile without `-fsanitize=undefined`"))
+	texts.push(SourceText.make("__sanitizer_cov_trace_pc_guard", advice: "compile without `-fsanitize=fuzzer` and `-fsanitize-coverage`"))
+	texts.push(SourceText.make("llvm_gcda_start_file llvm_gcov_init", advice: "compile without `--coverage`"))
+	texts.push(SourceText.make("__llvm_profile_runtime", advice: "compile without `-fprofile-generate` and `-fprofile-instr-generate`"))
+	texts.push(SourceText.make("__cyg_profile_func_enter", advice: "compile without `-finstrument-functions`"))
+	texts.push(SourceText.make("__kmpc_fork_call omp_get_num_threads GOMP_parallel", advice: "compile without `-fopenmp`, or name the OpenMP library of its compiler too, `libomp.dylib` for clang and `libgomp.1.dylib` for GCC, by its path"))
+	texts.push(SourceText.make("_Znwm _ZdlPv __cxa_throw __cxa_guard_acquire __gxx_personality_v0 __dynamic_cast _ZNSt3__14coutE _ZSt9terminatev _ZTVN10__cxxabiv117__class_type_infoE _ZTISt9exception _ZTIi", advice: "C++'s runtime is not supplied: name `/usr/lib/libc++.1.dylib` too, or, for a library that GCC compiled, the `libstdc++.6.dylib` of that GCC by its path"))
+	texts.push(SourceText.make("__emutls_get_address __muloti4 __mulodi4 __divmodti4 __udivmoddi4 __extendhfdf2 __truncdfbf2 __aarch64_cpu_features __init_cpu_features_resolver __arm_tpidr2_save", advice: "name the compiler's `libclang_rt.osx.a` too, by the path that `clang -print-file-name=libclang_rt.osx.a` says"))
+	texts.push(SourceText.make("segment$start$__DATA _mh_dylib_header", advice: "take its use out of the C: it is a place in the file of a whole C program, which this is not"))
+	return texts
+end 'macosSources'
+
+test 'a name that a switch or a library of a compiler for macOS makes is told of with what to leave out or to name'
+	let sources = LibraryWords.macosArm64.sources()
+	Expect.equal(sources.count(), expected: macosSources().count())
+	for (at, source) in macosSources().enumerated() 'sources'
+		for name in source.names.split(" ") 'names'
+			Expect.equal(missingOn(macosPlatform, missing: wantedName(name)), expected: "for '{name}', {source.advice}")
+			Expect.isTrue(sourceOf(name, words: LibraryWords.macosArm64).holds(table.itemAt(sources, at: at as Count)), message: "'{name}' is of another source than the one in its place")
+		end 'names'
+	end 'sources'
+end 'a name that a switch or a library of a compiler for macOS makes is told of with what to leave out or to name'
+
+test 'a name of a framework or of a library beside libSystem is told of with the path to name'
+	let framework = "/System/Library/Frameworks"
+	for (names, path) in [("CFRelease kCFAllocatorDefault __CFConstantStringClassReference", "{framework}/CoreFoundation.framework/CoreFoundation"), ("CFHTTPMessageCreateRequest", "{framework}/CFNetwork.framework/CFNetwork"), ("CGImageSourceCreateWithURL", "{framework}/ImageIO.framework/ImageIO"), ("CGContextFillRect", "{framework}/CoreGraphics.framework/CoreGraphics"), ("SecRandomCopyBytes", "{framework}/Security.framework/Security"), ("IOServiceGetMatchingService", "{framework}/IOKit.framework/IOKit"), ("cblas_dgemm vDSP_fft_zip", "{framework}/Accelerate.framework/Accelerate"), ("MTLCreateSystemDefaultDevice", "{framework}/Metal.framework/Metal"), ("objc_msgSend sel_registerName", "/usr/lib/libobjc.A.dylib"), ("deflateInit_ crc32", "/usr/lib/libz.1.dylib"), ("sqlite3_open", "/usr/lib/libsqlite3.dylib"), ("iconv_open", "/usr/lib/libiconv.2.dylib")] 'libraries'
+		for name in names.split(" ") 'names'
+			Expect.equal(missingOn(macosPlatform, missing: wantedName(name)), expected: "for '{name}', name `{path}` too")
+		end 'names'
+	end 'libraries'
+	for name in ["CFrame", "CF", "IOerror", "Contain", "CTableNew", "crc32c", "MTLibrary"] 'own'
+		Expect.equal(missingOn(macosPlatform, missing: wantedName(name)), expected: "name the library that has it")
+	end 'own'
+	Expect.equal(missingOn(macosPlatform, missing: wantedName("CFRelease", isInner: true)), expected: "for 'CFRelease', name the static library that has it, or declare it without hidden visibility, which keeps every dynamic library from giving it")
+	Expect.equal(missingOn(ast.Target.linuxX64(), missing: wantedName("CFRelease")), expected: "name the library that has it")
+end 'a name of a framework or of a library beside libSystem is told of with the path to name'
+
+test 'a library that a member for macOS asks a linker for is said, and a framework by its path too'
+	let metal = wantedName("own", wishes: ["-lSystem", "-lc++", "-framework Metal", "-framework AppKit"])
+	Expect.equal(refusalOn(macosPlatform, refusal: PartRefusal.missing([metal], count: 1, unread: UnreadMembers.create(0), unreadCount: 0)), expected: "0 E3914: nothing defines 'own', which the member 'one.o' of 'a.a' uses (its library asks a linker for -lc++ -framework Metal -framework AppKit): name the library that has it; a framework is named by its path, as `/System/Library/Frameworks/Metal.framework/Metal`; the C library is the system's own, so name no library of a compiler's for it, as `libc.a` or `libm.a`")
+end 'a library that a member for macOS asks a linker for is said, and a framework by its path too'
+
+test 'what a compiler for macOS makes and no part takes is told of with its switch'
+	let thread = "it is an object with thread-local storage (__DATA,__thread_data), which is not linked so far: compile it without `thread_local`, `_Thread_local` and `__thread`"
+	let chosen = "is chosen when the program starts, which is not linked: compile it without the attributes `ifunc`, `target_clones` and `target_version`"
+	let cases = [LinuxCase.ofObject("tls", declared: "tls_next", member: "tls.o", text: "{thread}{endOfDynamic}"), LinuxCase.ofObject("objc", declared: "objc_answer", member: "objc.o", text: "it is an Objective-C object (__DATA,__objc_data), whose classes only an image that macOS loads registers: name a dynamic library made of it, or call `objc_msgSend` from C"), LinuxCase.ofObject("swift", declared: "swift_answer", member: "swift.o", text: "it is a Swift object (__TEXT,__constg_swiftt), whose types only an image that macOS loads registers: name a dynamic library made of it"), LinuxCase.ofObject("terminators", declared: "terminators_cell", member: "terminators.o", text: "it is an object with functions that run when the program ends (__DATA,__mod_term_func), which are not linked: compile it without `-fno-register-global-dtors-with-atexit`, `-mkernel` and `-fapple-kext`, or register them with `atexit`{endOfDynamic}"), LinuxCase.ofObject("variants", declared: "variants_call", member: "variants.o", text: "it is an object whose function __LD,__func_variants {chosen}{endOfDynamic}"), LinuxCase.ofObject("variants", declared: "variants_resolved", member: "variants_resolver.o", text: "it is an object whose function variants_resolved {chosen}{endOfDynamic}")] as LinuxCases
+	for held in cases 'cases'
+		Expect.equal(macosSaid([macosArchive(held.name)], functions: [held.declared.clone()]), expected: held.said)
+	end 'cases'
+	let cpp = macosSaid([macosArchive("frames")], functions: ["frames_caught"])
+	Expect.contains(cpp, needle: "C++'s runtime is not supplied: name `/usr/lib/libc++.1.dylib` too")
+	Expect.contains(macosSaid([macosArchive("blocks")], functions: ["strings_length"]), needle: "for 'CFStringGetLength', name `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation` too")
+end 'what a compiler for macOS makes and no part takes is told of with its switch'
+
+test 'a member for another system of Apple, or whose names are not read, is said beside the name that is missing'
+	for (archive, declared, needle) in [("ios", "small_next", "the member 'ios.o' of 'ios.a' is an object for iOS: build it for macOS"), ("arm64e", "small_next", "the member 'arm64e.o' of 'arm64e.a' is an object for arm64e, whose pointers are signed: build it for arm64"), ("lto", "lto_answer", "the member 'lto.o' of 'lto.a' is LLVM bitcode, an object for link-time optimisation: compile it without `-flto`")] 'archives'
+		Expect.contains(macosSaid([macosArchive(archive)], functions: [declared.clone()]), needle: needle)
+	end 'archives'
+end 'a member for another system of Apple, or whose names are not read, is said beside the name that is missing'
+
+test 'a file that is no static library for macOS is told of with what to name'
+	let files = [linuxArchive("one.o.a", file: "one".toByteArray()), linuxArchive("thin.a", file: staticFixture("thin.a")), macosArchive("universal_without")] as NamedArchives
+	Expect.equal(macosSaid(files, functions: ["main"]), expected: ["0 E3912: 'one.o.a' cannot be linked: it is not an archive: name a static library, as `ar rcs` or `libtool -static` makes one, or, for a dynamic library, the '.dylib' itself", "1 E3912: 'thin.a' cannot be linked: it is a thin archive, which holds no members but names their files: make it with `ar rcs` or `libtool -static`", "2 E3912: 'universal_without.a' cannot be linked: it is a universal file for x86_64 and arm64e, and not for arm64: build it for arm64 too"].joined(separator: "\n"))
+	for library in ["libSystem.a", "lib/libc.a", "libm.a"] 'runtimes'
+		Expect.isTrue(isCompilerRuntime(library, words: LibraryWords.macosArm64), message: "{library} is no library to name")
+	end 'runtimes'
+	for library in ["libutil.a", "libresolv.a", "libclang_rt.osx.a"] 'others'
+		Expect.isTrue(not isCompilerRuntime(library, words: LibraryWords.macosArm64), message: "a program may name {library}")
+	end 'others'
+end 'a file that is no static library for macOS is told of with what to name'

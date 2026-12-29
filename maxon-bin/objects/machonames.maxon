@@ -150,21 +150,98 @@ function thinMachoLibrary(file ByteArray, mutates budget NameBudget) returns Lib
 	end 'read'
 end 'thinMachoLibrary'
 
+// isLinkedArchive is whether a link for the processor of a slice that holds an archive takes its objects. A slice of 32 bits is not
+// read, as a library of one is not.
+function isLinkedArchive(slices MachoSlices, slice MachoSlice) returns bool throws target.FieldError
+	match target.machoArchOf(slice.cpuType) 'arch'
+		none then return (slice.cpuType and machoCpuAbi64) != 0
+		some(arch) then return match try linkedSliceOf(slices, arch: arch) 'linked'
+			some(linked) gives linked.span.start == slice.span.start
+			none gives false
+		end 'linked'
+	end 'arch'
+end 'isLinkedArchive'
+
+// NameSet are the names that one slice has.
+typealias NameSet = table.StringMap with bool
+
+typealias NameSets = Array with NameSet
+
+// keepSharedNames leaves each image the names that every slice for its target has, since which of them dyld takes depends on the
+// Mac. slices are what the processors of the images are called, in their order.
+function keepSharedNames(mutates images LibraryImages, slices ast.StringList)
+	var known = NameSet.new()
+	for i in 0 upto images.count() 'images'
+		let called = table.itemAt(images, at: i).targetName()
+		if known.has(called) then continue 'images'
+		known.insert(called.clone(), value: true)
+		var places = table.Places.create(0)
+		for (at, image) in images.enumerated() 'sameTarget'
+			if image.targetName() == called then places.push(at as Count)
+		end 'sameTarget'
+		if places.count() > 1 then shareNames(images, places: places, slices: slices)
+	end 'images'
+end 'keepSharedNames'
+
+function shareNames(mutates images LibraryImages, places table.Places, slices ast.StringList)
+	var held = NameSets.create(0)
+	for place in places 'sets'
+		var names = NameSet.new()
+		for name in table.itemAt(images, at: place).names 'names'
+			names.insert(name.clone(), value: true)
+		end 'names'
+		held.push(names)
+	end 'sets'
+	var asked = NameSet.new()
+	var shared = ast.StringList.create(0)
+	var lacks = SliceLacks.create(0)
+	for place in places 'places'
+		for name in table.itemAt(images, at: place).names 'names'
+			if asked.has(name) then continue 'names'
+			asked.insert(name.clone(), value: true)
+			var without = ast.StringList.create(0)
+			for (i, names) in held.enumerated() 'held'
+				if not names.has(name) then without.push(table.itemAt(slices, at: table.itemAt(places, at: i as Count)).clone())
+			end 'held'
+			if without.isEmpty() 'inEach'
+				shared.push(name.clone())
+			end 'inEach' else 'inSome'
+				lacks.push(SliceLack.make(name.clone(), slices: slicesText(without)))
+			end 'inSome'
+		end 'names'
+	end 'places'
+	shared.sort()
+	for place in places 'images'
+		shareAmong(try images.get(place) otherwise panic("objects: a place past the images of a universal file"), names: shared, lacks: lacks)
+	end 'images'
+end 'shareNames'
+
+function shareAmong(mutates image LibraryImage, names ast.StringList, lacks SliceLacks)
+	image.names = names.clone()
+	image.lacks = lacks.clone()
+end 'shareAmong'
+
+function slicesText(called ast.StringList) returns String
+	return "the slice{"" if called.count() == 1 else "s"} for {table.joinedWords(called)}"
+end 'slicesText'
+
 // A universal file holds the library of each processor, or the archive of each.
 function universalLibrary(file ByteArray, wide bool, mutates budget NameBudget) returns LibraryRead throws target.FieldError
 	let slices = try machoSlicesOf(file, wide: wide)
 	if not slices.isSome() then return LibraryRead.notALibrary("a Java class file, or a universal file with more slices than one can have")
 	var processors = LibraryProcessors.create(0)
 	var images = LibraryImages.create(0)
+	var called = ast.StringList.create(0)
 	var archives = ImageSet.new()
 	var archived = false
-	for slice in slices.unwrap() 'slices'
+	let parts = slices.unwrap()
+	for slice in parts 'slices'
 		if isArchive(file, image: slice.span) 'archive'
-			// The objects of a slice for 32 bits are not read, as a library of one is not.
-			if (slice.cpuType and machoCpuAbi64) == 0 'narrow'
-				archives.holdsCodeFor(machoProcessorOf(slice.cpuType))
+			if not (try isLinkedArchive(parts, slice: slice)) 'passedOver'
+				archives.holdsCodeFor(LibraryProcessor.other(machoProcessorText(slice.cpuType, cpuSubtype: slice.cpuSubtype)))
+				archived = archived or (slice.cpuType and machoCpuAbi64) != 0
 				continue 'slices'
-			end 'narrow'
+			end 'passedOver'
 			match try addArchive(file, image: slice.span, budget: budget, set: archives) 'added'
 				read then archived = true
 				notALibrary(what) then return LibraryRead.notALibrary(what.clone())
@@ -181,12 +258,14 @@ function universalLibrary(file ByteArray, wide bool, mutates budget NameBudget) 
 			image(answer) then images.push(answer)
 			notALibrary(what) then return LibraryRead.notALibrary(what)
 		end 'read'
+		called.push(machoProcessorText(slice.cpuType, cpuSubtype: slice.cpuSubtype))
 	end 'slices'
 	if archived 'archives'
 		if not processors.isEmpty() then return LibraryRead.notALibrary("a universal file of both libraries and archives")
 		return LibraryRead.library(archives.finished(LibraryFormat.archive))
 	end 'archives'
 	if images.isEmpty() then return LibraryRead.notALibrary("a universal file without a 64-bit library")
+	keepSharedNames(images, slices: called)
 	return LibraryRead.library(LibraryFile.make(LibraryFormat.macho, processors: processors, images: images))
 end 'universalLibrary'
 

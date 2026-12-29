@@ -69,7 +69,8 @@ end 'RuntimeOptions'
 // __maxon_test_main, whose result is the exit code. reportsBoundsTests has main's green thread write the count of the bounds
 // tests run after it (RuntimeOptions.countsBoundsTests). coverage is the .mxcov image of a coverage build, and heapProfile the
 // absolute path of the .mxheap file of a build given --heap-profile. closesParts has the entry close the parts of static libraries that the
-// image holds: on Windows by ir.Rt.rtForeignPartsClosed, and on Linux by removing them (emitLinuxPartsRemoved).
+// image holds: on Windows by ir.Rt.rtForeignPartsClosed, on Linux by removing them (emitLinuxPartsRemoved), and on macOS by taking every access to
+// them (emitArm64MacosPartsClosed).
 type EntryCalls
 	var symbol as String
 	var reportsBoundsTests as bool
@@ -117,9 +118,9 @@ end 'entryStubOf'
 function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
 		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtTlsLimitOffset, ir.Rt.rtMainContext, ir.Rt.rtCounterFrequency, ir.Rt.rtNtdllTable, ir.Rt.rtStackDoublings, ir.Rt.rtHostStackDoublings, ir.Rt.rtContextlessFaults, ir.Rt.rtForeignWorkers, ir.Rt.rtForeignEnders, ir.Rt.rtCpuProfile] as ir.RtList
-		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults, ir.Rt.rtDumpStackClaim, ir.Rt.rtForeignWorkers, ir.Rt.rtForeignEnders, ir.Rt.rtForeignPartsUnmapped, ir.Rt.rtCpuProfile] as ir.RtList
-		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults, ir.Rt.rtDumpStackClaim, ir.Rt.rtForeignWorkers, ir.Rt.rtForeignEnders, ir.Rt.rtForeignPartsUnmapped, ir.Rt.rtCpuProfile] as ir.RtList
-		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults, ir.Rt.rtDumpStackClaim, ir.Rt.rtForeignWorkers, ir.Rt.rtForeignEnders, ir.Rt.rtCpuProfile] as ir.RtList
+		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults, ir.Rt.rtDumpStackClaim, ir.Rt.rtForeignWorkers, ir.Rt.rtForeignEnders, ir.Rt.rtForeignOtherPartsClosed, ir.Rt.rtCpuProfile] as ir.RtList
+		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtVdsoClock, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults, ir.Rt.rtDumpStackClaim, ir.Rt.rtForeignWorkers, ir.Rt.rtForeignEnders, ir.Rt.rtForeignOtherPartsClosed, ir.Rt.rtCpuProfile] as ir.RtList
+		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtTlsOffset, ir.Rt.rtStackDoublings, ir.Rt.rtContextlessFaults, ir.Rt.rtDumpStackClaim, ir.Rt.rtForeignWorkers, ir.Rt.rtForeignEnders, ir.Rt.rtForeignOtherPartsClosed, ir.Rt.rtForeignPersonalities, ir.Rt.rtCpuProfile] as ir.RtList
 		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtEnvironment, ir.Rt.rtContextlessFaults] as ir.RtList
 	end 'stub'
 end 'runtimeGlobals'
@@ -132,7 +133,7 @@ function definedGlobals(target ast.Target) returns ir.RtList
 end 'definedGlobals'
 
 // globalBytes is how many bytes a global of the runtime takes: a thread's context for the main thread's, what threadWordsBytes says for the main
-// thread's slot, a slot for a standard stream's, the hash state's and the environment store's words, the CPU profile's record, the count of foreign workers with the image's stamp after it, the list of those that can be ended with its lock, else a word.
+// thread's slot, a slot for a standard stream's, the hash state's and the environment store's words, the CPU profile's record, the count of foreign workers with the image's stamp after it, the list of those that can be ended with its lock, the personality routines of a part, else a word.
 function globalBytes(rt ir.Rt) returns Count
 	if rt == ir.Rt.rtMainContext then return contextBytes
 	if rt == ir.Rt.rtTlsSlot then return threadWordsBytes
@@ -141,6 +142,7 @@ function globalBytes(rt ir.Rt) returns Count
 	if rt == ir.Rt.rtEnvironment then return environmentStoreBytes
 	if rt == ir.Rt.rtForeignWorkers then return foreignImageStampOffset + wordBytes
 	if rt == ir.Rt.rtForeignEnders then return foreignEndersBytes
+	if rt == ir.Rt.rtForeignPersonalities then return target.product(target.foreignPersonalities, b: wordBytes)
 	if rt == ir.Rt.rtCpuProfile then return cpuProfileBytes
 	return wordBytes
 end 'globalBytes'
@@ -181,7 +183,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		x64Windows then emitEntry(u, start: entryStart, options: options, closesParts: calls.closesParts)
 		x64Linux then emitLinuxEntry(u, count: count, servesForeign: options.servesForeign, closesParts: calls.closesParts)
 		arm64Linux then emitArm64LinuxEntry(u, count: count, servesForeign: options.servesForeign, closesParts: calls.closesParts)
-		arm64Macos then emitArm64MacosEntry(u, count: count, servesForeign: options.servesForeign)
+		arm64Macos then emitArm64MacosEntry(u, count: count, servesForeign: options.servesForeign, closesParts: calls.closesParts)
 		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'entry'
 	emitStartRoutines(u, target: target, calls: calls, count: count)

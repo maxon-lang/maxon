@@ -1,0 +1,360 @@
+// The parts of static libraries in a Mach-O image, read back from the file as the kernel, dyld and Apple's unwinder read it.
+
+let macosTarget = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+
+// Two parts with something of each segment and unlike ways to unwind, a part whose data is zeros alone, and one without data or addresses.
+function machoPartCases() returns PartCases
+	return [PartCase.make(["glue"], functions: ["glue_sort", "glue_cells", "glue_square_of"]), framesCase(), PartCase.make(["ctors_a"], functions: ["ctors_order"]), bareMachoCase()]
+end 'machoPartCases'
+
+function framesCase() returns PartCase
+	return PartCase.make(["frames"], functions: ["frames_gained", "frames_released", "frames_caught", "frames_caught_dwarf"], opensLibraries: true)
+end 'framesCase'
+
+function bareMachoCase() returns PartCase
+	return PartCase.make(["complex"], functions: ["complex_product"])
+end 'bareMachoCase'
+
+// machoNamingUnit is namingUnit with the words of the personality routines, which the runtime of a program with a part has.
+function machoNamingUnit() returns CodeUnit
+	var u = namingUnit(ast.TargetArch.arm64, symbols: rangeSymbols())
+	u.defineData(ir.rtSymbol(ir.Rt.rtForeignPersonalities), size: target.product(target.foreignPersonalities, b: wordBytes))
+	return u
+end 'machoNamingUnit'
+
+function linkedMachoParts(parts ForeignParts) returns Linked
+	return linkedAlone(machoNamingUnit(), platform: macosTarget, foreignParts: parts.clone())
+end 'linkedMachoParts'
+
+function signedForTest(image Image) returns ByteArray
+	return target.signedMachO(image.file.clone(), identifier: "maxon_macho_parts", attachable: false)
+end 'signedForTest'
+
+function segmentHalf(file ByteArray, segment target.MachOCommand, field Count) returns Count
+	return target.readLittle(file, at: target.sum(segment.start, b: field), width: target.machoU32Bytes)
+end 'segmentHalf'
+
+// The other fields of a segment's command and of a section_64, by their offset in it.
+let segmentMostField = 56 as Count
+
+let segmentProtectionField = 60 as Count
+
+let segmentSectionsField = 64 as Count
+
+let sectionFlagsField = 64 as Count
+
+let sectionTypeMask = 0xFF as Count
+
+// What each segment of the parts is, in the order that they stand in.
+type PartSegmentFacts
+	var name as String
+	var protection as Count
+	var most as Count
+	var attributes as Count
+
+	static function make(consumes name String, protection Count, most Count, attributes Count) returns PartSegmentFacts
+		return PartSegmentFacts{name: name, protection: protection, most: most, attributes: attributes}
+	end 'make'
+end 'PartSegmentFacts'
+
+function partSegmentFacts() returns Array with PartSegmentFacts
+	return [PartSegmentFacts.make("__FOREIGN_TEXT", protection: 5, most: 5, attributes: 0x80000400), PartSegmentFacts.make("__FOREIGN_CONST", protection: 1, most: 1, attributes: 0), PartSegmentFacts.make("__FOREIGN_RELRO", protection: 1, most: 3, attributes: 0), PartSegmentFacts.make("__FOREIGN_DATA", protection: 3, most: 3, attributes: 0)]
+end 'partSegmentFacts'
+
+// expectMachoParts holds an image of these parts to its segments: between __DATA and __LINKEDIT, one for each that has bytes, without a gap, with one
+// plain section each, no fixup, and the symbols of the run at its ends. It gives how many the parts have.
+function expectMachoParts(cases PartCases) returns Count throws TestFailure
+	let parts = casePartsOf(cases, platform: macosTarget)
+	let rooms = roomsOf(shapesOf(parts), pageBytes: target.machoPageBytes)
+	let linked = linkedMachoParts(parts)
+	let file = signedForTest(linked.image)
+	expectSegmentsInOneOrder(file)
+	expectPageHashes(file)
+	let segments = segmentCommandsOf(file)
+	let commands = target.machoCommandsOf(file)
+	let starts = chainedStartsAt(file, fixups: chainedFixupsAt(file, commands: commands))
+	try Expect.equal(target.readLittle(file, at: starts, width: target.machoU32Bytes), expected: segments.count(), message: "the segments of the chained fixups")
+	var next = target.sum(dataSegmentNumberOf(file), b: 1)
+	let first = target.segmentWord(file, segment: table.itemAt(segments, at: next), field: target.segVmaddrField)
+	var held = 0 as Count
+	for (i, facts) in partSegmentFacts().enumerated() 'segments'
+		let room = table.itemAt(rooms, at: i as Count)
+		if room.size == 0 then continue 'segments'
+		let segment = table.itemAt(segments, at: next).clone()
+		try Expect.equal(target.machoNameAt(file, at: target.sum(segment.start, b: segmentNameField)), expected: facts.name)
+		try Expect.equal(segmentHalf(file, segment: segment, field: segmentMostField), expected: facts.most, message: "the most of {facts.name}")
+		try Expect.equal(segmentHalf(file, segment: segment, field: segmentProtectionField), expected: facts.protection, message: "the protection of {facts.name}")
+		try Expect.equal(segmentHalf(file, segment: segment, field: segmentSectionsField), expected: 1 as Count, message: "the sections of {facts.name}")
+		try Expect.equal(target.segmentWord(file, segment: segment, field: target.segVmsizeField), expected: target.alignUp(room.size, alignment: target.machoPageBytes), message: "the memory of {facts.name}")
+		let header = target.sum(segment.start, b: target.segmentCommandBaseSize)
+		try Expect.equal("{target.machoNameAt(file, at: header)} {target.machoNameAt(file, at: target.sum(header, b: target.machoNameFieldBytes))}", expected: "__part {facts.name}")
+		let flags = target.readLittle(file, at: target.sum(header, b: sectionFlagsField), width: target.machoU32Bytes)
+		try Expect.equal(flags and sectionTypeMask, expected: 0 as Count, message: "the type of the section of {facts.name}")
+		try Expect.equal(flags, expected: facts.attributes, message: "the flags of the section of {facts.name}")
+		try Expect.equal(target.readLittle(file, at: target.sum(starts, b: target.product(target.sum(next, b: 1), b: target.machoU32Bytes)), width: target.machoU32Bytes), expected: 0 as Count, message: "the fixups of {facts.name}")
+		next = table.successor(next)
+		held = table.successor(held)
+	end 'segments'
+	try Expect.equal(target.machoNameAt(file, at: target.sum(table.itemAt(segments, at: next).start, b: segmentNameField)), expected: target.machoLinkeditSegment)
+	try Expect.equal(segments.count(), expected: table.successor(next), message: "the segments past the parts")
+	let u = machoNamingUnit()
+	try Expect.equal(addressNamed(linked, u: u, symbol: table.itemAt(rangeSymbols(), at: 0)), expected: first, message: "the start of the parts")
+	try Expect.equal(addressNamed(linked, u: u, symbol: table.itemAt(rangeSymbols(), at: 1)), expected: target.segmentWord(file, segment: table.itemAt(segments, at: next), field: target.segVmaddrField), message: "the end of the parts")
+	return held
+end 'expectMachoParts'
+
+test 'a Mach-O image has the parts between its data and what dyld reads, a segment for each that has bytes, in one run without a gap or a fixup'
+	Expect.equal(try expectMachoParts(machoPartCases()), expected: 4 as Count)
+	Expect.equal(try expectMachoParts([PartCase.make(["ctors_a"], functions: ["ctors_order"])] as PartCases), expected: 3 as Count)
+	Expect.equal(try expectMachoParts([bareMachoCase()] as PartCases), expected: 3 as Count)
+end 'a Mach-O image has the parts between its data and what dyld reads, a segment for each that has bytes, in one run without a gap or a fixup'
+
+// brokenRun is what the writer says of two segments of parts of these sizes in memory, the second at an address.
+function brokenRun(codeMemory Count, constantsAt Count, sectionAt Count) returns String
+	let code = objects.PartSegment.code
+	let constants = objects.PartSegment.constants
+	var segments = MachOSegments.create(0)
+	var sections = ImageSections.create(0)
+	for (segment, at, bytes) in [(code, target.machoPageBytes, codeMemory), (constants, constantsAt, target.machoPageBytes)] 'segments'
+		var room = SectionRoom.make(1)
+		room.size = bytes
+		room.held = bytes
+		var made = MachOSegment.ofParts(segment, room: room)
+		made.address = target.sum(machoTextVmAddr, b: at)
+		made.memorySize = bytes
+		segments.push(made)
+		sections.push(ImageSection.make(sectionAt if segment == constants else at, size: bytes, fileOffset: at, number: 1))
+	end 'segments'
+	for _ in 0 upto 2 'without'
+		sections.push(ImageSection.make(0, size: 0, fileOffset: 0, number: 1))
+	end 'without'
+	return match consumes partsBrokenAt(segments, sections: sections) 'broken'
+		some(name) gives name
+		none gives "whole"
+	end 'broken'
+end 'brokenRun'
+
+test 'the writer of a Mach-O image refuses a gap between the segments of the parts, an overlap, a start inside a page and a section elsewhere'
+	let page = target.machoPageBytes
+	Expect.equal(brokenRun(page, constantsAt: 2 * page, sectionAt: 2 * page), expected: "whole")
+	Expect.equal(brokenRun(page, constantsAt: 3 * page, sectionAt: 3 * page), expected: "__FOREIGN_CONST")
+	Expect.equal(brokenRun(2 * page, constantsAt: 2 * page, sectionAt: 2 * page), expected: "__FOREIGN_CONST")
+	Expect.equal(brokenRun(100, constantsAt: page + 100, sectionAt: page + 100), expected: "__FOREIGN_CONST")
+	Expect.equal(brokenRun(page, constantsAt: 2 * page, sectionAt: 3 * page), expected: "__FOREIGN_CONST")
+end 'the writer of a Mach-O image refuses a gap between the segments of the parts, an overlap, a start inside a page and a section elsewhere'
+
+function uuidOf(file ByteArray) returns String
+	let command = target.machoCommandOfKind(target.machoCommandsOf(file), kind: target.lcUuid)
+	return Hex.encode((try file.slice(target.sum(command.start, b: target.uuidField), endIndex: target.sum(command.start, b: target.sum(target.uuidField, b: target.machoUuidBytes))) otherwise panic("a UUID past the file")).toArray())
+end 'uuidOf'
+
+typealias SignedImages = Array with ByteArray
+
+// codeDigestOf is the digest of the program's own code in the file of an image.
+function codeDigestOf(image Image, file ByteArray) returns String
+	return Hex.encode(target.rangeDigest(file, start: image.codeOffset, stop: image.constOffset))
+end 'codeDigestOf'
+
+test 'the UUID of a Mach-O image is of its static libraries too, and is of the code alone where it has none'
+	var codes = StringArray.create(0)
+	var files = SignedImages.create(0)
+	for made in [table.itemAt(machoPartCases(), at: 0).clone(), table.itemAt(machoPartCases(), at: 0).clone(), bareMachoCase()] 'cases'
+		// The unit names no end of the run of the parts, whose place in its code would differ with them.
+		var u = countingUnit(ast.TargetArch.arm64, marker: 1, named: true)
+		u.defineData(ir.rtSymbol(ir.Rt.rtForeignPersonalities), size: target.product(target.foreignPersonalities, b: wordBytes))
+		let image = linkedAlone(u, platform: macosTarget, foreignParts: casePartsOf([made.clone()], platform: macosTarget)).image.clone()
+		let file = signedForTest(image)
+		codes.push(codeDigestOf(image, file: file))
+		files.push(file)
+	end 'cases'
+	Expect.equal(codes.get(1), expected: codes.get(0), message: "the code beside one library twice")
+	Expect.equal(codes.get(2), expected: codes.get(0), message: "the code beside either library")
+	Expect.equal(Hex.encode(codeBuildId(files.get(0))), expected: Hex.encode(codeBuildId(files.get(1))), message: "one source and one library give one file")
+	Expect.isTrue(uuidOf(files.get(0)) != uuidOf(files.get(2)), message: "two libraries give {uuidOf(files.get(0))}")
+	let u = countingUnit(ast.TargetArch.arm64, marker: 1, named: true)
+	let without = linkedAlone(u, platform: macosTarget).image.clone()
+	let file = signedForTest(without)
+	Expect.isTrue(codeDigestOf(without, file: file).startsWith(uuidOf(file)), message: "the UUID without a part")
+end 'the UUID of a Mach-O image is of its static libraries too, and is of the code alone where it has none'
+
+// The link takes nothing from the host that it runs on. A change of the hash that is meant is one of a writer or of an archive here.
+test 'the Mach-O image of these static libraries is the file whose hash is here on every host'
+	Expect.equal(Hex.encode(sha256(signedForTest(linkedMachoParts(casePartsOf(machoPartCases(), platform: macosTarget)).image))), expected: "f98a96f02a961d6b94755d7ad7b7c1a8931935789b277d608f5c3597966b86be")
+end 'the Mach-O image of these static libraries is the file whose hash is here on every host'
+
+// TextSection is a section of __TEXT as its header says.
+type TextSection
+	var rva as Count
+	var offset as Count
+	var bytes as ByteArray
+
+	static function make(rva Count, offset Count, consumes bytes ByteArray) returns TextSection
+		return TextSection{rva: rva, offset: offset, bytes: bytes}
+	end 'make'
+end 'TextSection'
+
+function textSectionNamed(file ByteArray, name String) returns Option with TextSection
+	let text = target.machoSegmentNamed(file, commands: target.machoCommandsOf(file), name: target.machoTextSegment)
+	for i in 0 upto segmentHalf(file, segment: text, field: segmentSectionsField) 'sections'
+		let header = target.sum(text.start, b: target.sum(target.segmentCommandBaseSize, b: target.product(i, b: target.sectionHeaderSize)))
+		if target.machoNameAt(file, at: header) != name then continue 'sections'
+		let rva = try target.readLittle(file, at: target.sum(header, b: sectionAddressField), width: target.machoU64Bytes) - machoTextVmAddr otherwise panic("a section below the image")
+		let offset = target.readLittle(file, at: target.sum(header, b: target.sectOffsetField), width: target.machoU32Bytes)
+		let size = target.readLittle(file, at: target.sum(header, b: target.sectSizeField), width: target.machoU64Bytes)
+		return Option.some(TextSection.make(rva, offset: offset, bytes: (try file.slice(offset, endIndex: target.sum(offset, b: size)) otherwise panic("a section past the file")).toArray()))
+	end 'sections'
+	return Option.none
+end 'textSectionNamed'
+
+let entryPlaceField = 8 as Count
+
+// expectEntryOf is that the entry of call frames at an offset of the section, whose numbers have this width, is of the code at a place of the image.
+function expectEntryOf(frames TextSection, offset Count, width Count, code Count, bytes Count) throws TestFailure
+	let field = target.sum(offset, b: entryPlaceField)
+	try Expect.equal(frameFieldFrom(frames.bytes, at: field, address: target.sum(frames.rva, b: field)), expected: code, message: "the code of the entry at {offset}")
+	try Expect.equal(target.readLittle(frames.bytes, at: target.sum(field, b: width), width: width), expected: bytes, message: "how much code the entry at {offset} is of")
+	// The CIE stands before it in the section.
+	let back = target.readLittle(frames.bytes, at: target.sum(offset, b: frameLengthBytes), width: target.machoU32Bytes)
+	let cie = try target.sum(offset, b: frameLengthBytes) - back otherwise panic("the CIE of the entry at {offset} lies before the section")
+	try Expect.equal(target.readLittle(frames.bytes, at: target.sum(cie, b: frameLengthBytes), width: target.machoU32Bytes), expected: 0 as Count, message: "the CIE of the entry at {offset}")
+end 'expectEntryOf'
+
+// The rows are those that the part says it has. What an answer names is read from the image alone.
+test 'the unwind table of a Mach-O image answers for the code of every part by its own row, and for code between them by none'
+	let parts = casePartsOf(machoPartCases(), platform: macosTarget)
+	let rooms = roomsOf(shapesOf(parts), pageBytes: target.machoPageBytes)
+	let linked = linkedMachoParts(parts)
+	let file = signedForTest(linked.image)
+	let info = textSectionNamed(file, name: "__unwind_info").unwrap()
+	let frames = textSectionNamed(file, name: "__eh_frame").unwrap()
+	Expect.equal(target.readLittle(frames.bytes, at: try frames.bytes.count() - frameLengthBytes otherwise panic("no end"), width: target.machoU32Bytes), expected: 0 as Count, message: "the end of the call frames")
+	var compact = 0 as Count
+	var byEntry = 0 as Count
+	var words = project.CountList.create(0)
+	for (i, part) in parts.enumerated() 'parts'
+		let placement = partPlacementOf(rooms, sections: linked.image.partSections, part: i as Count, base: 0, callFrames: Option.none)
+		for unwind in part.layout.codeUnwinds() 'rows'
+			let code = placement.placeOf(unwind.code)
+			let answer = unwindAnswerAt(info.bytes, offset: target.sum(code, b: unwind.bytes / 2))
+			Expect.equal(answer.start, expected: code)
+			Expect.isTrue(answer.finish <= target.sum(code, b: unwind.bytes), message: "the row at {code} ends at {answer.finish}")
+			match unwind.way 'way'
+				compact(encoding, personality, handlers) then compact = target.sum(compact, b: try expectCompact(answer, encoding: encoding, personality: personality, handlers: handlers))
+				callFrames(_) then byEntry = target.sum(byEntry, b: try expectByEntry(answer, frames: frames, width: target.machoU64Bytes, bytes: unwind.bytes))
+			end 'way'
+			if answer.personality.isSome() then words.push(try answer.personality.unwrap() - target.product(routineOfRow(unwind.way), b: wordBytes) otherwise panic("a word before the first"))
+		end 'rows'
+		// Pages of two parts have code between them that no row is of.
+		if i > 0 then Expect.equal(unwindAnswerAt(info.bytes, offset: try placement.startOf(objects.PartSegment.code) - 1 otherwise panic("no code before")).encoding, expected: 0 as Count)
+	end 'parts'
+	Expect.isTrue(compact > 0 and byEntry > 0 and words.count() > 1, message: "{compact} compact rows, {byEntry} by entries, {words.count()} with a personality")
+	// No code of the unit names the words, which the link keeps for the table, and the file has nothing in them.
+	for first in words 'words'
+		Expect.equal(first, expected: words.get(0), message: "the first word of a routine")
+		for i in 0 upto target.foreignPersonalities 'routines'
+			Expect.equal(fileWord64(file, at: target.sum(linked.image.dataOffset, b: target.sum(try first - linked.image.dataRva otherwise panic("the words before the data"), b: target.product(i, b: wordBytes)))), expected: 0 as Count)
+		end 'routines'
+	end 'words'
+	Expect.equal(unwindAnswerAt(info.bytes, offset: linked.image.textRva).encoding, expected: 0 as Count, message: "the program's own code")
+end 'the unwind table of a Mach-O image answers for the code of every part by its own row, and for code between them by none'
+
+// A reader of call frames takes a length of zero for their end.
+test 'the call frames of the parts of a Mach-O image stand without a gap, so that only the last word ends them'
+	let parts = casePartsOf(machoPartCases(), platform: macosTarget)
+	var framed = 0 as Count
+	for part in parts 'parts'
+		if part.layout.callFrameSize().size > 0 then framed = table.successor(framed)
+	end 'parts'
+	Expect.isTrue(framed > 1, message: "{framed} parts with entries have a place between them")
+	let frames = textSectionNamed(signedForTest(linkedMachoParts(parts).image), name: "__eh_frame").unwrap()
+	var at = 0 as Count
+	var entries = 0 as Count
+	while true 'entries'
+		let length = target.readLittle(frames.bytes, at: at, width: target.machoU32Bytes)
+		if length == 0 then break 'entries'
+		entries = table.successor(entries)
+		at = target.sum(at, b: target.sum(frameLengthBytes, b: length))
+	end 'entries'
+	Expect.equal(target.sum(at, b: frameLengthBytes), expected: frames.bytes.count(), message: "where the {entries} entries end")
+end 'the call frames of the parts of a Mach-O image stand without a gap, so that only the last word ends them'
+
+test 'the unwind table of a Mach-O image with parts ends where the code of the last part does'
+	let parts = casePartsOf(machoPartCases(), platform: macosTarget)
+	let code = objects.PartSegment.code.ordinal as Count
+	let room = table.itemAt(roomsOf(shapesOf(parts), pageBytes: target.machoPageBytes), at: code).clone()
+	let image = linkedMachoParts(parts).image.clone()
+	let info = textSectionNamed(signedForTest(image), name: "__unwind_info").unwrap()
+	let finish = target.sum(table.itemAt(image.partSections, at: code).rva, b: room.size)
+	Expect.isTrue(finish mod target.machoPageBytes != 0, message: "the code of the last part ends inside a page")
+	Expect.equal(unwindAnswerAt(info.bytes, offset: finish - 1).finish, expected: finish)
+	expectNoUnwind(info.bytes, offset: finish)
+end 'the unwind table of a Mach-O image with parts ends where the code of the last part does'
+
+// framedPartsImage is an image with the frames of its code, which C calls, and with parts, whose bytes the link has not placed.
+function framedPartsImage(frames FrameTable, parts ForeignParts) returns Image
+	var layout = ImageLayout.make(framedCodeBytes(), constSize: 0, dataSize: target.product(target.foreignPersonalities, b: wordBytes), entryOffset: 0, relocated: project.CountList.create(0), signalTrampoline: Option.none, frames: Option.some(frames.clone()))
+	layout.partRooms = roomsOf(shapesOf(parts), pageBytes: target.machoPageBytes)
+	layout.partUnwinds = Option.some(PartUnwinds.of(parts, personalities: [0, 8, 16]))
+	return buildMachOImage(layout, imports: libSystemImports(1), stamp: ImageStamp.unnamed())
+end 'framedPartsImage'
+
+// Where an image has an unwind table, the unwinder looks for no entry of call frames that no row of the table names.
+test 'the unwind table of a Mach-O image with parts has the program\x27s own frames as rows too, and none for the code that starts a worker'
+	let frames = testFrames()
+	let parts = casePartsOf([framesCase()], platform: macosTarget)
+	let image = framedPartsImage(frames, parts: parts)
+	let file = signedForTest(image)
+	let info = textSectionNamed(file, name: "__unwind_info").unwrap()
+	let entries = textSectionNamed(file, name: "__eh_frame").unwrap()
+	for range in frames.ranges 'ranges'
+		let code = target.sum(image.textRva, b: range.start)
+		let answer = unwindAnswerAt(info.bytes, offset: code)
+		Expect.equal(answer.start, expected: code)
+		_ = try expectByEntry(answer, frames: entries, width: target.machoU32Bytes, bytes: range.bytes)
+	end 'ranges'
+	// testFrames leaves out the 16 bytes from 32 on.
+	Expect.equal(unwindAnswerAt(info.bytes, offset: target.sum(image.textRva, b: 32)).encoding, expected: 0 as Count)
+	Expect.equal(image.partFramesAt(0).unwrap(), expected: target.sum(entries.offset, b: openFrameBytes(Option.some(frames.clone()))), message: "where the entries of the part follow the program\x27s")
+	Expect.isFalse(textSectionNamed(signedForTest(framedImage(framedCodeBytes(), frames: frames)), name: "__unwind_info").isSome(), message: "an image without a part has no table")
+end 'the unwind table of a Mach-O image with parts has the program\x27s own frames as rows too, and none for the code that starts a worker'
+
+test 'the first part whose call frames lie past the reach of a row of the unwind table is named'
+	// A row holds 24 bits of an offset, and an end of four bytes follows the entries.
+	let reach = 0x1000000 as Count
+	let fits = [objects.SegmentSize.make(100, size: 100), objects.SegmentSize.make(reach - 104, size: reach - 104)] as SegmentSizes
+	Expect.isFalse(firstFramesPast(fits, frames: Option.none).isSome())
+	Expect.isTrue(firstFramesPast([objects.SegmentSize.make(100, size: 100), objects.SegmentSize.make(reach, size: reach), objects.SegmentSize.make(8, size: 8)] as SegmentSizes, frames: Option.none).holds(1))
+	Expect.isTrue(firstFramesPast(fits, frames: Option.some(testFrames())).holds(1), message: "the program\x27s own entries come first")
+end 'the first part whose call frames lie past the reach of a row of the unwind table is named'
+
+test 'codesign accepts a Mach-O image with parts of static libraries'
+	if ast.Target.host().system != ast.TargetSystem.macos then return
+	for (name, cases) in [("whole", machoPartCases()), ("zeros", [PartCase.make(["ctors_a"], functions: ["ctors_order"])] as PartCases), ("bare", [bareMachoCase()] as PartCases)] 'images'
+		let path = imageTempPath("maxon_macho_parts_{name}")
+		writeTestImage(linkedMachoParts(casePartsOf(cases, platform: macosTarget)).image.clone(), path: path.clone(), attachable: false)
+		expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--verify", "--strict", path.path.clone()], label: "codesign, for the parts {name}")
+		if project.removeAfterRun(path).count() > 0 then panic("cannot delete the image")
+	end 'images'
+end 'codesign accepts a Mach-O image with parts of static libraries'
+
+// routineOfRow is which of the part's personality routines a row names.
+function routineOfRow(way objects.UnwindWay) returns Count
+	return match way 'way'
+		compact(_, personality, _) gives personality.clone().unwrap()
+		callFrames(_) gives panic("a row by an entry that names a routine")
+	end 'way'
+end 'routineOfRow'
+
+function expectCompact(answer UnwindAnswer, encoding Count, personality Option with Count, handlers Option with objects.PartAddress) returns Count throws TestFailure
+	// The index of the personality and the mark of a table stand in bits of their own.
+	try Expect.equal(answer.encoding and 0x8FFFFFFF, expected: encoding and 0x8FFFFFFF)
+	try Expect.equal(answer.lsda.isSome(), expected: handlers.isSome())
+	try Expect.equal(answer.personality.isSome(), expected: personality.isSome())
+	return 1
+end 'expectCompact'
+
+function expectByEntry(answer UnwindAnswer, frames TextSection, width Count, bytes Count) returns Count throws TestFailure
+	try Expect.equal(answer.encoding and 0xFF000000, expected: unwindDwarf)
+	try expectEntryOf(frames, offset: answer.encoding and 0xFFFFFF, width: width, code: answer.start, bytes: bytes)
+	return 1
+end 'expectByEntry'

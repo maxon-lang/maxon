@@ -1,0 +1,56 @@
+// What Linux and macOS do alike of a foreign type's part (foreignpart.maxon): the loader maps every part in a worker, which closes those of the
+// other types, and the part has a routine of its own that starts it.
+//
+// Besides segmentClosed, segmentProtected, partSealed and partLibraryIn, the system's own file (linux_foreignpart.maxon, macos_foreignpart.maxon) defines:
+//   - otherPartsKept, which tells that the system did not close the parts of other types, and is false;
+//   - startRoutineCalled, which calls the routine that starts a part, and is whether that gave 0;
+//   - writableConstants, the protection by which the open can write the part's constants, and constantsRefused, what is told of one refused.
+
+#if os(Linux) or os(macOS)
+	// otherPartsClosed does its work once, as the worker is asked for its part or, in one of a type without a part, for the first thing but a
+	// library: C may have mapped something of its own where a part was closed.
+	function otherPartsClosed(served Count, serving Count, kept Count) returns bool
+		let closed = __Raw.foreignOtherPartsClosedAddress()
+		if wordAt(closed, offset: 0) != 0 then return true
+		var error as Count
+		if not partsClosedBut(kept, error: error) then return otherPartsKept(served, serving: serving, kept: kept)
+		__Raw.storeWord(closed, offset: 0, value: 1)
+		return true
+	end 'otherPartsClosed'
+
+	function segmentRefused(served Count, serving Count, segment Count, error Count) returns bool
+		return partNotStarted(served, serving: serving, error: error, refused: constantsRefused)
+	end 'segmentRefused'
+
+	// The part's data is writable from the file on.
+	function partOpened(served Count, serving Count, table Count) returns bool
+		return segmentOpened(served, serving: serving, table: table, segment: partAddressedConstants, protection: writableConstants)
+	end 'partOpened'
+
+	// isPartNameUsable asks nothing: the link refuses a direct use of a name of a dynamic library that is no call.
+	function isPartNameUsable(address Count, flags Count) returns bool
+		return true
+	end 'isPartNameUsable'
+
+	// partStarted has the part's own routine run the initializers and register the terminators with C, which runs them in its exit. The routine
+	// takes the address of a pair of words for each of the four lists, in the order here, and gives an int.
+	function partStarted(served Count, serving Count, table Count) returns bool
+		let base = partBase(table)
+		let lists = __Raw.frameBuffer(startListsBytes)
+		startListStored(lists, index: 0, table: table, base: base, range: partTableInitializersOffset)
+		startListStored(lists, index: 1, table: table, base: base, range: partTableReversedInitializersOffset)
+		startListStored(lists, index: 2, table: table, base: base, range: partTableTerminatorsOffset)
+		startListStored(lists, index: 3, table: table, base: base, range: partTableForwardTerminatorsOffset)
+		return startRoutineCalled(served, routine: partPlace(table, base: base, offset: partTableStartRoutineOffset), lists: lists) or partNotStarted(served, serving: serving, error: 0, refused: "C refused to register the terminators of its static libraries")
+	end 'partStarted'
+
+	let startListBytes = 2 * wordBytes
+
+	let startListsBytes = 4 * startListBytes
+
+	function startListStored(lists Count, index Count, table Count, base Count, range Count)
+		let list = fieldAt(lists, offset: servedEntries(index, each: startListBytes))
+		__Raw.storeWord(list, offset: 0, value: partPlace(table, base: base, offset: range))
+		__Raw.storeWord(list, offset: wordBytes, value: wordAt(table, offset: __Raw.wrappingAdd(range, right: wordBytes)))
+	end 'startListStored'
+#endif

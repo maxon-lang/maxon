@@ -1,0 +1,75 @@
+// What macOS does of a foreign type's part (posix_foreignpart.maxon). The entry closes every part in the program and in its other roles, and a worker
+// closes those of other types. Neither takes the pages from the process: each lowers the most that they may allow (mach_vm_protect's maximum) to
+// nothing. macOS still gives such a page as a private copy to write (VM_PROT_COPY), and a read, a write and a jump fault there as before. The
+// part's code is executable from the file on and is never writable.
+
+#if os(macOS)
+	// otherPartsKept ends the worker of a type without a part, which has no request of its open to refuse. A Mach call gives no errno to tell.
+	function otherPartsKept(served Count, serving Count, kept Count) returns bool
+		if kept == noPartTable then servedRefused(foreignEndingSystemRefused)
+		return partNotStarted(served, serving: serving, error: 0, refused: "macOS refused to close the static libraries of other foreign types")
+	end 'otherPartsKept'
+
+	function segmentClosed(table Count, segment Count, sets error Count) returns bool
+		error = 0
+		return segmentLimited(table, segment: segment, most: macosVmProtNone)
+	end 'segmentClosed'
+
+	// segmentLimited lowers the most that the pages of a segment may allow, and says whether the kernel did.
+	function segmentLimited(table Count, segment Count, most Count) returns bool
+		return machSuccessCode == machResult(__Raw.callImport5("mach_vm_protect", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: segmentStart(table, segment: segment), arg3: segmentBytes(table, segment: segment), arg4: macosVmProtectMaximum, arg5: most))
+	end 'segmentLimited'
+
+	function segmentProtected(table Count, segment Count, protection Count, sets error Count) returns bool
+		let result = checkedInt(__Raw.callImport3("mprotect", arg1: segmentStart(table, segment: segment), arg2: segmentBytes(table, segment: segment), arg3: protection))
+		error = osErrorOf(result)
+		return not failed(result)
+	end 'segmentProtected'
+
+	let writableConstants = macosProtReadWrite
+
+	let constantsRefused = "macOS refused to open the constants of its static libraries"
+
+	// partSealed also lowers the most that the constants may allow to a read, against a stray write and an mprotect: C that asks for a private copy of
+	// them (VM_PROT_COPY) can write that. It names the personality routines too, by which an exception finds its handler as soon as the first
+	// initializer runs.
+	function partSealed(served Count, serving Count, table Count) returns bool
+		if not segmentOpened(served, serving: serving, table: table, segment: partAddressedConstants, protection: macosProtRead) then return false
+		if segmentBytes(table, segment: partAddressedConstants) != 0 and not segmentLimited(table, segment: partAddressedConstants, most: macosVmProtRead) then return segmentRefused(served, serving: serving, segment: partAddressedConstants, error: 0)
+		personalitiesNamed(table)
+		return true
+	end 'partSealed'
+
+	// personalitiesNamed writes the addresses of the part's personality routines into the words that the image's __unwind_info names, from
+	// words of the part, which the open has written by then.
+	function personalitiesNamed(table Count)
+		let base = partBase(table)
+		let named = __Raw.foreignPersonalitiesAddress()
+		for i in 0 upto foreignPersonalities 'routines'
+			let word = servedEntries(i, each: wordBytes)
+			let place = __Raw.wrappingAdd(partTablePersonalitiesOffset, right: word)
+			if wordAt(table, offset: place) == 0 then break 'routines'
+			__Raw.storeWord(named, offset: word, value: wordAt(partPlace(table, base: base, offset: place), offset: 0))
+		end 'routines'
+	end 'personalitiesNamed'
+
+	// partLibraryIn has the loader alone look, by the path that the link gives of a library of the system's, and tells that the part is not started
+	// for the loader's reason, which libraryOpened has written.
+	function partLibraryIn(served Count, serving Count, name Count) returns Count
+		let library = libraryOpened(served, serving: serving, path: name)
+		if library == 0 then __Raw.storeWord(wordAt(served, offset: servedView), offset: foreignResultOffset, value: foreignNotStarted)
+		return library
+	end 'partLibraryIn'
+
+	// A library that DYLD_INSERT_LIBRARIES names stands in for a name by a table that dyld reads in dlsym too.
+	function nameOfSystemIn(served Count, library Count, name Count) returns Count
+		return foreignFunctionIn(served, library: library, name: name)
+	end 'nameOfSystemIn'
+
+	// The routine runs in the worker as a library's initializers do in the loader's call.
+	function startRoutineCalled(served Count, routine Count, lists Count) returns bool
+		let answer = __Raw.callHost1(routine, arg1: lists)
+		servedUnlessForked(served)
+		return intIsZero(answer)
+	end 'startRoutineCalled'
+#endif

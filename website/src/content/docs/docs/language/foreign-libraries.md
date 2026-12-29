@@ -1572,7 +1572,7 @@ that makes [many small calls](#many-small-calls-made-one).
 | x64-windows | COFF objects for x64, as `cl`, `clang-cl` and `ml64` write them | `lib` and `llvm-lib` make it |
 | x64-linux | ELF objects for x64 Linux, as `gcc` and `clang` write them with `-fPIC` | `ar rcs` and `llvm-ar rcs` make it |
 | arm64-linux | ELF objects for arm64 Linux, the same | the same |
-| arm64-macos | no static library so far: a name that is one is **E3931** | |
+| arm64-macos | Mach-O objects for arm64 macOS, as `clang` writes them | `ar rcs` and `libtool -static` make it |
 
 The ending of the name says that a library is static, and the file says what it holds, so a program with a library for each
 of several targets chooses among them under `#if os(...)` and `#if arch(...)`. An array may name several static libraries, and
@@ -1582,18 +1582,18 @@ one may use what another defines and what a dynamic library exports.
 **The file.** The name is a path of the target's system, from the directory of the source file that declares the type, also
 where a constant of another file gives it, or a whole path:
 
-| | A program for Windows | A program for Linux |
+| | A program for Windows | A program for Linux or macOS |
 |---|---|---|
 | parts the names | `/` or `\` | `/` |
 | begins a whole path | a drive, as `C:/`, or a share | `/` |
 | refused (**E3932**) | a path that rests on the working directory or the current drive, as `C:glue.lib` or `/glue.lib` | a name with a `\` in it, or one that begins with a drive, as `C:/glue.a` |
 
-Every host reads a name the same way, so on a Windows host a whole path of Linux names no file. `.` and `..` are taken out
-of the path before the file is looked for. No directory is searched for the file. A foreign type of a scriptlib package
-names a library inside its package. A file that is not there or cannot be read is **E3932**, which gives the full path.
-`build`, `check`, `lint` and the language server read the file and refuse it in the same words, and
-[`maxon safeffi check`](/docs/cli/#checking-foreign-declarations) looks the declared functions up in it. A build
-records the bytes that it read: a library that changed links the program again, compiling no Maxon module.
+Every host reads a name the same way, so on a Windows host a whole path of Linux or macOS names no file. `.` and `..` are
+taken out of the path before the file is looked for. No directory is searched for the file. A foreign type of a scriptlib
+package names a library inside its package. A file that is not there or cannot be read is **E3932**, which gives the full
+path. `build`, `check`, `lint` and the language server read the file and refuse it in the same words, and [`maxon safeffi
+check`](/docs/cli/#checking-foreign-declarations) looks the declared functions up in it. A build records the bytes that
+it read: a library that changed links the program again, compiling no Maxon module.
 
 **A program for one system** names its static library with no `#if` around it. `check` and `build` for another system or
 processor refuse the file, and [`lint`](/docs/cli/) and `fix`, which judge every target that a program may run
@@ -1601,28 +1601,32 @@ on, take a target whose only wrong libraries are those of other targets, each of
 program does not run on. A library that no target takes is an error. So `lint` is clean for such a program, but in two cases,
 where a target refuses the name before it reads the file:
 
-- a `\` in the name, which Linux refuses: a program for Windows writes `/` between the names;
-- a whole path of Linux, as `/opt/legacy/legacy.a`, which Windows refuses: a program that names one declares the type, and
-  uses it, under `#if os(Linux)`.
+- a `\` in the name, which Linux and macOS refuse: a program for Windows writes `/` between the names;
+- a whole path of Linux or macOS, as `/opt/legacy/legacy.a`, which Windows refuses: a program that names one declares the
+  type, and uses it, under `#if os(Linux)` or `#if os(macOS)`.
 
-**What is linked.** A member of a library is taken when it defines a name that is wanted: a declared function, or a name
-that a member already taken uses, or, on Windows, asks for by `#pragma comment(linker, "/include:...")`. Of a member that is
-taken, a COMDAT section that nothing refers to is left out, as `cl /O2` makes of each function; every other section is
-linked. A name that only code which is left out uses is not looked for. Where two static libraries of an array define a
-name, the first of them gives it. The libraries of a foreign type that no code opens are linked into the executable too.
+**What is linked.** A member of a library is taken when it defines a name that is wanted: a declared function, or a name that
+a member already taken uses, or, on Windows, asks for by `#pragma comment(linker, "/include:...")`. Of a member that is
+taken, a COMDAT section that nothing refers to is left out, as `cl /O2` makes of each function, and on macOS a weak
+definition; everything else is linked. A name that only code which is left out uses is not looked for. Where two static
+libraries of an array define a name, the first of them gives it. The libraries of a foreign type that no code opens are
+linked into the executable too.
 
 On Windows a variable that a C file declares outside its functions with neither a value nor `extern`, as `int count;`, may be
 defined in several files, and is one variable. Such a declaration takes no member, as with `link.exe`: a member that defines
 the variable with a value, as `int count = 5;`, is left out where nothing else asks for it, and the variable starts at 0.
 Give the variable its value in one file, and declare it `extern` in the others.
 
-On Linux only a file built with `-fcommon` makes such a variable. It starts at the value that another member of the type's
-static libraries gives it, whatever their order, as with GNU's linker: that member is taken for the name. It starts at 0 where
-no member gives one, and where only a function or a weak definition has the name. A variable of C's own library, as `optind`,
-that a file declares so is the static library's own and starts at 0: declare it `extern` to have C's.
+On Linux and macOS only a file built with `-fcommon` makes such a variable. It starts at the value that another member of the
+type's static libraries gives it, whatever their order, as with GNU's linker and Apple's: that member is taken for the name.
+It starts at 0 where no member gives one, and where only a function has the name, or on Linux a weak definition. A variable
+of C's own library, as `optind`, that a file declares so is the static library's own and starts at 0: declare it `extern` to
+have C's.
 
 The static libraries of a program may take 1 GiB of memory, counted with the room that their alignments leave empty, and
-those of one type at most 128 MiB of code on arm64, the reach of a branch.
+those of one type at most 128 MiB of code on arm64, the reach of a branch. On macOS those of a program may have at most
+16 MiB of call frames, and those of one type at most three personality routines together, as C++'s, that of C's attribute
+`cleanup` and one more: name the libraries in two foreign types where there are more.
 
 **C for Linux** is compiled with `-fPIC`. What `gcc` and `clang` write with it and their other default switches is linked, on
 both processors, also what a distribution's `gcc` adds by itself: the checks of `_FORTIFY_SOURCE`, the protection of the
@@ -1630,6 +1634,12 @@ stack and of the control flow. Such an object needs no library named for them, b
 functions, whose checked forms need `-U_FORTIFY_SOURCE` or `libc.so.6` in the array. The default of an x64 `gcc` that makes
 position-independent programs, `-fPIE`, is not enough, since such an object reads a variable of the C library, as `stdout`,
 as if the program held it. On arm64 `-fpic` in place of `-fPIC` is refused.
+
+**C for macOS** is compiled for arm64 with Apple's `clang` and its default switches. Compile it with
+`-mmacosx-version-min=13.0`, the oldest macOS that a Maxon program is for, or with that of the oldest one that yours is for:
+`clang` else takes the macOS that it runs on, and may call what an older one lacks. Of a universal archive the part for arm64
+is read. Maxon has no target for x64 macOS, so a part for x64 is not used. Static libraries are tested on macOS 15 and 27,
+and not on 13 and 14.
 
 **What the C code gets on Windows.** A name that the code uses is looked for in this order:
 
@@ -1699,6 +1709,30 @@ runtime beyond the C library is in a library that the array names:
 
 A variable of a dynamic library is declared as a variable, as its header does.
 
+**What the C code gets on macOS.** A name that the code uses is looked for in this order:
+
+1. the static libraries of the type, in their order;
+2. what the C support library that comes with the compiler has: the quotients of `_Complex` numbers, the atomic operations
+   that `-moutline-atomics` calls, and what `__builtin_available` asks. A member of yours that defines its one name of
+   Maxon's own, `__maxon_part_start`, is **E3915**;
+3. what `/usr/lib/libSystem.B.dylib` exports, by a list of its names that ships with the compiler: the C standard library,
+   POSIX, `libdispatch` and blocks;
+4. the dynamic libraries that the type names, which are asked when the program opens the type: a name that none of them
+   has fails `open` with `symbolNotFound`.
+
+A function of libSystem that the user's macOS lacks fails `open` with `symbolNotFound` too. Any other library that the code
+needs is named in the array by its path, a framework too, as `["glue.a",
+"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"]`. The error for a name that is missing says which
+library of the system has it, where its spelling tells, and quotes the `-l` and `-framework` that an object asks a linker
+for, which are not looked for.
+
+| The C needs | Name in the array |
+|---|---|
+| C++'s runtime: `new`, `throw`, the standard library | `/usr/lib/libc++.1.dylib` |
+| `-ftrapv`, `_Float16` or the product and quotient of 128-bit integers, in some uses | the compiler's `libclang_rt.osx.a`, a static library, by the path that `clang -print-file-name=libclang_rt.osx.a` says |
+| OpenMP, `-fopenmp` | `libomp.dylib` for clang, `libgomp.1.dylib` for GCC, by its path |
+| Objective-C's runtime, as `objc_msgSend` called from C | `/usr/lib/libobjc.A.dylib` |
+
 **Switches that add names or forms.** Some switches of a C compiler make an object that cannot be linked, or calls to routines
 of the compiler's own runtime that nothing supplies. The build fails with **E3913** or **E3914**, and the error says what to
 compile without, or what to name. On Windows:
@@ -1736,19 +1770,31 @@ On Linux:
 | `_Decimal32`, `_Decimal64`, `_Decimal128` | take them out of the C, or name a dynamic library |
 | `.symver` | take it out |
 
+On macOS:
+
+| Compiled with | What to do |
+|---------------|------------|
+| `-flto`, which writes LLVM bitcode | compile without it |
+| `thread_local`, `_Thread_local` or `__thread` | take the thread-local variables out, or name a dynamic library |
+| `target_clones`, `target_version` or the attribute `ifunc` | compile without them |
+| `-fno-register-global-dtors-with-atexit`, `-mkernel`, `-fapple-kext`, where the C has destructors | compile without them |
+| `-fsanitize=address`, `thread`, `undefined`, `type`, `fuzzer` or `-fsanitize-coverage` | compile without them |
+| `--coverage`, `-fprofile-generate`, `-fprofile-instr-generate`, `-finstrument-functions` | compile without them |
+
 **What is refused.** Each error names the library, the member where there is one, and what to do. Only a member that is
 taken is judged.
 
 | Refused | Code |
 |---------|------|
-| a static library for arm64-macos | **E3931** |
 | a file that cannot be read, or that lies outside its scriptlib package; a name that is no path of the target's system, or that rests on the working directory or the current drive | **E3932** |
-| a file that is no static library: not an archive, a thin archive, a damaged one, a linker script, as glibc's `libm.a`, an import library, where the DLL is what to name, or a whole C library, as a `libc.a` | **E3912** |
+| a file that is no static library: not an archive, a thin archive, a damaged one, a linker script, as glibc's `libm.a`, a universal file of macOS in a program for another system, one with no part for arm64, an import library, where the DLL is what to name, or a whole C library, as a `libc.a` | **E3912** |
 | a member for another system or processor, or compiled for link-time optimisation (`/GL`, `-flto`) or for .NET (`/clr`) | **E3913** |
 | a member with thread-local variables (`thread_local`, `__declspec(thread)`, `__thread`) | **E3913** |
 | a member with code that may be written to, or with an address that an image which moves cannot hold, as a 32-bit one, or on Linux one compiled without `-fPIC` | **E3913** |
 | on Windows, a member with a section of functions to run as the program ends (`.CRT$XT*`), where `atexit` registers them, or one that uses a variable of a DLL of Windows without `__declspec(dllimport)` | **E3913** |
 | on Linux, a member with a function that is chosen when the program starts (`ifunc`), that asks for a stack that runs code, or with a piece of C's own start or end (`.init`, `.fini`) | **E3913** |
+| on macOS, a member of Objective-C or of Swift, whose classes and types only an image that macOS loads registers, where a dynamic library made of it is what to name; one for arm64e, iOS, its simulator or Mac Catalyst; one with a function that is chosen when the program starts, or with functions that a loader is to run at the end | **E3913** |
+| on macOS, a member with a word of data that is the distance of two names which both stand elsewhere, where one of them has to stand beside the word, or with a symbol that is another name of a symbol, which needs a definition of its own | **E3913** |
 | a member with anything else that the link does not know, as a relocation, a section or a directive | **E3913** |
 | a name that nothing defines, where the type names no dynamic library, a declared function among them; a declared name that is a variable. The functions of a library for x86 are among them, since its names are others, and the error says which processor it is for | **E3914** |
 | a name that two of the members that are taken define | **E3915** |
@@ -1758,7 +1804,9 @@ supplied: `new`, `delete`, `throw`, a virtual destructor and, unless its file is
 functions use names that neither the DLLs nor the C support library has (**E3914**). A local `static` with a constructor uses
 thread-local storage (**E3913**) unless the file is compiled with `/Zc:threadSafeInit-`. A missing function that a library
 defines as a C++ function is said to be one: declare it `extern "C"`. Other C++ goes in a dynamic library. On Linux C++ works
-where the type names its runtime, as `libstdc++.so.6`, in its array, without thread-local variables.
+where the type names its runtime, as `libstdc++.so.6`, in its array, without thread-local variables, and on macOS the same
+with `/usr/lib/libc++.1.dylib`: exceptions that are thrown and caught inside the library, virtual destructors, and a local
+`static` with a constructor.
 
 **Isolation.** C runs in the worker alone. On Windows a static library's code and data are sections of the executable without
 any access, which the program and every worker close as they start, before anything else of theirs runs; where Windows refuses
@@ -1771,24 +1819,35 @@ On Linux the code and data of a static library are segments of the executable, w
 before `main`, as every process of the executable that is no worker does; where Linux refuses, as under a filter of system
 calls that denies `munmap`, the process ends with exit code 127 and says so. In a worker the static libraries of the other
 types are gone too: their code is not there, and their data reads as zeros. The system has mapped its own type's code
-executable from the file, so it opens where the system forbids making memory executable (`PR_SET_MDWE`). The initializers
-of a dynamic library that the type names run in the worker while the static libraries of every type are still mapped there,
-not yet ready to run.
+executable from the file, so it opens where the system forbids making memory executable (`PR_SET_MDWE`).
 
-So a read, write or jump of the program into the C faults, as into any unmapped memory. This keeps no secret: the executable
-is a file that can be read, by the program too. Nor is the address held for good: the program's own memory may be mapped
-there later. And it confines the C in no way beyond [what is isolated](#what-is-isolated).
+On macOS they are the segments `__FOREIGN_TEXT`, `__FOREIGN_CONST`, `__FOREIGN_RELRO` and `__FOREIGN_DATA` of the executable,
+which `otool -l` and a crash report show. Before anything of the program runs, it lowers the access that macOS may give to
+them to none, and no later call gets one back; where macOS refuses that, the process ends with exit code 127 and says so.
+A worker closes those of the other types in the same way, and its own type's code is executable from the file and never
+writable.
+
+On Linux and macOS the initializers of a dynamic library that the type names run in the worker while the static libraries of
+every type are still mapped there, not yet ready to run. They can read them, and what one copies or maps elsewhere stays.
+
+So a read, write or jump of the program into the C faults, as into any unmapped memory. That holds from the program's first
+code on: what the system's loader runs in the process before it, as a library that `DYLD_INSERT_LIBRARIES` puts in, can read
+the static libraries. This keeps no secret: the executable is a file that can be read, by the program too. Nor is the address
+held for good: the program's own memory may be mapped there later, though not on macOS, where the pages stay the library's
+and closed. And it confines the C in no way beyond [what is isolated](#what-is-isolated).
 
 **Initializers and ends.** On Windows the initializers that the library has for C's start (`.CRT$XI*`, then `.CRT$XC*`, as
 `#pragma section` writes them) run in the worker before `open` returns. One of `.CRT$XI*` that returns other than 0 ends the
 worker, and `open` fails with `workerNotStarted`. What the C registers with `atexit` runs at `close`. On Linux the functions
 with the attribute `constructor` and C++'s static constructors run in the worker before `open` returns, in the order of their
 priorities, and `__attribute__((destructor))` and static destructors run at `close`, after what the C registered with `atexit`.
+On macOS they run before `open` returns too, by the order of the libraries in the array and in one library by that in which
+its members are taken, and the destructors and what the C registered with `atexit` run at `close`, the last registered first.
 An initializer that ends or crashes the worker fails `open` with `workerNotStarted`.
 
 On Windows C's `__try`, and `setjmp` with `longjmp`, work inside the library, and a stack that C asks for itself, as with
-`CaptureStackBackTrace`, ends after one frame. On Linux `setjmp` with `longjmp` works, and a walk of the stack that C asks
-for, as with `_Unwind_Backtrace` of `libgcc_s.so.1` or glibc's `backtrace`, goes through the library's functions.
+`CaptureStackBackTrace`, ends after one frame. On Linux and macOS `setjmp` with `longjmp` works, and a walk of the stack that
+C asks for, as with `_Unwind_Backtrace` (of `libgcc_s.so.1` on Linux) or `backtrace`, goes through the library's functions.
 
 ## What Is Isolated
 
@@ -1969,7 +2028,7 @@ on every target. `maxon interp` runs no C: a program it runs stops at `open`.
 | x64-windows | yes | yes |
 | x64-linux | yes | yes |
 | arm64-linux | yes | yes |
-| arm64-macos | yes | not yet (**E3931**) |
+| arm64-macos | yes | yes |
 
 On Linux a program is one executable with no C library in it, which the kernel starts as a static one. Only its worker has
 a C library: the worker is the same file, started by the loader of the system's C library. `open` fails with
@@ -2044,9 +2103,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-For x64-windows, x64-linux and arm64-linux the user's library can be a [static one](#static-libraries), which is linked into
-the program: no dynamic library of its own is written or shipped, and the C needs no `__declspec(dllexport)`. Here is a
-whole one, whose C reads a file of prices and adds them up:
+On every target of a foreign type the user's library can be a [static one](#static-libraries), which is linked into the
+program: no dynamic library of its own is written or shipped, and the C needs no `__declspec(dllexport)`. Here is a whole
+one, whose C reads a file of prices and adds them up:
 
 ```c
 /* prices.c: the program's own C, which makes the many small calls */
@@ -2085,6 +2144,13 @@ aarch64-linux-gnu-gcc -c -O2 -fPIC prices.c -o prices-arm64.o
 aarch64-linux-gnu-ar rcs prices-arm64.a prices-arm64.o
 ```
 
+For macOS, in a terminal:
+
+```bash
+clang -c -O2 -mmacosx-version-min=13.0 prices.c -o prices-macos.o
+ar rcs prices-macos.a prices-macos.o
+```
+
 With the libraries beside the program's source file, the program names the one of its target, by its path from the
 directory of that file:
 
@@ -2095,20 +2161,22 @@ directory of that file:
 	let pricesLibrary = "prices-x64.a"
 #elseif os(Linux) and arch(arm64)
 	let pricesLibrary = "prices-arm64.a"
+#elseif os(macOS)
+	let pricesLibrary = "prices-macos.a"
 #endif
 ```
 
 and then:
 
 ```maxon fragment
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	foreign type Prices has library pricesLibrary
 		foreign function total_of_file(path String) returns CDouble
 	end 'Prices'
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var prices = try Prices.open() otherwise return 1
 		let total = try prices.total_of_file("prices.dat") otherwise 0.0
 		print("{total}\n")
@@ -2118,9 +2186,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A legacy library that is itself a static one stands beside the user's in the array, as
-`["prices_all.lib", "legacy_prices.lib"]` on Windows and `["prices_all.a", "legacy_prices.a"]` on Linux, with the dynamic
-libraries that the two need after them.
+A legacy library that is itself a static one stands beside the user's in the array, as `["prices_all.lib",
+"legacy_prices.lib"]` on Windows and `["prices_all.a", "legacy_prices.a"]` on Linux and macOS, with the dynamic libraries
+that the two need after them.
 
 ## Testing Code That Uses a Library
 

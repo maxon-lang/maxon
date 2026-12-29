@@ -7,7 +7,7 @@
 // Image is an executable's file, its format, and where its parts are: the address the image is loaded at, and the code,
 // the read-only data, the data and the import slots by their offset from it (their RVA), how many import slots there are,
 // and the code, the read-only data and the data by their offset in the file. An image with parts also has a section for each segment of
-// theirs, and an ELF the room of their rows in the table of the frames.
+// theirs, an ELF the room of their rows in the table of the frames, and a Mach-O the place of each part's entries among its call frames.
 type Image
 	var file as ByteArray
 	var format as ast.ImageFormat
@@ -22,11 +22,20 @@ type Image
 	var dataOffset as Count
 	var partSections as ImageSections
 	var partRows as Option with FramePartRows
+	var partFrames as Option with table.Places
 	var peLoad as Option with PeLoad
 
 	static function make(consumes file ByteArray, format ast.ImageFormat, base Count, textRva Count, constRva Count, dataRva Count, iatRva Count, importSlots Count, codeOffset Count, constOffset Count, dataOffset Count) returns Image
-		return Image{file: file, format: format, base: base, textRva: textRva, constRva: constRva, dataRva: dataRva, iatRva: iatRva, importSlots: importSlots, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, partSections: ImageSections.create(0), partRows: Option.none, peLoad: Option.none}
+		return Image{file: file, format: format, base: base, textRva: textRva, constRva: constRva, dataRva: dataRva, iatRva: iatRva, importSlots: importSlots, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, partSections: ImageSections.create(0), partRows: Option.none, partFrames: Option.none, peLoad: Option.none}
 	end 'make'
+
+	// partFramesAt is where from the image's start the entries of a part are, none in an image that leaves them in the part.
+	function partFramesAt(part Count) returns Option with Count
+		return match partFrames 'frames'
+			some(places) gives Option.some(table.itemAt(places, at: part))
+			none gives Option.none
+		end 'frames'
+	end 'partFramesAt'
 
 	// asInFile is the image of a format that maps its file as it lies, where a part's offset from the image's base is its
 	// offset in the file.
@@ -84,7 +93,8 @@ typealias ImagePointerList = Array with ImagePointer
 // of the entry point in the code, the offsets of the words of the data, in increasing order, that hold addresses of
 // the image, which the format says how the loader moves, and the offset in the code of rt.sigreturn, the code a signal's handler
 // returns through, where the link keeps it, which a Mach-O names in its symbol table, the frames of the code, where C calls
-// code of the image or an ELF has parts, and the room of the sections of the parts, none where there is no part.
+// code of the image or an ELF has parts, the room of the sections of the parts, none where there is no part, and what a Mach-O with parts tells
+// the unwinder of them.
 type ImageLayout
 	var codeSize as Count
 	var constSize as Count
@@ -94,9 +104,10 @@ type ImageLayout
 	var signalTrampoline as Option with Count
 	var frames as Option with FrameTable
 	var partRooms as SectionRooms
+	var partUnwinds as Option with PartUnwinds
 
 	static function make(codeSize Count, constSize Count, dataSize Count, entryOffset Count, consumes relocated project.CountList, consumes signalTrampoline Option with Count, consumes frames Option with FrameTable = Option.none) returns ImageLayout
-		return ImageLayout{codeSize: codeSize, constSize: constSize, dataSize: dataSize, entryOffset: entryOffset, relocated: relocated, signalTrampoline: signalTrampoline, frames: frames, partRooms: SectionRooms.create(0)}
+		return ImageLayout{codeSize: codeSize, constSize: constSize, dataSize: dataSize, entryOffset: entryOffset, relocated: relocated, signalTrampoline: signalTrampoline, frames: frames, partRooms: SectionRooms.create(0), partUnwinds: Option.none}
 	end 'make'
 end 'ImageLayout'
 

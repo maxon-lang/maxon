@@ -622,12 +622,30 @@ test 'the part of a universal file for the processor is taken, an archive or an 
 		Expect.equal(firstOfUniversal(universalOf([otherProcessor.clone(), (target.machoCpuArm64, 0, archiveOfOne(object.clone()))], wide: wide)), expected: "0.obj of 1: {line}")
 		Expect.equal(firstOfUniversal(universalOf([otherProcessor.clone(), (target.machoCpuArm64, 0x80000002, object.clone())], wide: wide)), expected: "holds x86_64 and arm64e, and not arm64")
 	end 'widths'
-	// No part, another of arm64 whichever kind each is, and one of arm64e beside that of arm64.
+	// Either plain kind, by its low bytes, on whichever side of a part for another kind.
+	for plain in [0 as Count, 1, 0x80000000, 0x80000001] 'plain'
+		for other in [2 as Count, 3, 12, 0x80000002, 0x8000000C, 0x00FFFFFF] 'others'
+			let taken = (target.machoCpuArm64, plain, object.clone())
+			let passedOver = (target.machoCpuArm64, other, zeros(8))
+			Expect.equal(firstOfUniversal(universalOf([taken.clone(), passedOver.clone()])), expected: "the object of 1: {line}")
+			Expect.equal(firstOfUniversal(universalOf([passedOver.clone(), passedOver, taken])), expected: "the object of 1: {line}")
+		end 'others'
+	end 'plain'
+	Expect.equal(firstOfUniversal(universalOf([(target.machoCpuArm64, 0x80000002, object.clone()), (target.machoCpuArm64, 0x8000000C, object.clone())])), expected: "holds arm64e and arm64 of the kind 12, and not arm64")
+	// The part for any arm64 goes before that for version 8, in either order.
+	let second = CraftedMacho.make([dataOfMacho(16)]).file()
+	for parts in [[(target.machoCpuArm64, 0 as Count, object.clone()), (target.machoCpuArm64, 1 as Count, second.clone())], [(target.machoCpuArm64, 1 as Count, second.clone()), (target.machoCpuArm64, 0 as Count, object.clone())]] 'both'
+		Expect.equal(firstOfUniversal(universalOf(parts)), expected: "the object of 1: {line}")
+	end 'both'
+	// No part, and two of one plain kind, wherever they stand.
 	Expect.equal(answerOfObjects(universalOf(CraftedSlices.create(0))), expected: "it is a universal file with no part in it, and not for arm64")
-	for second in [0 as Count, 1] 'twice'
-		try Expect.contains(answerOfObjects(universalOf([(target.machoCpuArm64, 0, object.clone()), (target.machoCpuArm64, second, object.clone())])), needle: "a second part for arm64 of a universal file")
+	for kinds in [[0 as Count, 0], [1, 1], [0, 1, 1], [1, 0, 1], [0, 0x80000000]] 'twice'
+		var parts = CraftedSlices.create(0)
+		for kind in kinds 'kinds'
+			parts.push((target.machoCpuArm64, kind, object.clone()))
+		end 'kinds'
+		try Expect.contains(answerOfObjects(universalOf(parts)), needle: "a second part for arm64 of a universal file")
 	end 'twice'
-	Expect.equal(firstOfUniversal(universalOf([(target.machoCpuArm64, 0x80000002, object.clone()), (target.machoCpuArm64, 0, object.clone())])), expected: "the object of 1: {line}")
 	Expect.equal(firstOfUniversal(universalOf([(target.machoCpuArm64, 0 as Count, zeros(16))])), expected: "not an archive")
 	Expect.equal(firstOfUniversal(universalOf([(target.machoCpuArm64, 0 as Count, universalOf([(target.machoCpuArm64, 0 as Count, object.clone())]))])), expected: "not an archive")
 	// An object by itself is no archive, and an archive that says where its members are holds none.

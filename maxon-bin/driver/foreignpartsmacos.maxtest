@@ -1,0 +1,290 @@
+// The static libraries of a program for macOS. A worker opens the part of its type alone, as C starts it. The program and its anchor touch no
+// byte of a part, none of their pages opens again, and a program whose parts macOS does not close ends before its own code. The programs are those of
+// tests/support/staticparts, each built beside the archives that it names; what the archives' functions give is what a program of C linked with the
+// same archives gets.
+
+// servedExecutable builds a program of tests/support/staticparts, a test of the runtime, beside the archives that it names, and gives its path.
+function servedExecutable(made TestDirectory, name String, archives StringArray, platform ast.Target) returns String
+	stageFixtures(made, platform: platform, names: archives)
+	return stagedPartsProgram(made, name: name, platform: platform)
+end 'servedExecutable'
+
+// requireRun runs a program without an argument to its end, which is a good one with this output.
+function requireRun(exe String, output StringArray) throws TestFailure
+	let out = imageRunOf(exe, arguments: StringArray.create(0))
+	try Expect.equal(out.stderr, expected: "")
+	try Expect.equal(out.stdout, expected: output.joined(separator: "\n"))
+	try Expect.equal(target.shellExitCodeOf(out.status), expected: 0)
+end 'requireRun'
+
+// workingImage builds a program as servedExecutable does, holds a run of it to this output and gives the bytes of its file.
+function workingImage(made TestDirectory, name String, archives StringArray, output StringArray) returns ByteArray throws TestFailure
+	let exe = servedExecutable(made, name: name, archives: archives, platform: hostTarget())
+	try requireRun(exe, output: output)
+	return fileBytesAt(exe)
+end 'workingImage'
+
+// requireClosedFault runs a program that touches a closed page, which ends it with a fault after this output.
+function requireClosedFault(exe String, arguments StringArray, output String) throws TestFailure
+	let out = imageRunOf(exe, arguments: arguments)
+	let what = "{arguments.joined(separator: " ")}: {out.stdout}{out.stderr}"
+	try Expect.isTrue(target.shellExitCodeOf(out.status) != 0 and out.stdout == output, message: what)
+	try Expect.isTrue(out.stderr.startsWith("panic: nil pointer or invalid memory access at rip=0x"), message: what)
+end 'requireClosedFault'
+
+// macOS says yes to a program that asks for a closed page as a private copy to write, and the page gives and takes nothing all the same.
+let copyGiven = "given a copy true\n"
+
+// signedChange writes an executable for macOS whose file was changed, signed again, under a name of its own: macOS keeps what it found of a file.
+function signedChange(made TestDirectory, name String, image ByteArray) returns String
+	let path = FilePath.joinedSpelling(made.path, name: name)
+	let file = match consumes target.attachableMachO(image, program: name, copy: FilePath.init(path)) 'signed'
+		signed(bytes) gives bytes
+		refused(reason) gives panic("foreign parts: {reason}")
+	end 'signed'
+	try File.writeBinary(FilePath.init(path), content: file, mode: FilePermission.executable) otherwise panic("foreign parts: {path} cannot be written")
+	return path
+end 'signedChange'
+
+// touchingProgram has two parts, of which the first holds something of each segment and the second no data.
+function touchingProgram(made TestDirectory, platform ast.Target) returns String
+	return servedExecutable(made, name: "touching", archives: ["glue.a", "complex.a"], platform: platform)
+end 'touchingProgram'
+
+// SegmentRun is a segment of an image by its place from the image's start.
+type SegmentRun
+	var name as String
+	var place as Count
+	var bytes as Count
+
+	static function make(consumes name String, place Count, bytes Count) returns SegmentRun
+		return SegmentRun{name: name, place: place, bytes: bytes}
+	end 'make'
+end 'SegmentRun'
+
+// segmentRunOf is a segment of an executable for macOS.
+function segmentRunOf(image ByteArray, name String) returns SegmentRun
+	let commands = target.machoCommandsOf(image)
+	let base = target.segmentWord(image, segment: target.machoSegmentNamed(image, commands: commands, name: target.machoTextSegment), field: target.segVmaddrField)
+	let segment = target.machoSegmentNamed(image, commands: commands, name: name)
+	return SegmentRun.make(name.clone(), place: try target.segmentWord(image, segment: segment, field: target.segVmaddrField) - base otherwise panic("foreign parts: a segment below the image"), bytes: target.segmentWord(image, segment: segment, field: target.segVmsizeField))
+end 'segmentRunOf'
+
+test 'a program for macOS faults as it reads, writes or jumps at the first and the last byte of each segment of its static libraries, and opens none again'
+	let platform = hostTarget()
+	if platform.system != ast.TargetSystem.macos then return
+	var made = TestDirectory.make("parts", of: "closed")
+	let exe = touchingProgram(made, platform: platform)
+	let image = fileBytesAt(exe)
+	for name in target.machoPartSegments() 'segments'
+		let run = segmentRunOf(image, name: name)
+		for action in ["read", "write", "jump"] 'actions'
+			// A jump goes to an instruction, which starts at a multiple of its bytes.
+			let last = target.sum(run.place, b: try run.bytes - (jumpPlaceBytes if action == "jump" else 1) otherwise panic("foreign parts: an empty segment"))
+			for place in [run.place, last] as project.CountList 'places'
+				try requireClosedFault(exe, arguments: [action.clone(), "{place:x}"], output: "")
+			end 'places'
+			try requireClosedFault(exe, arguments: [action.clone(), "{run.place:x}", "copy"], output: copyGiven)
+		end 'actions'
+	end 'segments'
+	// Error 13 is that macOS refuses the access. The second part has no data.
+	Expect.equal(imageRunOf(exe, arguments: ["open"] as StringArray).stdout, expected: "opened again 13 13 13 13 13 13 13\n")
+	Expect.equal(imageRunOf(exe, arguments: StringArray.create(0)).stdout, expected: "untouched\n")
+	Expect.equal(imageRunOf(exe, arguments: ["call"] as StringArray).stdout, expected: "called 1000005 105678 9 0.44\n")
+	made.ended()
+end 'a program for macOS faults as it reads, writes or jumps at the first and the last byte of each segment of its static libraries, and opens none again'
+
+// vmmap shows a region of memory by its protection and by the most that this may ever be.
+let closedRegion = " ---/--- "
+
+// regionRange is where a region that vmmap shows starts and ends, as it writes them.
+function regionRange(line String) returns StringArray
+	for word in line.split(" ") 'words'
+		let ends = word.split("-")
+		if ends.count() == 2 and table.itemAt(ends, at: 0).byteLength() > 8 then return ends
+	end 'words'
+	panic("foreign parts: vmmap shows no range in {line}")
+end 'regionRange'
+
+test 'the anchor of a run of a program for macOS has no access to its static libraries either'
+	let platform = hostTarget()
+	if platform.system != ast.TargetSystem.macos then return
+	var made = TestDirectory.make("parts", of: "anchor")
+	let out = imageRunOf(touchingProgram(made, platform: platform), arguments: ["anchor"] as StringArray)
+	made.ended()
+	Expect.equal(target.shellExitCodeOf(out.status), expected: 0)
+	// vmmap names a closed region otherwise than by its segment, so the parts are all that lies between the image's data and what dyld reads.
+	var next = Option.none as Option with String
+	var closed = 0 as Count
+	for line in out.stdout.lines() 'regions'
+		let ofImage = line.endsWith("/touching")
+		if ofImage and line.startsWith("__DATA ") 'data'
+			next = Option.some(table.itemAt(regionRange(line), at: 1).clone())
+			continue 'regions'
+		end 'data'
+		if not next.isSome() then continue 'regions'
+		let range = regionRange(line)
+		Expect.isTrue(next.holds(table.itemAt(range, at: 0)), message: "a hole before {line}")
+		if ofImage and line.startsWith("__LINKEDIT ") then break 'regions'
+		Expect.isTrue(line.contains(closedRegion), message: line)
+		next = Option.some(table.itemAt(range, at: 1).clone())
+		closed = table.successor(closed)
+	end 'regions'
+	Expect.isTrue(closed > 0, message: "no closed region in\n{out.stdout}")
+end 'the anchor of a run of a program for macOS has no access to its static libraries either'
+
+// The instructions by which the entry has the most that the pages may allow lowered to nothing, and one that asks for an access that there is none of.
+let limitTaken = 0xD2800023 as Count
+
+let limitOfNothing = 0xD2800004 as Count
+
+let limitUnknown = 0xD2801004 as Count
+
+let entryPlaceField = 8 as Count
+
+// closingLimitAt is where the entry of an executable for macOS has the limit that the parts are closed with.
+function closingLimitAt(image ByteArray) returns Count
+	let command = target.machoCommandOfKind(target.machoCommandsOf(image), kind: target.lcMain)
+	let entry = target.readLittle(image, at: target.sum(command.start, b: entryPlaceField), width: target.machoU64Bytes)
+	for i in 0 upto 256 'instructions'
+		let at = target.sum(entry, b: target.product(i, b: jumpPlaceBytes))
+		let next = target.sum(at, b: jumpPlaceBytes)
+		if target.readLittle(image, at: at, width: target.machoU32Bytes) == limitTaken and target.readLittle(image, at: next, width: target.machoU32Bytes) == limitOfNothing then return next
+	end 'instructions'
+	panic("foreign parts: the entry closes no parts")
+end 'closingLimitAt'
+
+test 'a program whose static libraries macOS does not close ends before its own code with a line that says so'
+	let platform = hostTarget()
+	if platform.system != ast.TargetSystem.macos then return
+	var made = TestDirectory.make("parts", of: "refusing")
+	let image = fileBytesAt(touchingProgram(made, platform: platform))
+	let closing = imageRunOf(signedChange(made, name: "closing", image: image), arguments: StringArray.create(0))
+	var changed = image.clone()
+	target.writeLittle(changed, at: closingLimitAt(image), width: target.machoU32Bytes, value: limitUnknown)
+	let out = imageRunOf(signedChange(made, name: "refusing", image: changed), arguments: StringArray.create(0))
+	made.ended()
+	Expect.equal(closing.stdout, expected: "untouched\n")
+	Expect.equal(out.stderr, expected: "maxon: macOS refused to close the memory of the program's static libraries (mach_vm_protect failed)\n")
+	Expect.equal(out.stdout, expected: "")
+	Expect.equal(target.shellExitCodeOf(out.status), expected: refusedStartExitCode)
+end 'a program whose static libraries macOS does not close ends before its own code with a line that says so'
+
+// tableOfPart is where in the image the table of the part of a type is: its bytes lie as far from the start of the file as its address from the
+// image's, which is what a word of the table says.
+function tableOfPart(image ByteArray, owner String) returns Count
+	let text = owner.toByteArray()
+	let last = try image.count() - target.partTableHeaderBytes otherwise panic("foreign parts: an image shorter than a table")
+	for i in 0 upto last / ast.wordBytes 'words'
+		let at = target.product(i as Count, b: ast.wordBytes)
+		if target.readLittle(image, at: target.sum(at, b: target.partTableStartOffset), width: ast.wordBytes) != at then continue 'words'
+		let ownerAt = target.sum(at, b: target.readLittle(image, at: target.sum(at, b: target.partTableOwnerOffset), width: ast.wordBytes))
+		if target.sum(ownerAt, b: text.count()) > image.count() then continue 'words'
+		if String.from((try image.slice(ownerAt, endIndex: target.sum(ownerAt, b: text.count())) otherwise panic("foreign parts: a text past the image")).toArray()) == owner then return at
+	end 'words'
+	panic("foreign parts: the image holds no table of {owner}")
+end 'tableOfPart'
+
+// placeOfDefined is where the image has a declared function of a part, which its table says.
+function placeOfDefined(image ByteArray, tableAt Count, name String) returns Count
+	let rows = target.sum(tableAt, b: target.readLittle(image, at: target.sum(tableAt, b: target.partTableFunctionsOffset), width: ast.wordBytes))
+	for i in 0 upto target.readLittle(image, at: target.sum(tableAt, b: target.sum(target.partTableFunctionsOffset, b: ast.wordBytes)), width: ast.wordBytes) 'functions'
+		let row = target.sum(rows, b: target.product(i, b: target.partTableFunctionBytes))
+		let textAt = target.sum(tableAt, b: target.readLittle(image, at: row, width: ast.wordBytes))
+		if String.from((try image.slice(textAt, endIndex: target.sum(textAt, b: name.byteLength())) otherwise panic("foreign parts: a name past the image")).toArray()) == name then return target.readLittle(image, at: target.sum(row, b: 2 * ast.wordBytes), width: ast.wordBytes)
+	end 'functions'
+	panic("foreign parts: the part has no function {name}")
+end 'placeOfDefined'
+
+// More memory than the image has.
+let pastTheImage = 0x10000000000 as Count
+
+// TableChange is a word to put into an image in the place of one of the table of a type's part, which macOS or C then refuses the worker something for.
+type TableChange
+	var at as Count
+	var value as Count
+
+	// oversized gives a segment of the part more memory than the image has, which macOS neither closes nor opens.
+	static function oversized(image ByteArray, owner String, segment objects.PartSegment) returns TableChange
+		let sizes = target.sum(tableOfPart(image, owner: owner), b: target.sum(target.partTableSegmentsOffset, b: ast.wordBytes))
+		return TableChange{at: target.sum(sizes, b: target.product(segment.ordinal as Count, b: 2 * ast.wordBytes)), value: pastTheImage}
+	end 'oversized'
+
+	// startedBy has a declared function of the part called for the routine that starts it. One that does not give 0 tells that C refused the registration.
+	static function startedBy(image ByteArray, owner String, routine String) returns TableChange
+		let tableAt = tableOfPart(image, owner: owner)
+		return TableChange{at: target.sum(tableAt, b: target.partTableStartRoutineOffset), value: placeOfDefined(image, tableAt: tableAt, name: routine)}
+	end 'startedBy'
+end 'TableChange'
+
+// changedRun runs an executable for macOS that has a change of a table, under a name of its own.
+function changedRun(made TestDirectory, name String, image ByteArray, change TableChange, arguments StringArray = StringArray.create(0)) returns ProgramOutput
+	var changed = image.clone()
+	target.writeLittle(changed, at: change.at, width: ast.wordBytes, value: change.value)
+	return imageRunOf(signedChange(made, name: name, image: changed), arguments: arguments)
+end 'changedRun'
+
+// requireRefusalTold holds what the program called servedmacos, whose first type is Glue, says of a change that fails the open.
+function requireRefusalTold(made TestDirectory, name String, image ByteArray, change TableChange, reason String) throws TestFailure
+	let out = changedRun(made, name: name, image: image, change: change)
+	try Expect.equal(out.stdout, expected: "")
+	try Expect.isTrue(out.stderr.contains("Glue does not open: no worker: {reason}\n"), message: out.stderr)
+end 'requireRefusalTold'
+
+// The first and the last byte of each segment that a part has, by the signal that ends the worker, or a dash for none. The last instruction of a part's code is
+// a trap.
+let macosServedOutput = ["sorted 1000005, switched 9 5 5, by a table 5", "errno 1 0, addresses in tables are the names' own 1", "data 187900 4, scaled true, members 1441 6", "asm 5 21 14 6 7 3.141592653589793", "atomics 110524 110524 11", "available 1 0, blocks 2309 1 1 8", "common 9 711 1, complex 0.44", "templates 16 12 3008 16 4102, hidden 24", "weak 3 105 4 2345", "started 1234567, arguments 1, members 1 2", "frames 2 2 true 3069457091196870823", "released 41, caught 52 62 2", "the program called back 6876", "past the program's own frames true", "of another type 51 72", "closing", "destructor of a static object", "destructor without a priority", "destructor 101", "closed", "read: Glue Glue -/- -/- -/- -/- Starts 10/10 10/10 10/10 10/10 Frames 10/10 10/10 10/10 10/10 Four 10/10 10/10 10/10 10/10", "read: Without Glue 10/10 10/10 10/10 10/10 Starts 10/10 10/10 10/10 10/10 Frames 10/10 10/10 10/10 10/10 Four 10/10 10/10 10/10 10/10", "write: Glue Glue 10/10 10/10 10/10 -/- Starts 10/10 10/10 10/10 10/10 Frames 10/10 10/10 10/10 10/10 Four 10/10 10/10 10/10 10/10", "write: Without Glue 10/10 10/10 10/10 10/10 Starts 10/10 10/10 10/10 10/10 Frames 10/10 10/10 10/10 10/10 Four 10/10 10/10 10/10 10/10", "jump: Glue Glue -/5 10/10 10/10 10/10 Starts 10/10 10/10 10/10 10/10 Frames 10/10 10/10 10/10 10/10 Four 10/10 10/10 10/10 10/10", "jump: Without Glue 10/10 10/10 10/10 10/10 Starts 10/10 10/10 10/10 10/10 Frames 10/10 10/10 10/10 10/10 Four 10/10 10/10 10/10 10/10", ""]
+
+test 'a worker on macOS opens the part of its type alone, starts it as C does, catches what C throws, touches no part of another and says what refuses it'
+	if hostTarget().system != ast.TargetSystem.macos then return
+	var made = TestDirectory.make("parts", of: "servedmacos")
+	let image = try workingImage(made, name: "servedmacos", archives: ["glue.a", "asm.a", "atomics.a", "available.a", "blocks.a", "common.a", "complex.a", "cxx.a", "private.a", "weak.a", "ctors_a.a", "ctors_b.a", "frames.a", "four.a"], output: macosServedOutput)
+	// The pages past the constants are of a part that the worker has closed.
+	try requireRefusalTold(made, name: "unopened", image: image, change: TableChange.oversized(image, owner: "export::Glue.open", segment: objects.PartSegment.relocatedConstants), reason: "macOS refused to open the constants of its static libraries: os error 13")
+	try requireRefusalTold(made, name: "unregistered", image: image, change: TableChange.startedBy(image, owner: "export::Glue.open", routine: "glue_names_are_own"), reason: "C refused to register the terminators of its static libraries")
+	try requireRefusalTold(made, name: "unclosed", image: image, change: TableChange.oversized(image, owner: "export::Starts.open", segment: objects.PartSegment.code), reason: "macOS refused to close the static libraries of other foreign types")
+	made.ended()
+end 'a worker on macOS opens the part of its type alone, starts it as C does, catches what C throws, touches no part of another and says what refuses it'
+
+let macosRefusedOutput = ["no function CFStringGetLength", "leaves at the start", "no worker: the worker process exited with code 7 while it started the static libraries of the type", "no worker: the worker process crashed with code 11 while it started the static libraries of the type", "weak names 3 4 10", "of a universal file 11", "joined by a linker: frames 2 2, released 41, caught 52 62, hidden 24", ""]
+
+test 'a part on macOS that lacks a name, or whose constructor ends the worker, fails the open, a weak name may be missing, and a throw is caught where C calls nothing back'
+	let platform = hostTarget()
+	if platform.system != ast.TargetSystem.macos then return
+	var made = TestDirectory.make("parts", of: "refusedmacos")
+	try requireRun(servedExecutable(made, name: "refusedmacos", archives: ["blocks.a", "starts.a", "weak.a", "universal.a", "prelinked.a"], platform: platform), output: macosRefusedOutput)
+	made.ended()
+end 'a part on macOS that lacks a name, or whose constructor ends the worker, fails the open, a weak name may be missing, and a throw is caught where C calls nothing back'
+
+let pagesOutput = ["closed true, then 13 13", "opened true, sealed true, then 0 13, and holds true", "personality routines: named true, none 0", "opened again false: true 13 macOS refused to open the constants of its static libraries", "others kept false: true 0 macOS refused to close the static libraries of other foreign types", ""]
+
+test 'a worker on macOS closes the pages of other parts, seals the constants of its own, names the personality routines and says what refuses it'
+	let platform = hostTarget()
+	if platform.system != ast.TargetSystem.macos then return
+	var made = TestDirectory.make("parts", of: "pages")
+	let exe = stagedPartsProgram(made, name: "pages", platform: platform)
+	try requireRun(exe, output: pagesOutput)
+	for action in ["read", "write", "jump"] 'actions'
+		try requireClosedFault(exe, arguments: [action.clone()], output: "")
+		try requireClosedFault(exe, arguments: [action.clone(), "copy"], output: copyGiven)
+	end 'actions'
+	made.ended()
+end 'a worker on macOS closes the pages of other parts, seals the constants of its own, names the personality routines and says what refuses it'
+
+// The start sees the pages that its worker sees later and no more. The store ends its process by signal 10, and a copy of the worker ends with 0.
+let earlyOutput = ["the start saw open: pages true, every page false, those of its own type alone true", "a store to the constants at the start: status 10, they hold 1", "a process forked at the start: status 0", "without a static library: 3", ""]
+
+test 'the first initializer of a part on macOS finds the other parts closed and its constants sealed, a process that it forks serves nothing, and a type without a part opens only once the others are closed'
+	if hostTarget().system != ast.TargetSystem.macos then return
+	var made = TestDirectory.make("parts", of: "early")
+	let image = try workingImage(made, name: "early", archives: ["early.a"], output: earlyOutput)
+	let without = changedRun(made, name: "unclosed", image: image, change: TableChange.oversized(image, owner: "export::Looks.open", segment: objects.PartSegment.code), arguments: ["without"])
+	// What binds the functions after a start asks too whether the process was forked, so only a start that fails shows that the start is asked after.
+	let forks = changedRun(made, name: "refusing", image: image, change: TableChange.startedBy(image, owner: "export::Forks.open", routine: "early_refuse"), arguments: ["forks"])
+	made.ended()
+	Expect.equal(without.stdout, expected: "without a static library: no worker: the worker process exited with code 127 while it looked up a function\n")
+	Expect.equal(without.stderr, expected: closingRefused)
+	Expect.equal(target.shellExitCodeOf(without.status), expected: 0)
+	Expect.equal(forks.stdout, expected: "a process forked by a start that fails: status 0\nForks does not open: no worker: C refused to register the terminators of its static libraries\n")
+	Expect.equal(forks.stderr, expected: "")
+end 'the first initializer of a part on macOS finds the other parts closed and its constants sealed, a process that it forks serves nothing, and a type without a part opens only once the others are closed'

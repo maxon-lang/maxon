@@ -1,13 +1,17 @@
 // The macOS arm64 Mach-O writer, after maxon's (Targets/Macos/MachOWriter.maxon): a PIE MH_EXECUTE that dyld loads, with
-// the segments __PAGEZERO, __TEXT (the headers, __text and __const, the read-only data, as ld64 places it), __DATA (__data, then __got on a page of its own) and
-// __LINKEDIT (the chained fixups, an empty exports trie, a symbol table of rt.sigreturn alone and the code signature). macOS has no
+// the segments __PAGEZERO, __TEXT (the headers, __text and __const, the read-only data, as ld64 places it), __DATA (__data, then __got on a page of its own),
+// up to four for the parts of static libraries (foreignparts.maxon) and __LINKEDIT (the chained fixups, an empty exports trie, a symbol table of rt.sigreturn alone and the code signature). macOS has no
 // system calls a program may make itself, so every call of the OS goes through libSystem: each function the link calls
 // has a slot of __got that dyld binds by name through a chained fixup, but for those that only a CPU profile calls, whose names and
 // addresses are the link's own data (LateFunctionTable). macOS slides every arm64 executable, so a word of
 // the data that holds an address is a chained rebase, which holds the target's offset from the image's base and which
 // dyld adds the base to. __TEXT starts at the image's base and at the start of the file, and every segment follows the one
-// before it in memory as in the file, so an address is the base plus the offset in the file. Where C calls code of the image, __TEXT also has
-// __eh_frame, the frames of the code (frametable.maxon), past __const.
+// before it in memory as in the file, so an address is the base plus the offset in the file, but in __LINKEDIT, before which the zeros at the end of
+// the parts' data take memory alone. Where C calls code of the image, __TEXT also has __eh_frame, the frames of the code (frametable.maxon), past
+// __const, and with parts __unwind_info before it (machounwind.maxon).
+//
+// The part of a type is code that only the worker of the type may run, so the segments of the parts are apart from the program's, for a process to
+// take their pages from itself, and each has one plain section: dyld runs an initializer that a section's type names, in any segment.
 //
 // The signature is written last, when the image is written to its file, since it hashes the code and the data the link
 // places, and is named after the file, as ld64 names it.
@@ -124,6 +128,11 @@ let machoConstSectionName = "__const"
 
 let machoFramesSectionName = "__eh_frame"
 
+let machoUnwindSectionName = "__unwind_info"
+
+// machoPartSectionName is the one section of each segment of the parts.
+let machoPartSectionName = "__part"
+
 let machoDataSectionName = "__data"
 
 let machoGotSectionName = "__got"
@@ -215,10 +224,13 @@ end 'MachOSection'
 typealias MachOSections = Array with MachOSection
 
 // MachOSegment is a segment of the image. One with sections takes the whole pages that hold them, in memory as in the file; one
-// without takes what it is made with, or what it is given once its contents are laid.
+// without takes what it is made with, or what it is given once its contents are laid. zeros is how much memory it takes past its sections, of which
+// the file holds nothing, and most the protection that a process can still give it.
 type MachOSegment
 	var name as String
 	var protection as Count
+	var most as Count
+	var zeros as Count
 	var sections as MachOSections
 	var address as Count
 	var memorySize as Count
@@ -226,8 +238,20 @@ type MachOSegment
 	var fileSize as Count
 
 	static function make(consumes name String, protection Count, consumes sections MachOSections, memorySize Count = 0) returns MachOSegment
-		return MachOSegment{name: name, protection: protection, sections: sections, address: 0, memorySize: memorySize, fileOffset: 0, fileSize: 0}
+		return MachOSegment{name: name, protection: protection, most: protection, zeros: 0, sections: sections, address: 0, memorySize: memorySize, fileOffset: 0, fileSize: 0}
 	end 'make'
+
+	// ofParts is the segment that the room of the parts' pieces of one of theirs takes.
+	static function ofParts(segment objects.PartSegment, room SectionRoom) returns MachOSegment
+		let isData = segment == objects.PartSegment.data
+		let held = room.held if isData else room.size
+		let flags = sAttrPureInstructions or sAttrSomeInstructions or sRegular if segment == objects.PartSegment.code else sRegular
+		let protection = partProtection(segment)
+		let sections = [MachOSection.make(machoPartSectionName, size: held, boundary: target.machoPageBytes, alignment: target.machoPageBytes, flags: flags)] as MachOSections
+		// The worker writes the addresses into the constants that hold any before it closes them for writing.
+		let most = protection or vmProtWrite if segment == objects.PartSegment.relocatedConstants else protection
+		return MachOSegment{name: partSegmentName(segment), protection: protection, most: most, zeros: try room.size - held otherwise panic("macho: a part that holds more than it takes"), sections: sections, address: 0, memorySize: 0, fileOffset: 0, fileSize: 0}
+	end 'ofParts'
 
 	function commandSize() returns Count
 		return target.sum(target.segmentCommandBaseSize, b: target.product(target.sectionHeaderSize, b: sections.count()))
@@ -244,8 +268,8 @@ type MachOSegment
 			section.offset = target.sum(fileOffset, b: start)
 			finish = target.sum(start, b: section.size)
 		end 'sections'
-		memorySize = target.alignUp(finish, alignment: target.machoPageBytes)
-		fileSize = memorySize
+		fileSize = target.alignUp(finish, alignment: target.machoPageBytes)
+		memorySize = target.alignUp(target.sum(finish, b: zeros), alignment: target.machoPageBytes)
 	end 'place'
 
 	// holds gives a segment without sections the bytes that it has in the file.
@@ -269,19 +293,35 @@ end 'MachOSegment'
 // place in the file come from this one list.
 typealias MachOSegments = Array with MachOSegment
 
-// machoSegments are the segments of an image of the layout with gotSize bytes of __got, not yet placed. __LINKEDIT is last,
-// which codesign requires.
-function machoSegments(layout ImageLayout, gotSize Count) returns MachOSegments
+function partSegmentName(segment objects.PartSegment) returns String
+	return match segment 'segment'
+		code gives target.machoPartCodeSegment
+		constants gives target.machoPartConstantsSegment
+		relocatedConstants gives target.machoPartRelocatedSegment
+		data gives target.machoPartDataSegment
+	end 'segment'
+end 'partSegmentName'
+
+function partProtection(segment objects.PartSegment) returns Count
+	return match segment 'segment'
+		code gives vmProtRead or vmProtExecute
+		constants or
+		relocatedConstants gives vmProtRead
+		data gives vmProtRead or vmProtWrite
+	end 'segment'
+end 'partProtection'
+
+// machoSegments are the segments of an image of the layout with gotSize bytes of __got and unwindSize of __unwind_info, not yet placed.
+// __LINKEDIT is last, which codesign requires.
+function machoSegments(layout ImageLayout, gotSize Count, unwindSize Count) returns MachOSegments
 	var text = MachOSections.create(0)
 	text.push(MachOSection.make(machoTextSectionName, size: layout.codeSize, boundary: codeBoundary(arm64Arch), alignment: codeBoundary(arm64Arch), flags: sAttrPureInstructions or sAttrSomeInstructions or sRegular))
 	// The constants start on a vector's boundary, which a vector constant's aligned load needs.
 	let constLength = layout.constSize if layout.constSize > 0 else machoEmptyDataBytes
 	text.push(MachOSection.make(machoConstSectionName, size: constLength, boundary: vectorAlignment, alignment: vectorAlignment, flags: sRegular))
-	if layout.frames.isSome() 'framed'
-		// Every number of the frames has a fixed width, so their length is the same wherever they and the code lie.
-		let length = layout.frames.clone().unwrap().ehFrame(0, codeAddress: 0).bytes.count()
-		text.push(MachOSection.make(machoFramesSectionName, size: length, boundary: wordBytes, alignment: wordBytes, flags: sRegular))
-	end 'framed'
+	if layout.partUnwinds.isSome() then text.push(MachOSection.make(machoUnwindSectionName, size: unwindSize, boundary: wordBytes, alignment: wordBytes, flags: sRegular))
+	let framesSize = machoFrameBytes(layout)
+	if framesSize > 0 then text.push(MachOSection.make(machoFramesSectionName, size: framesSize, boundary: wordBytes, alignment: wordBytes, flags: sRegular))
 	var data = MachOSections.create(0)
 	let dataLength = layout.dataSize if layout.dataSize > 0 else machoEmptyDataBytes
 	data.push(MachOSection.make(machoDataSectionName, size: dataLength, boundary: wordBytes, alignment: wordBytes, flags: sRegular))
@@ -291,6 +331,12 @@ function machoSegments(layout ImageLayout, gotSize Count) returns MachOSegments
 	segments.push(MachOSegment.make(machoPageZeroSegment, protection: vmProtNone, sections: MachOSections.create(0), memorySize: machoTextVmAddr))
 	segments.push(MachOSegment.make(target.machoTextSegment, protection: vmProtRead or vmProtExecute, sections: text))
 	segments.push(MachOSegment.make(machoDataSegment, protection: vmProtRead or vmProtWrite, sections: data))
+	if not layout.partRooms.isEmpty() 'parts'
+		for segment in objects.PartSegment.allCases 'segments'
+			let room = table.itemAt(layout.partRooms, at: segment.ordinal as Count)
+			if room.size > 0 then segments.push(MachOSegment.ofParts(segment, room: room))
+		end 'segments'
+	end 'parts'
 	segments.push(MachOSegment.make(target.machoLinkeditSegment, protection: vmProtRead, sections: MachOSections.create(0)))
 	return segments
 end 'machoSegments'
@@ -318,7 +364,7 @@ end 'machoSegmentOf'
 function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp) returns Image
 	let hasGot = imports.count() > 0
 	let gotSize = target.product(imports.count(), b: importSlotBytes)
-	var segments = machoSegments(layout, gotSize: gotSize)
+	var segments = machoSegments(layout, gotSize: gotSize, unwindSize: 0)
 	let dylibCommandSize = target.alignUp(target.sum(dylibCommandHeaderSize, b: target.sum(libSystemPath.byteLength(), b: 1)), alignment: dylibCommandAlignment)
 	// The sizes of the load commands that follow the segments', in the order they are written.
 	let linkCommandSizes = [symtabCommandSize, dysymtabCommandSize, dylinkerCommandSize, mainCommandSize, uuidCommandSize, dylibCommandSize, buildVersionCommandSize, sourceVersionCommandSize, chainedFixupsCommandSize, exportsTrieCommandSize, codeSignatureCommandSize] as project.CountList
@@ -329,7 +375,13 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	for size in linkCommandSizes 'linkSizes'
 		commandsSize = target.sum(commandsSize, b: size)
 	end 'linkSizes'
-	placeSegments(segments, headerBytes: target.sum(target.machHeaderSize, b: commandsSize))
+	let headerBytes = target.sum(target.machHeaderSize, b: commandsSize)
+	placeSegments(segments, headerBytes: headerBytes)
+	if layout.partUnwinds.isSome() 'unwinds'
+		// The table is laid by the places that the code has without it, for its length, which moves what follows it.
+		segments = machoSegments(layout, gotSize: gotSize, unwindSize: placedUnwindInfo(layout, segments: segments).count())
+		placeSegments(segments, headerBytes: headerBytes)
+	end 'unwinds'
 	let base = machoTextVmAddr
 	let text = machoSegmentOf(segments, name: target.machoTextSegment)
 	let data = machoSegmentOf(segments, name: machoDataSegment)
@@ -426,12 +478,18 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	pushLinkeditDataCommand(w, kind: lcDyldExportsTrie, size: exportsTrieCommandSize, offset: exportsTrieOffset, length: machoEmptyExportsTrieBytes)
 	// The signature's size depends on the file's name, which signedMachO knows.
 	pushLinkeditDataCommand(w, kind: target.lcCodeSignature, size: codeSignatureCommandSize, offset: signatureOffset, length: 0)
-	if w.count() != target.sum(target.machHeaderSize, b: commandsSize) 'commands'
-		panic("macho: the load commands came out {w.count()} bytes against the {target.sum(target.machHeaderSize, b: commandsSize)} laid out")
+	if w.count() != headerBytes 'commands'
+		panic("macho: the load commands came out {w.count()} bytes against the {headerBytes} laid out")
 	end 'commands'
 	var file = ByteArray.create(signatureOffset)
 	target.copyInto(file, at: 0, src: w)
 	if layout.frames.isSome() then copyFrames(file, table: layout.frames.clone().unwrap(), text: text)
+	if layout.partUnwinds.isSome() 'unwindInfo'
+		let section = text.sectionNamed(machoUnwindSectionName)
+		let info = placedUnwindInfo(layout, segments: segments)
+		if info.count() != section.size then panic("macho: {info.count()} bytes of the unwind table against the {section.size} laid out")
+		target.copyInto(file, at: section.offset, src: info)
+	end 'unwindInfo'
 	var got = ByteArray.create(0)
 	for i in 0 upto imports.count() 'got'
 		target.pushU64(got, v: dyldChainedBind or shifted(chainNext(binds, index: i), by: dyldChainedNextShift) or i)
@@ -440,15 +498,52 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	target.copyInto(file, at: linkeditOffset, src: chainedFixups)
 	target.copyInto(file, at: symtabOffset, src: symbols.table)
 	target.copyInto(file, at: stringTableOffset, src: symbols.strings)
-	return Image.asInFile(file, format: ast.ImageFormat.machO, base: base, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, iatRva: gotOffset, importSlots: imports.count())
+	var image = Image.asInFile(file, format: ast.ImageFormat.machO, base: base, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, iatRva: gotOffset, importSlots: imports.count())
+	image.partSections = machoPartSections(layout, segments: segments)
+	let broken = partsBrokenAt(segments, sections: image.partSections)
+	if broken.isSome() then panic("macho: {broken.unwrap()} does not start where the parts before it end")
+	match layout.partUnwinds 'frames'
+		some(parts) then image.partFrames = Option.some(partFramesOf(parts, frames: layout.frames, text: text))
+		none then break 'frames'
+	end 'frames'
+	return image
 end 'buildMachOImage'
 
-// copyFrames writes the frames of the code where __TEXT placed them.
+// machoPartSections are the places of the parts' sections, which follow __DATA as their segments do.
+function machoPartSections(layout ImageLayout, segments MachOSegments) returns ImageSections
+	let data = machoSegmentOf(segments, name: machoDataSegment)
+	return partSectionsFrom(target.sum(data.fileOffset, b: data.fileSize), rooms: layout.partRooms, pageBytes: target.machoPageBytes)
+end 'machoPartSections'
+
+// partsBrokenAt is the first segment of the parts that is not where its section is or leaves a gap to the one before it, none where they are one
+// run of whole pages. One call closes the run as a program starts: over a gap that another mapping has landed in, the call takes that page too.
+function partsBrokenAt(segments MachOSegments, sections ImageSections) returns Option with String
+	var past = Option.none as Option with Count
+	// An image without a part has no such section.
+	for (i, section) in sections.enumerated() 'parts'
+		if section.size == 0 then continue 'parts'
+		let segment = machoSegmentOf(segments, name: partSegmentName(table.itemAt(objects.PartSegment.allCases, at: i as Count)))
+		let start = target.sum(machoTextVmAddr, b: section.rva)
+		let follows = not past.isSome() or past.holds(segment.address)
+		if segment.address != start or not follows or start mod target.machoPageBytes != 0 then return Option.some(segment.name.clone())
+		past = Option.some(target.sum(segment.address, b: segment.memorySize))
+	end 'parts'
+	return Option.none
+end 'partsBrokenAt'
+
+function placedUnwindInfo(layout ImageLayout, segments MachOSegments) returns ByteArray
+	return match layout.partUnwinds 'parts'
+		some(parts) gives machoUnwindInfo(layout, parts: parts, segments: segments, sections: machoPartSections(layout, segments: segments))
+		none gives panic("macho: the unwind table of an image without a part")
+	end 'parts'
+end 'placedUnwindInfo'
+
+// copyFrames writes the frames of the code where __TEXT placed them. The entries of the parts, which the link writes, and the zeros that end them all
+// follow.
 function copyFrames(mutates file ByteArray, table FrameTable, text MachOSegment)
 	let section = text.sectionNamed(machoFramesSectionName)
-	let frames = table.ehFrame(text.addressOf(section), codeAddress: text.addressOf(text.sectionNamed(machoTextSectionName))).bytes.clone()
-	if frames.count() != section.size then panic("macho: {frames.count()} bytes of frames against the {section.size} laid out")
-	target.copyInto(file, at: section.offset, src: frames)
+	let frames = table.ehFrame(text.addressOf(section), codeAddress: text.addressOf(text.sectionNamed(machoTextSectionName)))
+	target.copyInto(file, at: section.offset, src: frames.open())
 end 'copyFrames'
 
 // MachOSymbols are the symbol table of an executable and its string table, which opens with the NUL every string table opens
@@ -597,8 +692,7 @@ function pushSegmentCommand(mutates w ByteArray, segment MachOSegment)
 	target.pushU64(w, v: segment.memorySize)
 	target.pushU64(w, v: segment.fileOffset)
 	target.pushU64(w, v: segment.fileSize)
-	// The most and the initial protection are one: no segment is made writable or executable later.
-	target.pushU32(w, v: segment.protection)
+	target.pushU32(w, v: segment.most)
 	target.pushU32(w, v: segment.protection)
 	target.pushU32(w, v: segment.sections.count())
 	target.pushU32(w, v: 0)

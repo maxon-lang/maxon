@@ -50,7 +50,7 @@
 			foreign function div(n CInt, by CInt) returns Division
 			foreign function memcpy(mutates to Numbers, from Division, bytes CSize)
 			foreign function _strdup(text String) returns Memory
-			foreign function memset(consumes at Memory, byte CInt, bytes CSize)
+			foreign function memmove(consumes to Memory, from Address, bytes CSize)
 		end 'Places'
 
 		foreign type Missing has library ["ucrtbase.dll", "no-such-library.dll"]
@@ -61,7 +61,7 @@
 			foreign function no_such_function() returns CInt
 		end 'Lacking'
 
-		// A read of the address 8 as the system says it: the exception of an access violation.
+		// A read of the bad address as the system says it: the exception of an access violation.
 		let badAddressDue = "crashed(3221225477)"
 
 		let refusedDue = "workerNotStarted(os error 1816)"
@@ -141,7 +141,7 @@
 			foreign function div(n CInt, by CInt) returns Division
 			foreign function memcpy(mutates to Numbers, from Division, bytes CSize)
 			foreign function strdup(text String) returns Memory
-			foreign function memset(consumes at Memory, byte CInt, bytes CSize)
+			foreign function memmove(consumes to Memory, from Address, bytes CSize)
 		end 'Places'
 
 		foreign type Missing has library [cLibrary, missingLibrary]
@@ -168,8 +168,8 @@
 
 	let napMs = 600000
 
-	// More bytes than any memory has room for.
-	let everything = 0x7FFFFFFFFFFF
+	// In the first page, which no system maps. What lies past the end of a heap is the allocator's choice, and its signal too.
+	let badAddress = 8 as Address
 
 	// The workers that are counted: each way but the two opens that have no worker by their end counts one, and those had one too.
 	// The counts are exact, so each way once shows one handle, view or child that it keeps.
@@ -188,7 +188,7 @@
 		var c = try Crt.open() otherwise (e) 'failed'
 			return openText(e)
 		end 'failed'
-		_ = try c.strnlen(8, most: 8) otherwise (e) 'failed'
+		_ = try c.strnlen(badAddress, most: 8) otherwise (e) 'failed'
 			c.close()
 			return callText(e)
 		end 'failed'
@@ -248,7 +248,7 @@
 	end 'placed'
 
 	function overwritten(mutates c Places, consumes memory Memory) returns String
-		try c.memset(memory, byte: 0, bytes: everything) otherwise (e) 'failed'
+		try c.memmove(memory, from: badAddress, bytes: 8) otherwise (e) 'failed'
 			return textAsDue(callText(e), due: badAddressDue)
 		end 'failed'
 		return "returned"

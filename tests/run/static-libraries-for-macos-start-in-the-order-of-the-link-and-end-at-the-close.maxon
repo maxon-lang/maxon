@@ -1,0 +1,120 @@
+// The constructors of the static libraries of a type run in its worker before the open returns: the archives in the order of the clause, the
+// members in that in which they are taken, and in one member by priority, as clang sorts them. Each gets the arguments of a program of one name. What
+// registers itself for the end, as a destructor and a static object of C++ do, runs as the worker closes, the last first. A constructor that crashes or that
+// ends the process fails the open, and so does a name that no library has: another type is not touched by it.
+// with: foreigners
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> the order: 1234567, the arguments: 1, of each library: 1 2
+//> destructor of a static object
+//> destructor without a priority
+//> destructor 101
+//> closed
+//> the other order: 6712345
+//> destructor without a priority
+//> destructor 101
+//> destructor of a static object
+//> a constructor that crashes: workerNotStarted(the worker process crashed with code 11 while it started the static libraries of the type)
+//> the library will not start
+//> a constructor that ends the process: workerNotStarted(the worker process exited with code 7 while it started the static libraries of the type)
+//> a name that no library has: symbolNotFound(nobody_has_this)
+//> from a universal archive: 3 7, from one without a map: 5 8, in a second worker: 1
+
+foreign type Ordered
+	has library ["../support/objects/static/macho/ctors_a.a", "../support/objects/static/macho/ctors_b.a"]
+
+	foreign function ctors_order() returns CLong
+	foreign function ctors_arguments() returns CInt
+	foreign function ctors_more() returns CInt
+	foreign function ctors_b() returns CInt
+end 'Ordered'
+
+foreign type Turned
+	has library ["../support/objects/static/macho/ctors_b.a", "../support/objects/static/macho/ctors_a.a"]
+
+	foreign function ctors_order() returns CLong
+	foreign function ctors_arguments() returns CInt
+	foreign function ctors_more() returns CInt
+	foreign function ctors_b() returns CInt
+end 'Turned'
+
+foreign type Faults has library "../support/objects/static/macho/faults.a"
+	foreign function faults_never() returns CInt
+end 'Faults'
+
+foreign type Leaves has library "../support/objects/static/macho/leaves.a"
+	foreign function leaves_never() returns CInt
+end 'Leaves'
+
+// A name that the static libraries lack is looked for in the dynamic ones, when the type opens.
+foreign type Lacks has library ["../support/objects/static/macho/lacks.a", "/usr/lib/libz.1.dylib"]
+	foreign function lacks_call(x CInt) returns CInt
+end 'Lacks'
+
+foreign type Universal has library "../support/objects/static/macho/universal.a"
+	foreign function small_next(by CInt) returns CInt
+end 'Universal'
+
+foreign type Mapless has library "../support/objects/static/macho/nomap.a"
+	foreign function small_next(by CInt) returns CInt
+end 'Mapless'
+
+function orderText(mutates library Ordered) returns String throws ForeignError
+	return "{try library.ctors_order()}, the arguments: {try library.ctors_arguments()}, of each library: {try library.ctors_more()} {try library.ctors_b()}"
+end 'orderText'
+
+function ordered()
+	var library = try Ordered.open() otherwise panic("the constructors did not run")
+	print("the order: {try orderText(library) otherwise panic("the library was not called")}\n")
+	library.close()
+	print("closed\n")
+	var turned = try Turned.open() otherwise panic("the constructors did not run")
+	print("the other order: {try turned.ctors_order() otherwise panic("the library was not called")}\n")
+	turned.close()
+end 'ordered'
+
+function faults() returns String
+	var library = try Faults.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	library.close()
+	return "opened"
+end 'faults'
+
+function leaves() returns String
+	var library = try Leaves.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	library.close()
+	return "opened"
+end 'leaves'
+
+function lacks() returns String
+	var library = try Lacks.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	library.close()
+	return "opened"
+end 'lacks'
+
+// Two types whose archives define the same names, each with data of its own in each worker.
+function counted()
+	var universal = try Universal.open() otherwise panic("universal.a did not open")
+	var mapless = try Mapless.open() otherwise panic("nomap.a did not open")
+	let first = try universal.small_next(3) otherwise 0
+	let other = try mapless.small_next(5) otherwise 0
+	var second = try Universal.open() otherwise panic("universal.a did not open again")
+	print("from a universal archive: {first} {try universal.small_next(4) otherwise 0}, from one without a map: {other} {try mapless.small_next(3) otherwise 0}, in a second worker: {try second.small_next(1) otherwise 0}\n")
+	second.close()
+	mapless.close()
+	universal.close()
+end 'counted'
+
+function main() returns ExitCode
+	ordered()
+	print("a constructor that crashes: {faults()}\n")
+	print("a constructor that ends the process: {leaves()}\n")
+	print("a name that no library has: {lacks()}\n")
+	counted()
+	return 0
+end 'main'

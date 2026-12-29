@@ -3,17 +3,33 @@
 
 let servedProgram = "a-static-library-on-linux-runs-in-the-worker-of-its-type-alone-as-c-starts-and-ends-it.maxon"
 
-function elfFixture(platform ast.Target, name String) returns String
-	return "{partFixtureDirectory}/elf/{platform.arch.name}/{name}"
-end 'elfFixture'
+// partFixture is a file among the archives for a target.
+function partFixture(platform ast.Target, name String) returns String
+	return "{partFixtureDirectory}/{fixtureFolder(platform)}/{name}"
+end 'partFixture'
+
+// stageFixtures puts files from among the archives for a target into the directory of made.
+function stageFixtures(made TestDirectory, platform ast.Target, names StringArray)
+	for name in names 'fixtures'
+		writeFileBytes(FilePath.joinedSpelling(made.path, name: name), bytes: fileBytes(partFixture(platform, name: name)))
+	end 'fixtures'
+end 'stageFixtures'
+
+// stagedPartsProgram builds a program of tests/support/staticparts in the directory of made, as a test of the runtime, and gives its path. The
+// archives that it names have to be there. They are not beside the program's text, which so has an ending that is not Maxon's: no command reads it.
+function stagedPartsProgram(made TestDirectory, name String, platform ast.Target) returns String
+	let program = "../../tests/support/staticparts/{name}.program"
+	let source = try File.readText(FilePath.init(program)) otherwise panic("foreign parts: cannot read {program}")
+	return compileStagedRuntimeTest(made, name: name, source: source, target: platform, countAllocations: false)
+end 'stagedPartsProgram'
 
 test 'a static library on Linux takes the allocator that is loaded before the C library, as every library of its worker does'
 	let platform = hostTarget()
 	if platform.system != ast.TargetSystem.linux then return
 	var made = TestDirectory.make("parts", of: "preloaded")
 	let exe = compileRuntimeTestAt(runtimeTestFile(servedProgram), made: made, name: "preloaded", target: platform, countAllocations: false)
-	let plain = linuxRunOf(exe, arguments: ["works"])
-	let preloaded = linuxRunOf(exe, arguments: ["works"], environment: ["LD_PRELOAD={elfFixture(platform, name: "allocates.so")}"])
+	let plain = imageRunOf(exe, arguments: ["works"])
+	let preloaded = imageRunOf(exe, arguments: ["works"], environment: ["LD_PRELOAD={partFixture(platform, name: "allocates.so")}"])
 	made.ended()
 	Expect.isTrue(plain.stdout.contains("two libraries 3001 47 3 42\n"), message: plain.stdout)
 	Expect.equal(preloaded.stdout, expected: plain.stdout)
@@ -21,16 +37,16 @@ test 'a static library on Linux takes the allocator that is loaded before the C 
 	Expect.equal(target.shellExitCodeOf(preloaded.status), expected: 0)
 end 'a static library on Linux takes the allocator that is loaded before the C library, as every library of its worker does'
 
-let hinderedProgram = "../../tests/support/staticparts/hindered.program"
-
-// hinderedOutput is what that program says where its library that has a call refused has one refused, or not.
+// hinderedOutput is what the program called hindered says where its library that has a call refused has one refused, or not.
 function hinderedOutput(directory String, refused bool) returns String
 	let during = "no worker: the worker process exited with code 127 while it"
 	let parted = "{during} started the static libraries of the type" if refused else "5"
 	let without = "{during} looked up a function" if refused else "1"
+	let left = "with a start that ends the worker: no worker: the worker process exited with code 7 while it started the static libraries of the type"
+	let leaves = "with a start that ends the worker: {parted}" if refused else "_gcc: leaves at the start\n{left}"
 	let needs = "no library: {directory}/needs.so: undefined symbol: glue_names_are_own_gcc"
 	let ending = "_gcc: destructor without a priority\n_gcc: destructor 200\n_gcc: destructor 101\n"
-	return "with a part: {parted}\nwithout: {without}\na library that needs the part: {needs}\nbeside: 91234\n{ending}"
+	return "with a part: {parted}\nwithout: {without}\n{leaves}\na library that needs the part: {needs}\nbeside: 91234\n{ending}"
 end 'hinderedOutput'
 
 let closingRefused = "maxon: the system refused a foreign library's worker a wait, a wake or memory that it gives back\n"
@@ -39,17 +55,14 @@ test 'a dynamic library beside a static one on Linux that has a call refused, or
 	let platform = hostTarget()
 	if platform.system != ast.TargetSystem.linux then return
 	var made = TestDirectory.make("parts", of: "hindered")
-	for name in ["glue.a", "legacy.a", "ctors.a", "refuses.so", "needs.so"] 'fixtures'
-		writeFileBytes(FilePath.joinedSpelling(made.path, name: name), bytes: fileBytes(elfFixture(platform, name: name)))
-	end 'fixtures'
-	let source = try File.readText(FilePath.init(hinderedProgram)) otherwise panic("foreign parts: cannot read {hinderedProgram}")
-	let exe = compileStagedRuntimeTest(made, name: "hindered", source: source, target: platform, countAllocations: false)
+	stageFixtures(made, platform: platform, names: ["glue.a", "legacy.a", "ctors.a", "starts.a", "refuses.so", "needs.so"])
+	let exe = stagedPartsProgram(made, name: "hindered", platform: platform)
 	for refused in ["", "munmap", "mmap"] 'runs'
 		var environment = ["LD_LIBRARY_PATH={made.path}"] as StringArray
 		if not refused.isEmpty() then environment.push("REFUSES={refused}")
-		let out = linuxRunOf(exe, arguments: StringArray.create(0), environment: environment)
+		let out = imageRunOf(exe, arguments: StringArray.create(0), environment: environment)
 		Expect.equal(out.stdout, expected: hinderedOutput(made.path, refused: not refused.isEmpty()))
-		Expect.equal(out.stderr, expected: "" if refused.isEmpty() else "{closingRefused}{closingRefused}")
+		Expect.equal(out.stderr, expected: "" if refused.isEmpty() else "{closingRefused}{closingRefused}{closingRefused}")
 		Expect.equal(target.shellExitCodeOf(out.status), expected: 0)
 	end 'runs'
 	made.ended()

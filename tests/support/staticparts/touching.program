@@ -1,0 +1,92 @@
+// An input of maxon-bin/driver's tests of static libraries on macOS (foreignpartsmacos.maxtest), which compile it as a test of the runtime.
+//
+// A program with parts of static libraries that touches a place of its image, which macOS puts elsewhere each time: the place is counted from the image's
+// start, in hexadecimal digits, and one more argument has the program ask for the page as a copy to write first. Or it asks macOS to open the parts
+// again, or how the memory of its anchor lies, or calls the libraries. The first has something of each segment, and the second no data.
+
+typealias Real = float(f64.min to f64.max) implements CDouble
+
+foreign type Glue has library "glue.a"
+	foreign function glue_sort(n CInt) returns CInt
+	foreign function glue_cells() returns CLong
+	foreign function glue_square_of(i CInt) returns CInt
+end 'Glue'
+
+foreign type Numbers has library "complex.a"
+	foreign function complex_quotient(a Real, b Real, c Real, d Real, part CInt) returns Real
+end 'Numbers'
+
+let childDeadline = 60000 as WaitDeadlineMs
+
+// The shell of a run is in the group of the run's anchor, whose id is the group's. vmmap shows a closed region only as it shows every one.
+let anchorMemory = "exec vmmap -v -interleaved $(ps -o pgid= -p $$)"
+
+// placeOf is the number that hexadecimal digits write.
+function placeOf(digits String) returns Count
+	var place = 0 as Count
+	for i in 0 upto digits.byteLength() 'digits'
+		let digit = digits.byteAt(i) as Count
+		place = (try place shl 4 otherwise 0) or __Raw.wrappingAdd(digit and 15, right: 9 if digit >= 97 else 0)
+	end 'digits'
+	return place
+end 'placeOf'
+
+// openedAgain is what macOS answers as the pages of each segment of the parts are to be readable: 0 or its error.
+function openedAgain() returns String
+	var answers = ""
+	var table = __Raw.foreignPartTablesAddress()
+	while wordAt(table, offset: partTableBytesOffset) != 0 'parts'
+		var segment = partTableSegmentsOffset
+		while segment != partSegmentsEnd 'segments'
+			if segmentBytes(table, segment: segment) != 0 'held'
+				var error as Count
+				_ = segmentProtected(table, segment: segment, protection: macosProtRead, error: error)
+				answers = "{answers} {error}"
+			end 'held'
+			segment = __Raw.wrappingAdd(segment, right: partSegmentBytes)
+		end 'segments'
+		table = __Raw.wrappingAdd(table, right: wordAt(table, offset: partTableBytesOffset))
+	end 'parts'
+	return answers
+end 'openedAgain'
+
+// askedForCopy asks macOS for the page of an address as a private copy to write, and says that macOS gave it. It gives one of a closed page too, and
+// the page stays closed.
+function askedForCopy(address Count)
+	let given = machResult(__Raw.callImport5("mach_vm_protect", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: address / macosPageBytes * macosPageBytes, arg3: macosPageBytes, arg4: protectCurrent, arg5: macosVmProtWrite or macosVmProtCopy))
+	print("given a copy {given == machSuccessCode}\n")
+end 'askedForCopy'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let action = try args.get(1) otherwise ""
+	if action == "" 'untouched'
+		print("untouched\n")
+		return 0
+	end 'untouched'
+	if action == "call" 'call'
+		var glue = try Glue.open() otherwise panic("Glue does not open")
+		var numbers = try Numbers.open() otherwise panic("Numbers does not open")
+		print("called {try glue.glue_sort(5) otherwise 0} {try glue.glue_cells() otherwise 0} {try glue.glue_square_of(3) otherwise 0} {try numbers.complex_quotient(1.0, b: 2.0, c: 3.0, d: 4.0, part: 0) otherwise 0.0}\n")
+		numbers.close()
+		glue.close()
+		return 0
+	end 'call'
+	if action == "open" 'open'
+		print("opened again{openedAgain()}\n")
+		return 0
+	end 'open'
+	if action == "anchor" 'anchor'
+		let ran = try Subprocess.run(Executable.path(FilePath.init("/bin/sh")), arguments: ["-c", anchorMemory], deadline: childDeadline) otherwise return 5
+		print("{ran.stdout}{ran.stderr}")
+		return 0
+	end 'anchor'
+	let address = __Raw.wrappingAdd(partBase(__Raw.foreignPartTablesAddress()), right: placeOf(try args.get(2) otherwise ""))
+	if args.count() > 3 then askedForCopy(address)
+	// What a touch gives is printed, so that none is dropped as unused.
+	if action == "read" then print("{__Raw.loadByte(address, offset: 0)}\n")
+	if action == "write" then __Raw.storeByte(address, offset: 0, value: 0)
+	if action == "jump" then print("{__Raw.callCode1(address, arg1: 0)}\n")
+	print("not ended\n")
+	return 0
+end 'main'

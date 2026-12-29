@@ -1,0 +1,65 @@
+// Which library of macOS beside libSystem has a name that C asks for, by how the libraries name what they have. The list of the system's
+// names has libSystem's alone, and a text that says what to name needs no more than this.
+
+// SystemLibrary is a library that every macOS has, by the path that a foreign type names it by. No file is at most of these paths: the loader
+// has the libraries itself.
+type SystemLibrary
+	var path as String
+	// The starts of its names, each with a capital after it: `CTFontCreate` is of the family `CTFont`, and `CTFontain` of none.
+	var families as ast.StringList
+	var patterns as ast.StringList
+
+	static function make(consumes path String, families String, patterns String) returns SystemLibrary
+		return SystemLibrary{path: path, families: spacedWords(families), patterns: spacedWords(patterns)}
+	end 'make'
+
+	static function framework(name String, families String) returns SystemLibrary
+		return SystemLibrary.make(frameworkPath(name), families: families, patterns: "")
+	end 'framework'
+
+	static function plain(file String, patterns String) returns SystemLibrary
+		return SystemLibrary.make("/usr/lib/{file}", families: "", patterns: patterns)
+	end 'plain'
+
+	function has(name String) returns bool
+		for family in families 'families'
+			if isOfFamily(name, family: family) then return true
+		end 'families'
+		return matchesAny(name, patterns: patterns)
+	end 'has'
+end 'SystemLibrary'
+
+typealias SystemLibraries = Array with SystemLibrary
+
+function spacedWords(text String) returns ast.StringList
+	var words = ast.StringList.create(0)
+	for word in text.split(" ") 'words'
+		if not word.isEmpty() then words.push(word.clone())
+	end 'words'
+	return words
+end 'spacedWords'
+
+// frameworkPath is the path that a program names a framework of macOS by.
+function frameworkPath(name String) returns String
+	return "/System/Library/Frameworks/{name}.framework/{name}"
+end 'frameworkPath'
+
+function isOfFamily(name String, family String) returns bool
+	if not name.startsWith(family) or name.byteLength() == family.byteLength() then return false
+	let after = name.byteAt(family.byteLength())
+	return after >= 'A' and after <= 'Z'
+end 'isOfFamily'
+
+// macosLibraries are the libraries whose names C code commonly calls. The first one that has a name is the one to name, so a library whose
+// names start as another's do stands before it.
+function macosLibraries() returns SystemLibraries
+	return [SystemLibrary.framework("CFNetwork", families: "CFHTTP kCFHTTP CFNetwork kCFNetwork CFHost kCFHost CFFTP kCFFTP CFNetService CFNetDiagnostic"), SystemLibrary.framework("CoreFoundation", families: "CF kCF __CF"), SystemLibrary.framework("ImageIO", families: "CGImageSource CGImageDestination CGImageMetadata kCGImageSource kCGImageDestination kCGImageProperty kCGImageMetadata"), SystemLibrary.framework("OpenGL", families: "CGL"), SystemLibrary.framework("CoreGraphics", families: "CG kCG"), SystemLibrary.framework("CoreText", families: "CTFont CTFrame CTLine CTRun CTTypesetter CTParagraphStyle CTGlyphInfo CTTextTab kCTFont kCTFrame kCTLine kCTRun kCTParagraph"), SystemLibrary.framework("Security", families: "Sec kSec SSL Authorization"), SystemLibrary.framework("IOSurface", families: "IOSurface kIOSurface"), SystemLibrary.framework("IOBluetooth", families: "IOBluetooth"), SystemLibrary.framework("IOKit", families: "IO kIO"), SystemLibrary.framework("SystemConfiguration", families: "SCDynamicStore SCNetwork SCPreferences SCError SCCopy kSC"), SystemLibrary.framework("CoreServices", families: "FSEvent FSEvents LSCopy LSOpen LSSet LSGet LSRegister LSCan UTType kUT MDItem MDQuery"), SystemLibrary.framework("ApplicationServices", families: "AXUIElement AXValue AXObserver AXIsProcess"), SystemLibrary.make(frameworkPath("Accelerate"), families: "vImage BNNS", patterns: "vDSP_* cblas_*"), SystemLibrary.framework("Metal", families: "MTL"), SystemLibrary.framework("AudioToolbox", families: "AudioQueue AudioFile AudioFormat AudioComponent AudioUnit AudioConverter AudioServices ExtAudioFile"), SystemLibrary.framework("CoreAudio", families: "AudioObject AudioDevice AudioHardware"), SystemLibrary.framework("CoreMIDI", families: "MIDI kMIDI"), SystemLibrary.framework("CoreVideo", families: "CV kCV"), SystemLibrary.framework("VideoToolbox", families: "VT kVT"), SystemLibrary.framework("CoreMedia", families: "CMTime CMSample CMBlockBuffer CMFormatDescription CMVideoFormat CMAudioFormat CMBufferQueue CMClock kCMTime kCMSample kCMFormat"), SystemLibrary.framework("DiskArbitration", families: "DA kDA"), SystemLibrary.make(frameworkPath("Foundation"), families: "", patterns: "NSLog NSLogv"), SystemLibrary.plain("libobjc.A.dylib", patterns: "objc_* _objc_* sel_* class_add* class_copy* class_get*"), SystemLibrary.plain("libz.1.dylib", patterns: "deflate* inflate* gzopen gzdopen gzclose gzread gzwrite compress compress2 compressBound uncompress uncompress2 crc32 crc32_* adler32 adler32_* zlibVersion zError"), SystemLibrary.plain("libbz2.1.0.dylib", patterns: "BZ2_*"), SystemLibrary.plain("libsqlite3.dylib", patterns: "sqlite3_*"), SystemLibrary.plain("libcurl.4.dylib", patterns: "curl_*"), SystemLibrary.plain("libiconv.2.dylib", patterns: "iconv iconv_* libiconv*"), SystemLibrary.make("/usr/lib/libxml2.2.dylib", families: "xml html", patterns: ""), SystemLibrary.plain("libffi.dylib", patterns: "ffi_*"), SystemLibrary.plain("libcompression.dylib", patterns: "compression_*"), SystemLibrary.plain("libresolv.9.dylib", patterns: "res_9_* dns_*"), SystemLibrary.plain("libpcap.A.dylib", patterns: "pcap_*")]
+end 'macosLibraries'
+
+// macosLibraryOf is the path of the library of macOS that has a name by how it is written, none for a name of no family that is known.
+function macosLibraryOf(name String) returns Option with String
+	for library in macosLibraries() 'libraries'
+		if library.has(name) then return Option.some(library.path.clone())
+	end 'libraries'
+	return Option.none
+end 'macosLibraryOf'

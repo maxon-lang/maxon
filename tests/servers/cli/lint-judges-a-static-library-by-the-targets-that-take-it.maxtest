@@ -16,6 +16,10 @@ let LintedMacho = "libtotal-macho-arm64.a"
 
 let LintedMachoFunction = "total"
 
+let LintedUniversal = "static/macho/universal.a"
+
+let LintedUniversalFunction = "small_next"
+
 let LintedProgramFile = "app/main.maxon"
 
 // lintedType is a foreign type over libraries, as `has library` writes them, that declares function.
@@ -105,6 +109,24 @@ test 'a program that names a library of x64 Windows with no #if lints clean, and
 	treeCase.discard()
 end 'a program that names a library of x64 Windows with no #if lints clean, and no other target checks it'
 
+test 'a program that names a library of arm64 macOS with no #if lints clean, and no other target checks it'
+	let treeCase = lintedTree("macho", source: lintedProgram("\"total.a\"", declared: LintedMachoFunction), libraries: [LintedLibrary.make("total.a", content: checkedLibraryBytes(LintedMacho))])
+	try expectLintClean(treeCase)
+	for target in ["x64-windows", "arm64-linux"] 'targets'
+		try Expect.contains(try checkRefusal(treeCase, target: target), needle: "is a Mach-O object")
+	end 'targets'
+	treeCase.discard()
+end 'a program that names a library of arm64 macOS with no #if lints clean, and no other target checks it'
+
+test 'a program that names a universal library of macOS with no #if lints clean, and no other target checks it'
+	let treeCase = lintedTree("universal", source: lintedProgram("\"small.a\"", declared: LintedUniversalFunction), libraries: [LintedLibrary.make("small.a", content: checkedLibraryBytes(LintedUniversal))])
+	try expectLintClean(treeCase)
+	for target in ["x64-windows", "x64-linux", "arm64-linux"] 'targets'
+		try Expect.contains(try checkRefusal(treeCase, target: target), needle: "it is a universal file, which holds Mach-O objects")
+	end 'targets'
+	treeCase.discard()
+end 'a program that names a universal library of macOS with no #if lints clean, and no other target checks it'
+
 test 'a program that names a library for each processor under #if, or for one processor of Linux, lints clean'
 	let each = "#if arch(arm64)\n\tlet StringsLibrary = \"arm64.a\"\n#else\n\tlet StringsLibrary = \"x64.a\"\n#endif\n\n{lintedProgram("StringsLibrary", declared: LintedElfFunction)}"
 	let both = lintedTree("each", source: each, libraries: [LintedLibrary.make("x64.a", content: checkedLibraryBytes(LintedX64Elf)), LintedLibrary.make("arm64.a", content: checkedLibraryBytes(LintedArm64Elf))])
@@ -143,10 +165,6 @@ test 'lint says once what is wrong with a library that no target takes, as the t
 	try Expect.contains(said, needle: "compile it for x64")
 	try expectLintSays(arm, said: said)
 	arm.discard()
-	// A library of macOS, whose objects every target's link reads as another system's.
-	let macho = lintedTree("macho", source: lintedProgram("\"total.a\"", declared: LintedMachoFunction), libraries: [LintedLibrary.make("total.a", content: checkedLibraryBytes(LintedMacho))])
-	try expectLintSays(macho, said: try checkRefusal(macho, target: "x64-windows"))
-	macho.discard()
 end 'lint says once what is wrong with a library that no target takes, as the target of its own system says it'
 
 test 'lint says what is wrong with a library of another system that only the targets of one #if name'

@@ -1,5 +1,5 @@
 // The table by which the worker of a foreign type opens the type's part: one form for every system, whose layout the rows
-// partTable* of the ABI table give. Tables stand one after another, and a word of zero ends them. A place in a table counts
+// partTable* of the ABI table give, but that macOS's header has the places of the words with the part's personality routines too. Tables stand one after another, and a word of zero ends them. A place in a table counts
 // from its own start, and a place in the part from the image's. A text ends in a NUL that its length leaves out.
 
 // TableTexts are the texts of a table, laid one after another past its rows.
@@ -105,7 +105,7 @@ export function partTableSize(layout PartLayout, owner String) returns Count
 	for defined in functions 'functions'
 		texts = target.sum(texts, b: textBytes(defined.name))
 	end 'functions'
-	let rows = PartTableRows.make(libraries.count(), slots: layout.slots.count(), functions: functions.count(), importedAddresses: layout.importedAddresses, addresses: layout.addresses)
+	let rows = PartTableRows.make(headerBytesOf(layout), libraries: libraries.count(), slots: layout.slots.count(), functions: functions.count(), importedAddresses: layout.importedAddresses, addresses: layout.addresses)
 	return target.alignUp(target.sum(rows.textsAt(), b: texts), alignment: ast.wordBytes)
 end 'partTableSize'
 
@@ -113,20 +113,21 @@ function textBytes(text String) returns Count
 	return table.successor(text.byteLength())
 end 'textBytes'
 
-// PartTableRows is how many rows of each kind a table has, which stand after its header in this order.
+// PartTableRows is how many rows of each kind a table has, which stand after its header, from start on, in this order.
 type PartTableRows
+	var start as Count
 	var libraries as Count
 	var slots as Count
 	var functions as Count
 	var importedAddresses as Count
 	var addresses as Count
 
-	static function make(libraries Count, slots Count, functions Count, importedAddresses Count, addresses Count) returns PartTableRows
-		return PartTableRows{libraries: libraries, slots: slots, functions: functions, importedAddresses: importedAddresses, addresses: addresses}
+	static function make(start Count, libraries Count, slots Count, functions Count, importedAddresses Count, addresses Count) returns PartTableRows
+		return PartTableRows{start: start, libraries: libraries, slots: slots, functions: functions, importedAddresses: importedAddresses, addresses: addresses}
 	end 'make'
 
 	function slotsAt() returns Count
-		return target.sum(target.partTableHeaderBytes, b: target.product(libraries, b: target.partTableLibraryBytes))
+		return target.sum(start, b: target.product(libraries, b: target.partTableLibraryBytes))
 	end 'slotsAt'
 
 	function functionsAt() returns Count
@@ -147,16 +148,21 @@ type PartTableRows
 	end 'textsAt'
 end 'PartTableRows'
 
+// headerBytesOf is how long the words are that the table of a part has before its rows, which on macOS name personality routines too.
+function headerBytesOf(layout PartLayout) returns Count
+	return target.partTableMacosHeaderBytes if layout.reach.selection.request.image.format == LinkedFormat.macho else target.partTableHeaderBytes
+end 'headerBytesOf'
+
 // partTableOf is the table of a placed part, for the type whose key is owner, where the table stands at start from the
 // image's.
 export function partTableOf(part PlacedPart, owner String, start Count) returns ByteArray
 	let libraries = librariesOf(part.layout)
 	let functions = functionsOf(part.layout.reach)
-	let rows = PartTableRows.make(libraries.count(), slots: part.layout.slots.count(), functions: functions.count(), importedAddresses: part.importedAddresses.count(), addresses: part.addresses.count())
+	let rows = PartTableRows.make(headerBytesOf(part.layout), libraries: libraries.count(), slots: part.layout.slots.count(), functions: functions.count(), importedAddresses: part.importedAddresses.count(), addresses: part.addresses.count())
 	var texts = TableTexts.at(rows.textsAt())
 	var bytes = ByteArray.create(0)
 	var header = ByteArray.create(0)
-	header.resize(target.partTableHeaderBytes)
+	header.resize(rows.start)
 	var named = ByteArray.create(0)
 	texts.place(owner, rows: named)
 	target.copyInto(header, at: target.partTableOwnerOffset, src: named)
@@ -194,7 +200,7 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 	setEntries(header, at: target.partTableReversedInitializersOffset, part: part, segment: PartSegment.relocatedConstants, range: part.layout.reversedInitializers)
 	setEntries(header, at: target.partTableTerminatorsOffset, part: part, segment: PartSegment.relocatedConstants, range: part.layout.terminators)
 	setEntries(header, at: target.partTableForwardTerminatorsOffset, part: part, segment: PartSegment.relocatedConstants, range: part.layout.forwardTerminators)
-	setRange(header, at: target.partTableLibrariesOffset, start: target.partTableHeaderBytes, count: rows.libraries)
+	setRange(header, at: target.partTableLibrariesOffset, start: rows.start, count: rows.libraries)
 	setRange(header, at: target.partTableSlotsOffset, start: rows.slotsAt(), count: rows.slots)
 	setRange(header, at: target.partTableFunctionsOffset, start: rows.functionsAt(), count: rows.functions)
 	setRange(header, at: target.partTableImportedAddressesOffset, start: rows.importedAddressesAt(), count: rows.importedAddresses)
@@ -202,7 +208,10 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 	let routine = part.layout.reach.selection.start.clone()
 	if routine.isSome() then setWord(header, at: target.partTableStartRoutineOffset, value: placeLedTo(part, leads: part.layout.reach.known(routine.unwrap())))
 	setWord(header, at: target.partTableStartOffset, value: start)
-	setWord(header, at: target.partTableWordsOffset, value: part.placement.placeOf(PartAddress.make(PartSegment.relocatedConstants, at: firstWordAt(part.layout))))
+	setWord(header, at: target.partTableWordsOffset, value: part.placement.placeOf(PartAddress.make(PieceRun.relocatedConstants, at: firstWordAt(part.layout))))
+	for (i, routine) in part.layout.personalities.enumerated() 'personalities'
+		setWord(header, at: target.sum(target.partTablePersonalitiesOffset, b: target.product(i as Count, b: ast.wordBytes)), value: placeLedTo(part, leads: routine.word))
+	end 'personalities'
 	header.append(bytes)
 	header.append(texts.bytes.clone())
 	header.resize(target.alignUp(header.count(), alignment: ast.wordBytes))
@@ -231,5 +240,5 @@ end 'setRange'
 
 // setEntries writes the range of a table of entries in a segment of the part.
 function setEntries(mutates bytes ByteArray, at Count, part PlacedPart, segment PartSegment, range TableRange)
-	setRange(bytes, at: at, start: part.placement.placeOf(PartAddress.make(segment, at: range.at)), count: range.count)
+	setRange(bytes, at: at, start: part.placement.placeOf(PartAddress.make(PieceRun.of(segment), at: range.at)), count: range.count)
 end 'setEntries'

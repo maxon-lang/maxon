@@ -1,0 +1,180 @@
+// A part of Mach-O objects at its place: where its call frames go, what is kept of the rows of compact unwinding for the image's table, and which
+// personality routines they name.
+
+// Where the image has the call frames of a part in these tests.
+let machoFramesStart = 0x500000 as Count
+
+function machoPlacement() returns PartPlacement
+	var placement = testPlacement()
+	placement.callFrames = Option.some(machoFramesStart)
+	return placement
+end 'machoPlacement'
+
+// fixturePart is the part of the archives of Mach-O of the names, for functions as C names them.
+function fixturePart(names ast.StringList, functions ast.StringList) returns Making
+	var archives = LinkArchives.create(0)
+	for name in names 'archives'
+		archives.push(openedArchive(name, file: staticFixture("macho/{name}.a"), platform: macosPlatform))
+	end 'archives'
+	return makingOf(machoRequest(archives, functions: functions, opens: true, support: openedArchive("support", file: macosSupportArchive(), platform: macosPlatform)), placement: machoPlacement())
+end 'fixturePart'
+
+function namedPersonalities(part PlacedPart) returns String
+	var names = ast.StringList.create(0)
+	for personality in part.layout.personalities 'personalities'
+		names.push(personality.name.clone())
+	end 'personalities'
+	names.sort()
+	return names.joined(separator: " ")
+end 'namedPersonalities'
+
+// machoFramesFunctions are the functions of the archive frames that a test asks for, which take every member of it.
+let machoFramesFunctions = ["frames_gained", "frames_greatest", "frames_dwarf_gained", "frames_owned"] as ast.StringList
+
+// framedAt is what the entries of call frames of a part say, by where each is: the start and the length of its code.
+function framedAt(part PlacedPart) returns table.IntMap with String
+	var said = table.IntMap.new() as table.IntMap with String
+	for frame in part.frames 'frames'
+		said.insert(frame.entry, value: "{frame.code} {frame.bytes}")
+	end 'frames'
+	return said
+end 'framedAt'
+
+test 'the call frames of a part of Mach-O are apart from its segments, and each row of them says the code that its entry says'
+	let making = fixturePart(["frames"], functions: machoFramesFunctions)
+	try Expect.equal(making.refusal, expected: "")
+	let part = making.placed()
+	for section in part.layout.order 'sections'
+		let kind = part.layout.reach.sectionAt(section).kind
+		try Expect.equal(kind == SectionKind.compactRow, expected: false)
+		if kind == SectionKind.frameShared or kind == SectionKind.frameEntry then try Expect.equal(part.layout.runOf(section) == PieceRun.callFrames, expected: true)
+	end 'sections'
+	let size = part.layout.callFrameSize().clone()
+	try Expect.equal("{part.callFrameBytes().count()} {size.held}", expected: "{size.size} {size.size}")
+	let said = framedAt(part)
+	var framed = 0 as Count
+	for unwind in part.layout.codeUnwinds() 'rows'
+		match unwind.way 'way'
+			compact then continue 'rows'
+			callFrames(entry) then try Expect.equal(try said.get(part.placement.placeOf(entry)) otherwise "nothing", expected: "{part.placement.placeOf(unwind.code)} {unwind.bytes}")
+		end 'way'
+		framed = table.successor(framed)
+	end 'rows'
+	Expect.equal(framed > 0, expected: true)
+end 'the call frames of a part of Mach-O are apart from its segments, and each row of them says the code that its entry says'
+
+test 'the rows of a part are of its code and of no byte twice, and those of code that nothing reaches are gone'
+	var counts = table.Places.create(0)
+	for functions in [machoFramesFunctions.clone(), ["frames_greatest"]] as Array with ast.StringList 'asked'
+		let making = fixturePart(["frames"], functions: functions)
+		try Expect.equal(making.refusal, expected: "")
+		let part = making.placed()
+		var rows = part.layout.codeUnwinds().clone()
+		counts.push(rows.count())
+		rows.sortBy(function(a CodeUnwind, b CodeUnwind) gives table.countOrder(a.code.at, b: b.code.at))
+		var past = 0 as Count
+		for row in rows 'rows'
+			try Expect.equal(row.code.run == PieceRun.code and row.code.at >= past and row.bytes > 0, expected: true)
+			past = target.sum(row.code.at, b: row.bytes)
+		end 'rows'
+		try Expect.equal(past <= part.layout.sizeOf(PartSegment.code).size, expected: true)
+	end 'asked'
+	Expect.equal(counts.get(1) > 0 and counts.get(1) < counts.get(0), expected: true, message: "{counts.get(1)} of {counts.get(0)} rows")
+end 'the rows of a part are of its code and of no byte twice, and those of code that nothing reaches are gone'
+
+test 'a personality routine counts once for a part, and only where a compact row names it'
+	let frames = fixturePart(["frames"], functions: ["frames_released", "frames_caught", "frames_caught_dwarf", "frames_owned"])
+	try Expect.equal(frames.refusal, expected: "")
+	// C's routine and the one of frames_owned are of entries of call frames, which name them themselves.
+	try Expect.equal(namedPersonalities(frames.placed()), expected: "__gxx_personality_v0")
+	try Expect.equal(frames.placed().layout.personalityCount(), expected: 1)
+	// The routine that starts a part stands before the functions.
+	for (rows, routines, named) in [(3 as Count, 3 as Count, "1 0, 2 1, 3 2"), (4, 2, "1 0, 2 1, 3 0, 4 1")] 'crafted'
+		let making = makingOf(ownRoutines(rows, routines: routines), placement: machoPlacement())
+		try Expect.equal(making.refusal, expected: "")
+		try Expect.equal(making.placed().layout.personalityCount(), expected: routines)
+		var places = ast.StringList.create(0)
+		for row in making.placed().layout.codeUnwinds() 'rows'
+			match row.way 'way'
+				compact(_, personality, _) then places.push("{row.code.at / 16} {personality.clone().unwrap()}")
+				callFrames then try Expect.fail("a row that names an entry of call frames")
+			end 'way'
+		end 'rows'
+		places.sort()
+		Expect.equal(places.joined(separator: ", "), expected: named)
+	end 'crafted'
+end 'a personality routine counts once for a part, and only where a compact row names it'
+
+// ownRoutines asks for functions, each of 16 bytes and with a compact row, that name personality routines of their own object in turn.
+function ownRoutines(rows Count, routines Count) returns PartRequest
+	var bytes = ByteArray.create(0)
+	var records = ByteArray.create(0)
+	var symbols = CraftedMachoSymbols.create(0)
+	var functions = ast.StringList.create(0)
+	var routine = 0 as Count
+	for i in 0 upto rows 'rows'
+		let at = target.product(i, b: machoRowBytes)
+		bytes.append(machoRow(16, encoding: encodingFrame))
+		records.append(wordRecord(target.sum(at, b: machoRowFunctionAt), symbol: i))
+		records.append(wordRecord(target.sum(at, b: machoRowPersonalityAt), symbol: target.sum(rows, b: routine)))
+		routine = table.successor(routine)
+		if routine == routines then routine = 0
+		symbols.push(CraftedMachoSymbol.make("_f{i}", value: target.product(i, b: 16)))
+		functions.push("f{i}")
+	end 'rows'
+	for i in 0 upto routines 'routines'
+		symbols.push(CraftedMachoSymbol.make("_p{i}", value: target.product(target.sum(rows, b: i), b: 16)))
+	end 'routines'
+	let code = machoCode(machoReturns(target.product(target.sum(rows, b: routines), b: 4)), alignment: 4)
+	return machoRequest([machoLink("a", objects: [CraftedMacho.make([code, machoRowSection(bytes, relocations: records)], symbols: symbols)])], functions: functions)
+end 'ownRoutines'
+
+test 'a fourth personality routine of one type is refused with the names of the four'
+	let four = makingOf(ownRoutines(4, routines: 4), placement: machoPlacement())
+	var names = (try four.refusal.cutPrefix("personalities ") otherwise panic("macho placed test: {four.refusal}")).split(", ")
+	names.sort()
+	try Expect.equal(names.joined(separator: " "), expected: "p0 p1 p2 p3")
+	// Archives as clang made them, two of whose routines are C's and C++'s. ld refuses them by the same names.
+	let built = fixturePart(["four"], functions: ["four_released", "frames_caught_four", "four_first", "four_second"])
+	var builtNames = (try built.refusal.cutPrefix("personalities ") otherwise panic("macho placed test: {built.refusal}")).split(", ")
+	builtNames.sort()
+	try Expect.equal(builtNames.joined(separator: " "), expected: "__gcc_personality_v0 __gxx_personality_v0 four_personality_first four_personality_second")
+	let refusal = refusalFinding(PartRefusal.personalities(["a", "b", "c", "d"]), archives: ["a.a"], platform: macosPlatform)
+	Expect.equal("{refusal.library} {refusal.message}", expected: "0 the code of the static libraries of this foreign type unwinds by the personality routines 'a', 'b', 'c' and 'd', and macOS finds 3 of a foreign type: name the libraries in two foreign types")
+end 'a fourth personality routine of one type is refused with the names of the four'
+
+// machoAligned is a program whose main reads data of an alignment, a power of two.
+function machoAligned(power CraftedPower) returns CraftedMachos
+	var main = machoAsking("main", asked: [CraftedMachoSymbol.make("_d", section: 2)])
+	main.sections.push(CraftedMachoSection.make("__DATA,__data", flags: 0, bytes: zeros(8), alignment: power))
+	return [main]
+end 'machoAligned'
+
+test 'a section for macOS may ask for as much as the page of 16 KiB that a segment starts at'
+	let aligned = makingOf(machoRequest([machoLink("a", objects: machoAligned(14))]), placement: machoPlacement())
+	try Expect.equal(aligned.refusal, expected: "")
+	Expect.equal(machoMaking(machoAligned(15)).refusal, expected: "a(0.obj): alignment 32768 of __DATA,__data")
+	let text = refusalFinding(PartRefusal.member(MemberPlace.make("a.a", member: "one.o"), why: PartFault.alignment("__DATA,__data", bytes: 32768, most: 16384)), archives: ["a.a"], platform: macosPlatform).message.clone()
+	Expect.contains(text, needle: "'__DATA,__data' is to start at a multiple of 32768 bytes, and 16384 is the most that a part of the image gives: ask for less")
+end 'a section for macOS may ask for as much as the page of 16 KiB that a segment starts at'
+
+let damagedMachoPartArchives = ["glue", "blocks", "atomics", "complex", "asm", "weak", "cxx", "common", "private", "ctors_a", "ctors_b", "frames", "four", "prelinked"] as ast.StringList
+
+let machoPartDamageSeed = 1181 as Count
+
+// unwindsOutgrow is whether a part has more rows than its sections, or a row that is not of its code.
+function unwindsOutgrow(part PlacedPart) returns bool
+	let code = part.layout.sizeOf(PartSegment.code).size
+	for row in part.layout.codeUnwinds() 'rows'
+		if row.code.run != PieceRun.code or row.bytes == 0 or target.sum(row.code.at, b: row.bytes) > code then return true
+	end 'rows'
+	return part.layout.codeUnwinds().count() > part.layout.reach.sections.count()
+end 'unwindsOutgrow'
+
+test 'every damaged copy of an archive of Mach-O makes a part or is refused, within what its bytes allow'
+	var archives = DamagedFiles.create(0)
+	for name in damagedMachoPartArchives 'archives'
+		archives.push(staticFixture("macho/{name}.a"))
+	end 'archives'
+	try expectDamagedParts(archives, platform: macosPlatform, support: openedArchive("support", file: macosSupportArchive(), platform: macosPlatform), system: macosSystemIndex(), placement: machoPlacement(), seed: machoPartDamageSeed)
+end 'every damaged copy of an archive of Mach-O makes a part or is refused, within what its bytes allow'

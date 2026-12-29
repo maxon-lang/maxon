@@ -180,11 +180,11 @@ export function readObjectArchive(consumes file ByteArray, platform ast.Target) 
 	return ObjectArchive.make(file, platform: platform, members: members, definers: definers, unread: unread)
 end 'readObjectArchive'
 
-// linkedPartOf is the part of a file that is for a link: of a universal file the one for the processor, of which it may have only one,
-// and of any other the whole.
+// linkedPartOf is the part of a file that is for a link: of a universal file, which is of macOS, the slice that a link takes, and of
+// any other the whole.
 function linkedPartOf(file ByteArray, linked LinkedFormat, arch ast.TargetArch) returns target.FileSpan throws ObjectRefusal
 	let whole = target.wholeFile(file)
-	if linked != LinkedFormat.macho or file.count() < magicBytes then return whole
+	if file.count() < magicBytes then return whole
 	let magic = try target.readNumber(file, at: 0, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the magic number") otherwise panic("objects: a file shorter than it is")
 	if magic != fatMagic and magic != fatMagic64 then return whole
 	let slices = try machoSlicesOf(file, wide: magic == fatMagic64) otherwise (fault) 'damaged'
@@ -192,20 +192,19 @@ function linkedPartOf(file ByteArray, linked LinkedFormat, arch ast.TargetArch) 
 	end 'damaged'
 	// A Java class file starts as a universal one does.
 	if not slices.isSome() then throw ObjectRefusal.notAnArchive
+	if linked != LinkedFormat.macho then throw ObjectRefusal.universal
+	let parts = slices.unwrap()
+	let part = try linkedSliceOf(parts, arch: arch) otherwise (fault) 'twice'
+		throw ObjectRefusal.damaged(fault)
+	end 'twice'
+	if part.isSome() then return part.unwrap().span.clone()
 	var held = ast.StringList.create(0)
-	var part = Option.none as Option with target.FileSpan
-	for slice in slices.unwrap() 'slices'
-		let own = match target.machoArchOf(slice.cpuType) 'arch'
-			some(found) gives found == arch
-			none gives false
-		end 'arch'
+	var ofOtherKind = false
+	for slice in parts 'held'
 		held.push(machoProcessorText(slice.cpuType, cpuSubtype: slice.cpuSubtype))
-		if not own or hasSignedPointers(slice.cpuType, cpuSubtype: slice.cpuSubtype) then continue 'slices'
-		if part.isSome() then throw ObjectRefusal.damaged(target.FieldError.impossible("a second part for {ast.archName(arch)} of a universal file", at: slice.span.start))
-		part = Option.some(slice.span.clone())
-	end 'slices'
-	if part.isSome() then return part.unwrap()
-	throw ObjectRefusal.otherProcessors(held, wanted: ast.archName(arch))
+		ofOtherKind = ofOtherKind or target.machoArchOf(slice.cpuType).holds(arch)
+	end 'held'
+	throw ObjectRefusal.otherProcessors(held, wanted: ast.archName(arch), ofOtherKind: ofOtherKind)
 end 'linkedPartOf'
 
 // linkedMembersOf are the members of an archive. The part of a universal file may be an object, which is as an archive of it alone.

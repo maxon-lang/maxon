@@ -13,8 +13,8 @@ foreign pointer Memory
 #if os(Windows)
 	let library = "ucrtbase.dll"
 
-	// What a write to an address that no process has ends a worker with.
-	let badAddress = "crashed(3221225477)"
+	// What a read of an address that no process has ends a worker with.
+	let badAddressDue = "crashed(3221225477)"
 #else
 	#if os(macOS)
 		let library = "/usr/lib/libSystem.B.dylib"
@@ -22,8 +22,10 @@ foreign pointer Memory
 		let library = "libc.so.6"
 	#endif
 
-	let badAddress = "crashed(11)"
+	let badAddressDue = "crashed(11)"
 #endif
+
+typealias Address = int(0 to u64.max) implements CUint64
 
 foreign type Crt has library library
 	#if os(Windows)
@@ -31,8 +33,7 @@ foreign type Crt has library library
 	#else
 		foreign function strdup(text String) returns Memory
 	#endif
-	// It is told to write more bytes than the pointer has room for.
-	foreign function memset(consumes memory Memory, byte CInt, bytes CSize)
+	foreign function memmove(consumes memory Memory, from Address, bytes CSize)
 	foreign function strlen(memory Memory) returns CSize
 end 'Crt'
 
@@ -44,7 +45,8 @@ function copiedByC(mutates c Crt, text String) returns Memory
 	#endif
 end 'copiedByC'
 
-let everything = 0x7FFFFFFFFFFF
+// In the first page, which no system maps. What lies past the end of a heap is the allocator's choice, and its signal too.
+let badAddress = 8 as Address
 
 function opened() returns Crt
 	return try Crt.open() otherwise (e) 'failed'
@@ -53,7 +55,7 @@ function opened() returns Crt
 end 'opened'
 
 function overwritten(mutates c Crt, consumes memory Memory) returns String
-	try c.memset(memory, byte: 0, bytes: everything) otherwise (e) 'failed'
+	try c.memmove(memory, from: badAddress, bytes: 8) otherwise (e) 'failed'
 		return callText(e)
 	end 'failed'
 	return "it returned"
@@ -64,7 +66,7 @@ function main() returns ExitCode
 	var c = opened()
 	let first = copiedByC(c, text: "first")
 	let second = copiedByC(c, text: "second")
-	print("the call that consumes: {asExpected(overwritten(c, memory: first), expected: badAddress, word: "a bad address")}\n")
+	print("the call that consumes: {asExpected(overwritten(c, memory: first), expected: badAddressDue, word: "a bad address")}\n")
 	print("the call after it: {overwritten(c, memory: second)}\n")
 	c.close()
 	var later = opened()

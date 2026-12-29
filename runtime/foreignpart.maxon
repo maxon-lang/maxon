@@ -1,12 +1,13 @@
 // The part of a foreign type that its static libraries make, as the type's worker opens it in its own process: the image holds it, and the
 // table that the link writes beside the program's constants says what is where (the partTable rows of abi.tsv). No system owns this file.
 //
-// What a system does is in its own file (windows_foreignpart.maxon, linux_foreignpart.maxon), which defines:
+// What a system does is in its own file (windows_foreignpart.maxon, linux_foreignpart.maxon, macos_foreignpart.maxon, and
+// posix_foreignpart.maxon for what the last two do alike), which defines:
 //   - segmentProtected, which gives the pages of a segment a protection, and segmentClosed, which takes what they hold from the process: each says
 //     whether the system did, and its error where it did not, which may be 0;
 //   - segmentRefused, which tells of a protection that the system refused (partNotStarted);
 //   - partOpened, by which what the open writes becomes writable, and partSealed, after which the part can run and its constants not change;
-//   - otherPartsClosed, after which no part but one is to be reached in this process;
+//   - otherPartsClosed, after which no part but one is to be reached in this process, or which is false, having told why;
 //   - partLibraryIn, a library of the system's by its name, or 0, having told why, nameOfSystemIn, the address of a name that such a library has,
 //     or 0, and isPartNameUsable, whether an address found in a library
 //     of the type's own is of what the part takes it for;
@@ -15,7 +16,7 @@
 // Only a program that opens a type with a static library has this code (ir.linkOptions). What it says is refused it says in the reply to the
 // program's request, whose `open` then fails; a fault or an end of the C code that it starts is the worker's own.
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
 	// A segment of a table is two words, its place and its size, in the order of the table: code, constants, constants that hold addresses, data.
 	let partSegmentBytes = 2 * wordBytes
 
@@ -35,7 +36,7 @@
 	function partServed(served Count, serving Count) returns Count
 		let table = partTableOfKey(servedArgument(serving, index: 0))
 		let base = partBase(table)
-		otherPartsClosed(table)
+		if not otherPartsClosed(served, serving: serving, kept: table) then return foreignNotFound
 		let slots = wordAt(table, offset: partTableSlotsOffset + wordBytes)
 		let slotBytes = servedEntries(slots, each: wordBytes)
 		let found = servedPages(slotBytes) if slots != 0 else 0

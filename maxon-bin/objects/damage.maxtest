@@ -2,7 +2,7 @@
 // refusal. The damage comes from a fixed seed, so every run reads the same copies.
 
 // Every library that is damaged. The copies are spread evenly over this list.
-let damagedLibraries = [elfX64, elfArm64, elfArm64NoSections, elfVersions, machoArm64, machoUniversal, machoCpp, machoForward, machoData, machoDataArchive, peX64, peX86, importX64, importX86, importGnu, coffArchive, bigCoffArchive, elfArchive, machoArchive, universalArchive, textStub3, textStub4]
+let damagedLibraries = [elfX64, elfArm64, elfArm64NoSections, elfVersions, machoArm64, machoUniversal, machoSlicesApart, machoCpp, machoForward, machoData, machoDataArchive, peX64, peX86, importX64, importX86, importGnu, coffArchive, bigCoffArchive, elfArchive, machoArchive, universalArchive, textStub3, textStub4]
 
 let damagedCopies = 4400 as Count
 
@@ -335,12 +335,14 @@ function writeField(mutates member ByteArray, field MemberField, value Count)
 	target.writeLittle(member, at: field.at, width: field.width, value: value and allBits(field.width))
 end 'writeField'
 
-// sweptValues are what each field takes by itself: nothing, one, a small number, all its bits, and one past what it held,
-// and in a field of a word also the bits of its low half alone.
+// sweptValues are what each field takes by itself: nothing, one, a small number, all its bits, one past what it held, and what
+// it held with the upper half of its bits set, where flags stand above a number, and in a field of a word also the bits of its
+// low half alone.
 function sweptValues(member ByteArray, field MemberField) returns table.Places
 	let held = target.readLittle(member, at: field.at, width: field.width)
 	let past = 0 as Count if held == allBits(field.width) else table.successor(held)
-	var values = [0 as Count, 1, 3, allBits(field.width), past] as table.Places
+	let lowHalf = allBits(field.width) shr target.product(field.width, b: 4)
+	var values = [0 as Count, 1, 3, allBits(field.width), past, held or (allBits(field.width) xor lowHalf)] as table.Places
 	if field.width == target.u64FieldBytes as Count then values.push(0xFFFFFFFF)
 	return values
 end 'sweptValues'
@@ -572,7 +574,7 @@ test 'every damaged copy of an archive of Mach-O objects reads into models or is
 	for name in machoArchives 'taken'
 		archives.push(staticFixture("macho/{name}.a"))
 		// A universal file holds its archive in a slice, which is whole in the damage of its other fields.
-		if name != "universal" then pushMembers(members, archive: "macho/{name}.a")
+		if not name.startsWith("universal") then pushMembers(members, archive: "macho/{name}.a")
 	end 'taken'
 	for name in refusedMachoArchives 'refused'
 		archives.push(staticFixture("macho/{name}.a"))
@@ -585,16 +587,18 @@ test 'every damaged copy of an archive of Mach-O objects reads into models or is
 end 'every damaged copy of an archive of Mach-O objects reads into models or is refused, within what its bytes allow'
 
 test 'a universal file with any field of its header written reads into models or is refused, within what its bytes allow'
-	let file = staticFixture("macho/universal.a")
-	let slices = try target.readNumber(file, at: fatCountAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the slices") otherwise panic("damage test: no universal file")
 	var tally = DamageTally.new(ast.StringList.create(0))
-	for at in 0 upto target.sum(fatHeaderBytes, b: target.product(slices, b: fatEntryBytes)) / 4 'fields'
-		let place = target.product(at, b: 4)
-		let held = try target.readNumber(file, at: place, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "a field") otherwise panic("damage test: a field past the file")
-		for value in [0 as Count, 1, 3, 0x7FFFFFFF, 0xFFFFFFFF, target.sum(held, b: 1) and 0xFFFFFFFF, target.sum(held, b: 8) and 0xFFFFFFFF, file.count()] 'values'
-			readWhole(patched(file, at: place, width: 4, value: reversed(value, width: 4)), platform: macosPlatform, tally: tally)
-		end 'values'
-	end 'fields'
+	for name in ["universal", "universal_kinds"] 'files'
+		let file = staticFixture("macho/{name}.a")
+		let slices = try target.readNumber(file, at: fatCountAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the slices") otherwise panic("damage test: no universal file")
+		for at in 0 upto target.sum(fatHeaderBytes, b: target.product(slices, b: fatEntryBytes)) / 4 'fields'
+			let place = target.product(at, b: 4)
+			let held = try target.readNumber(file, at: place, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "a field") otherwise panic("damage test: a field past the file")
+			for value in [0 as Count, 1, 3, 0x7FFFFFFF, 0xFFFFFFFF, target.sum(held, b: 1) and 0xFFFFFFFF, target.sum(held, b: 8) and 0xFFFFFFFF, file.count()] 'values'
+				readWhole(patched(file, at: place, width: 4, value: reversed(value, width: 4)), platform: macosPlatform, tally: tally)
+			end 'values'
+		end 'fields'
+	end 'files'
 	Expect.equal(tally.outgrown, expected: 0)
 	Expect.equal(tally.models > 0 and tally.refusals > 0, expected: true)
 end 'a universal file with any field of its header written reads into models or is refused, within what its bytes allow'

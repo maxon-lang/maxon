@@ -21,8 +21,6 @@
 // elfLoadAddress is where the image is loaded, maxon's: the address of the first byte of the file.
 export let elfLoadAddress = 0x400000 as Count
 
-let elfPageBytes = 0x1000 as Count
-
 let elfHeaderBytes = 64 as Count
 
 let elfProgramHeaderBytes = 56 as Count
@@ -80,7 +78,7 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	let headersSize = target.sum(elfHeaderBytes, b: target.product(elfProgramHeaderBytes, b: headerCount))
 	let codeOffset = target.alignUp(headersSize, alignment: codeBoundary(arch))
 	let codeEnd = target.sum(codeOffset, b: layout.codeSize)
-	let constOffset = target.alignUp(codeEnd, alignment: elfPageBytes)
+	let constOffset = target.alignUp(codeEnd, alignment: target.elfPageBytes)
 	let framesAt = target.alignUp(layout.constSize, alignment: wordBytes) if framed else layout.constSize
 	let framesOffset = target.sum(constOffset, b: framesAt)
 	let frames = match layout.frames 'frames'
@@ -92,7 +90,7 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	let tablesOffset = target.sum(constOffset, b: tablesAt)
 	let constContent = target.sum(tablesAt, b: binding.tableBytes()) if binds else framesEnd
 	let constLength = constContent if constContent > 0 else elfEmptyDataBytes
-	let dataOffset = target.alignUp(target.sum(constOffset, b: constLength), alignment: elfPageBytes)
+	let dataOffset = target.alignUp(target.sum(constOffset, b: constLength), alignment: target.elfPageBytes)
 	let wordsAt = target.alignUp(layout.dataSize, alignment: wordBytes)
 	let wordsOffset = target.sum(dataOffset, b: wordsAt)
 	let dynamic = binding.dynamicSection(elfAddress(tablesOffset))
@@ -102,7 +100,7 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	let dataContent = target.sum(dynamicAt, b: dynamic.count()) if binds else layout.dataSize
 	let dataLength = dataContent if dataContent > 0 else elfEmptyDataBytes
 	let dataEnd = target.sum(dataOffset, b: dataLength)
-	let partSections = elfPartSections(layout.partRooms, past: dataEnd)
+	let partSections = partSectionsFrom(dataEnd, rooms: layout.partRooms, pageBytes: target.elfPageBytes)
 	var w = ByteArray.create(0)
 	target.pushU32(w, v: target.elfMagic)
 	target.pushU8(w, v: elfClass64)
@@ -123,9 +121,9 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	target.pushU16(w, v: elfNoSections)
 	target.pushU16(w, v: elfNoSections)
 	target.pushU16(w, v: elfNoSections)
-	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead or target.elfSegmentExecute, fileOffset: 0, address: elfAddress(0), size: codeEnd, alignment: elfPageBytes)
-	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead, fileOffset: constOffset, address: elfAddress(constOffset), size: constLength, alignment: elfPageBytes)
-	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: dataOffset, address: elfAddress(dataOffset), size: dataLength, alignment: elfPageBytes)
+	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead or target.elfSegmentExecute, fileOffset: 0, address: elfAddress(0), size: codeEnd, alignment: target.elfPageBytes)
+	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead, fileOffset: constOffset, address: elfAddress(constOffset), size: constLength, alignment: target.elfPageBytes)
+	pushProgramHeader(w, kind: target.elfProgramLoad, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: dataOffset, address: elfAddress(dataOffset), size: dataLength, alignment: target.elfPageBytes)
 	let fileEnd = pushPartHeaders(w, sections: partSections, rooms: layout.partRooms, dataEnd: dataEnd)
 	if binds 'binds'
 		pushProgramHeader(w, kind: target.elfProgramDynamic, flags: target.elfSegmentRead or target.elfSegmentWrite, fileOffset: dynamicOffset, address: elfAddress(dynamicOffset), size: dynamic.count(), alignment: wordBytes)
@@ -152,17 +150,6 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	return image
 end 'buildElfImage'
 
-// elfPartSections are the places of the parts' sections past an offset of the file, none where rooms says there is no part.
-function elfPartSections(rooms SectionRooms, past Count) returns ImageSections
-	var sections = ImageSections.create(0)
-	var at = target.alignUp(past, alignment: elfPageBytes)
-	for (i, room) in rooms.enumerated() 'rooms'
-		sections.push(ImageSection.make(at, size: room.size, fileOffset: at, number: table.successor(i as Count)))
-		at = target.alignUp(target.sum(at, b: room.size), alignment: elfPageBytes)
-	end 'rooms'
-	return sections
-end 'elfPartSections'
-
 // pushPartHeaders writes the program headers of the parts' sections, and gives where the file ends, which dataEnd is without a part. The zeros
 // at the end of the data, the last section, are not in the file.
 function pushPartHeaders(mutates w ByteArray, sections ImageSections, rooms SectionRooms, dataEnd Count) returns Count
@@ -180,8 +167,8 @@ function pushPartHeaders(mutates w ByteArray, sections ImageSections, rooms Sect
 		end 'flags'
 		let isData = segment == objects.PartSegment.data
 		let held = table.itemAt(rooms, at: at).held if isData else section.size
-		let memory = target.alignUp(section.size, alignment: elfPageBytes) if isData else section.size
-		pushMappedHeader(w, kind: target.elfProgramLoad, flags: flags, fileOffset: section.fileOffset, address: elfAddress(section.rva), fileBytes: held, memoryBytes: memory, alignment: elfPageBytes)
+		let memory = target.alignUp(section.size, alignment: target.elfPageBytes) if isData else section.size
+		pushMappedHeader(w, kind: target.elfProgramLoad, flags: flags, fileOffset: section.fileOffset, address: elfAddress(section.rva), fileBytes: held, memoryBytes: memory, alignment: target.elfPageBytes)
 		if held > 0 then fileEnd = target.sum(section.fileOffset, b: held)
 	end 'segments'
 	return fileEnd

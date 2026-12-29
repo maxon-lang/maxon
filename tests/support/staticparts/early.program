@@ -1,0 +1,85 @@
+// An input of maxon-bin/driver's tests of static libraries on macOS (foreignpartsmacos.maxtest), which compile it as a test of the runtime.
+//
+// What the first initializer of a static library finds of its worker: the parts of other types closed, its own constants sealed, and that a process
+// which it forks serves nothing, though it comes back from the start as the worker does. An argument names the one type that the program opens.
+
+foreign type Looks has library "early.a"
+	foreign function early_open_at_start() returns CInt
+	foreign function early_open_now() returns CInt
+	foreign function early_pages() returns CInt
+end 'Looks'
+
+foreign type Stores has library "early.a"
+	foreign function early_store_status() returns CInt
+	foreign function early_constants_hold() returns CInt
+end 'Stores'
+
+foreign type Forks has library "early.a"
+	foreign function early_fork_status() returns CInt
+	foreign function early_refuse() returns CInt
+end 'Forks'
+
+foreign type Without has library "/usr/lib/libSystem.B.dylib"
+	foreign function abs(n CInt) returns CInt
+end 'Without'
+
+function said(error ForeignOpenError) returns String
+	return match error 'error'
+		libraryNotFound(name, reason) gives "no library {name}: {reason}"
+		symbolNotFound(name) gives "no function {name}"
+		workerNotStarted(reason) gives "no worker: {reason}"
+	end 'error'
+end 'said'
+
+function looked(mutates looks Looks) throws ForeignError
+	let atStart = try looks.early_open_at_start()
+	let now = try looks.early_open_now()
+	print("the start saw open: pages {atStart > 0}, every page {atStart == (try looks.early_pages())}, those of its own type alone {atStart == now}\n")
+end 'looked'
+
+function stored(mutates stores Stores) throws ForeignError
+	print("a store to the constants at the start: status {try stores.early_store_status()}, they hold {try stores.early_constants_hold()}\n")
+end 'stored'
+
+function forked()
+	var forks = try Forks.open() otherwise (e) 'whole'
+		print("Forks does not open: {said(e)}\n")
+		return
+	end 'whole'
+	print("a process forked at the start: status {try forks.early_fork_status() otherwise -1}\n")
+	forks.close()
+end 'forked'
+
+function without()
+	var without = try Without.open() otherwise (e) 'closed'
+		print("without a static library: {said(e)}\n")
+		return
+	end 'closed'
+	print("without a static library: {try without.abs(-3) otherwise -1}\n")
+	without.close()
+end 'without'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let alone = try args.get(1) otherwise ""
+	if alone == "forks" then forked()
+	if alone == "without" then without()
+	if alone != "" then return 0
+	var looks = try Looks.open() otherwise (e) 'unseen'
+		panic("Looks does not open: {said(e)}")
+	end 'unseen'
+	try looked(looks) otherwise (e) 'blind'
+		panic("Looks fails: {e}")
+	end 'blind'
+	looks.close()
+	var stores = try Stores.open() otherwise (e) 'unstored'
+		panic("Stores does not open: {said(e)}")
+	end 'unstored'
+	try stored(stores) otherwise (e) 'full'
+		panic("Stores fails: {e}")
+	end 'full'
+	stores.close()
+	forked()
+	without()
+	return 0
+end 'main'

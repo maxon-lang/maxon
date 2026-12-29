@@ -98,6 +98,50 @@ enum LibraryWords
 		return self.said("declare the variable `__declspec(dllimport)`", linux: "declare it as a variable, as its header does", macos: "declare it as a variable, as its header does")
 	end 'variableFix'
 
+	// directFix is for a member that uses a name of a dynamic library as if the program held it.
+	function directFix() returns String
+		return self.said("compile it with `-fPIC`", linux: "compile it with `-fPIC`", macos: "in assembly load its address from `@GOTPAGE`")
+	end 'directFix'
+
+	// outsideFix is for a symbol that stands outside its section.
+	function outsideFix() returns String
+		let inAssembly = "in assembly define the symbol inside the section"
+		let untagged = "compile it without `-fsanitize=hwaddress`, {inAssembly}"
+		return self.said(untagged, linux: untagged, macos: inAssembly)
+	end 'outsideFix'
+
+	// codeFix is for code in a section that may be written to.
+	function codeFix() returns String
+		return self.said("make the section read-only", linux: "make the section read-only", macos: "put the section in `__TEXT`")
+	end 'codeFix'
+
+	// terminatorsFix is for functions that a loader would run at the end.
+	function terminatorsFix() returns String
+		let register = "register them with `atexit`"
+		return self.said(register, linux: register, macos: "compile it without `-fno-register-global-dtors-with-atexit`, `-mkernel` and `-fapple-kext`, or {register}")
+	end 'terminatorsFix'
+
+	// libraryOf is the library of the system to name for a name that the list of the system's names does not have, by how the name is
+	// written, none where that says nothing.
+	function libraryOf(name String) returns Option with String
+		return match self 'words'
+			windowsX64 or
+			linuxX64 or
+			linuxArm64 gives Option.none
+			macosArm64 gives macosLibraryOf(name)
+		end 'words'
+	end 'libraryOf'
+
+	// askedLibrary is the library that a word of a member's asks a linker for, none for one that asks for no library.
+	function askedLibrary(wish String) returns Option with String
+		return match self 'words'
+			windowsX64 or
+			linuxX64 or
+			linuxArm64 gives defaultLibraryIn(wish)
+			macosArm64 gives machoLibraryIn(wish)
+		end 'words'
+	end 'askedLibrary'
+
 	// pastReach says where a reference leads that its field cannot hold, and what to do.
 	function pastReach() returns String
 		return match self 'words'
@@ -125,8 +169,8 @@ enum LibraryWords
 		return match self 'words'
 			windowsX64 gives ["msvcrt", "msvcrtd", "libcmt", "libcmtd", "ucrt", "ucrtd", "libucrt", "libucrtd", "vcruntime", "vcruntimed", "libvcruntime", "libvcruntimed"] as ast.StringList
 			linuxX64 or
-			linuxArm64 or
-			macosArm64 gives ["libc", "libm", "libm-*", "libmvec", "libpthread", "libresolv", "libanl"] as ast.StringList
+			linuxArm64 gives ["libc", "libm", "libm-*", "libmvec", "libpthread", "libresolv", "libanl"] as ast.StringList
+			macosArm64 gives ["libsystem", "libc", "libm", "libpthread", "libdl"] as ast.StringList
 		end 'words'
 	end 'cRuntimePatterns'
 
@@ -142,7 +186,7 @@ enum LibraryWords
 			windowsX64 gives [NameSource.vectorMath, NameSource.runtimeChecks, NameSource.debugRuntime, NameSource.addressSanitizer, NameSource.undefinedSanitizer, NameSource.fuzzer, NameSource.coverage, NameSource.instrumentedFunctions, NameSource.hookedFunctions, NameSource.openMp, NameSource.llvmOpenMp, NameSource.threadSafeStatics, NameSource.cppRuntime]
 			linuxX64 or
 			linuxArm64 gives [NameSource.versionedName, NameSource.gnuAddressSanitizer, NameSource.hardwareAddressSanitizer, NameSource.threadSanitizer, NameSource.memorySanitizer, NameSource.safeStack, NameSource.undefinedSanitizer, NameSource.gnuFuzzer, NameSource.coverage, NameSource.gnuProfile, NameSource.llvmProfile, NameSource.timeProfile, NameSource.instrumentedFunctions, NameSource.splitStack, NameSource.fortified, NameSource.cancellation, NameSource.gnuOpenMp, NameSource.gnuCppRuntime, NameSource.wideAtomics, NameSource.compilerArchive, NameSource.decimalNumbers, NameSource.compilerHelpers, NameSource.unsharedLibrary, NameSource.sectionEnds, NameSource.imagePlaces]
-			macosArm64 gives [NameSource.gnuAddressSanitizer, NameSource.threadSanitizer, NameSource.undefinedSanitizer, NameSource.gnuFuzzer, NameSource.coverage, NameSource.llvmProfile, NameSource.instrumentedFunctions]
+			macosArm64 gives [NameSource.gnuAddressSanitizer, NameSource.threadSanitizer, NameSource.typeSanitizer, NameSource.undefinedSanitizer, NameSource.gnuFuzzer, NameSource.coverage, NameSource.llvmProfile, NameSource.instrumentedFunctions, NameSource.macosOpenMp, NameSource.libcxxRuntime, NameSource.appleCompilerArchive, NameSource.segmentEnds]
 		end 'words'
 	end 'sources'
 end 'LibraryWords'

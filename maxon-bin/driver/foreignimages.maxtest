@@ -553,12 +553,22 @@ test 'an image of a program with a static library has every mark of a foreign pa
 	requireWorkerParts(image, symbols: foreignPartMarks, names: StringArray.create(0), present: true, of: "a program with a static library")
 end 'an image of a program with a static library has every mark of a foreign part'
 
-// linuxPartOf is the part, of a foreign type whose key is an owner, that the link makes of archives under tests/support for a target.
-function linuxPartOf(owner String, archives StringArray, functions ast.StringList, platform ast.Target, opensLibraries bool = false) returns backend.ForeignPart
+// fixtureFolder is where the archives of objects of a target are.
+function fixtureFolder(platform ast.Target) returns String
+	return match ast.imageFormatOf(platform.system) 'format'
+		elf gives "elf/{platform.arch.name}"
+		machO gives "macho"
+		pe or
+		wasm gives panic("foreign images: no folder of archives for {platform.name()}")
+	end 'format'
+end 'fixtureFolder'
+
+// fixturePartOf is the part, of a foreign type whose key is an owner, that the link makes of archives under tests/support for a target.
+function fixturePartOf(owner String, archives StringArray, functions ast.StringList, platform ast.Target, opensLibraries bool = false) returns backend.ForeignPart
 	var files = StaticLibraryFiles.make(false)
 	var named = objects.NamedArchives.create(0)
 	for name in archives 'archives'
-		named.push(files.archiveAt(name, path: "{partFixtureDirectory}/elf/{platform.arch.name}/{name}.a"))
+		named.push(files.archiveAt(name, path: partFixture(platform, name: "{name}.a")))
 	end 'archives'
 	let home = project.findHome()
 	let part = objects.foreignPartOf(functions.clone(), archives: named, opensLibraries: opensLibraries, support: files.supportFile(home, name: foreignSupportArchive(platform)), systemNames: files.supportFile(home, name: foreignSystemNames(platform)), platform: platform)
@@ -566,13 +576,13 @@ function linuxPartOf(owner String, archives StringArray, functions ast.StringLis
 		laid(layout) gives backend.ForeignPart.make(owner.clone(), layout: layout)
 		refused(findings, _) gives panic("foreign images: {owner} for {platform.name()}: {table.itemAt(findings, at: 0).message}")
 	end 'part'
-end 'linuxPartOf'
+end 'fixturePartOf'
 
 // linuxPartsOf are two parts: one that holds something of each segment, whose data ends with zeros, and one of code and constants.
 function linuxPartsOf(platform ast.Target) returns backend.ForeignParts
 	var parts = backend.ForeignParts.create(0)
-	parts.push(linuxPartOf("app::Glue.open", archives: ["glue", "legacy"], functions: ["glue_sort_gcc", "glue_cells_clang", "glue_square_of_gcc"], platform: platform))
-	parts.push(linuxPartOf("app::Strings.open", archives: ["strings"], functions: ["strings_sum_gcc"], platform: platform))
+	parts.push(fixturePartOf("app::Glue.open", archives: ["glue", "legacy"], functions: ["glue_sort_gcc", "glue_cells_clang", "glue_square_of_gcc"], platform: platform))
+	parts.push(fixturePartOf("app::Strings.open", archives: ["strings"], functions: ["strings_sum_gcc"], platform: platform))
 	return parts
 end 'linuxPartsOf'
 
@@ -585,7 +595,7 @@ test 'an image for Linux tells an unwinder of the frames of its static libraries
 		var counts = project.CountList.create(0)
 		var parts = linuxPartsOf(platform)
 		// Of functions without code, whose addresses are those of others.
-		parts.push(linuxPartOf("app::Beside.open", archives: ["unreachable"], functions: ["unreachable_walked_gcc", "unreachable_walked_clang"], platform: platform, opensLibraries: true))
+		parts.push(fixturePartOf("app::Beside.open", archives: ["unreachable"], functions: ["unreachable_walked_gcc", "unreachable_walked_clang"], platform: platform, opensLibraries: true))
 		for (name, source) in [("calling", callingImageSource), ("lending", lendingImageSource)] 'images'
 			let image = linkedImage(made, shared: shared, platform: platform, name: name, source: source, parts: parts.clone())
 			let what = "the image {name} for {platform.name()}"
@@ -636,9 +646,9 @@ function partSegmentsOf(exe String) returns target.ElfSegments
 	return segments
 end 'partSegmentsOf'
 
-function linuxRunOf(exe String, arguments StringArray, environment StringArray = StringArray.create(0)) returns ProgramOutput
+function imageRunOf(exe String, arguments StringArray, environment StringArray = StringArray.create(0)) returns ProgramOutput
 	return ranProgram(exe, environment: environment, arguments: arguments, what: "foreign images: {exe}")
-end 'linuxRunOf'
+end 'imageRunOf'
 
 // An arm64 instruction starts at a multiple of its bytes, and a jump to another place is another fault.
 let jumpPlaceBytes = 4 as Count
@@ -648,7 +658,7 @@ let jumpPlaceBytes = 4 as Count
 function requireLinuxFault(exe String, action String, address Count) throws TestFailure
 	let isJump = action == "jump"
 	let touched = address and not table.predecessor(jumpPlaceBytes) if isJump and hostTarget().arch == ast.TargetArch.arm64 else address
-	let out = linuxRunOf(exe, arguments: [action.clone(), "{touched:016x}"] as StringArray)
+	let out = imageRunOf(exe, arguments: [action.clone(), "{touched:016x}"] as StringArray)
 	let what = "{action} at {touched:x}: {out.stdout}{out.stderr}"
 	try Expect.isTrue(target.shellExitCodeOf(out.status) != 0, message: what)
 	try Expect.isTrue(out.stderr.startsWith("panic: nil pointer or invalid memory access at rip=0x"), message: what)
@@ -692,7 +702,7 @@ test 'neither a program for Linux nor another role of its image has any memory w
 	let last = table.itemAt(segments, at: table.predecessor(segments.count()))
 	let until = target.sum(last.address, b: last.memoryBytes)
 	for role in ["maps", "reaper"] 'roles'
-		let out = linuxRunOf(exe, arguments: [role.clone()] as StringArray)
+		let out = imageRunOf(exe, arguments: [role.clone()] as StringArray)
 		if out.stderr != "" or target.shellExitCodeOf(out.status) != 0 then panic("foreign images: {role} says {out.stderr}")
 		// The program's own code is there, so these are the maps of a process of the image.
 		if linesWithin(out.stdout, from: programSegmentAt, until: from).count() < staticImageHeaders or not out.stdout.contains(exe) then panic("foreign images: {role} is of no process of the image: {out.stdout}")
@@ -712,8 +722,8 @@ test 'a program whose static libraries Linux does not remove ends before its own
 	let file = FilePath.joinedSpelling(made.path, name: "refusing{sourceExtension}")
 	writeSource(file, text: "{try File.readText(FilePath.init(denialsFile)) otherwise panic("foreign images: {denialsFile} is not read")}{refusingImageSource}")
 	let refusing = compileRuntimeTestAt(file, made: made, name: "refusing", target: hostTarget(), countAllocations: false)
-	let out = linuxRunOf(refusing, arguments: [exe.clone()] as StringArray)
-	let unrefused = linuxRunOf(exe, arguments: StringArray.create(0))
+	let out = imageRunOf(refusing, arguments: [exe.clone()] as StringArray)
+	let unrefused = imageRunOf(exe, arguments: StringArray.create(0))
 	made.ended()
 	Expect.equal(out.stdout, expected: "")
 	Expect.equal(out.stderr, expected: "maxon: Linux refused to remove the memory of the program's static libraries (munmap failed)\n")

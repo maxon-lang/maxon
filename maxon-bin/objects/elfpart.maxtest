@@ -928,45 +928,16 @@ test 'each function of the support archive finds what it calls'
 	end 'machines'
 end 'each function of the support archive finds what it calls'
 
-let damagedElfCopies = 2000 as Count
-
 let elfDamageSeed = 1173 as Count
 
 let damagedElfArchives = ["glue.a", "weak.a", "common.a", "comdat.a", "sets.a", "frames.a", "ctors.a", "old_ctors.a", "asm.a", "legacy.a"]
 
-// Each copy is linked with an object that calls every name that it defines.
 test 'every damaged copy of an ELF archive makes a part or is refused, within what its bytes allow'
 	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
-		let platform = platformOf(machine)
-		let call = callOf(machine)
 		var archives = DamagedFiles.create(0)
 		for name in damagedElfArchives 'archives'
 			archives.push(staticFixture("elf/{elfArchName(machine)}/{name}"))
 		end 'archives'
-		let system = elfSystemIndex(machine)
-		let support = elfSupportLink(machine)
-		var random = table.DamageRandom.seeded(elfDamageSeed)
-		var made = 0 as Count
-		var refused = 0 as Count
-		var outgrown = 0 as Count
-		for i in 0 upto damagedElfCopies 'copies'
-			let copy = bodyDamaged(table.itemAt(archives, at: i mod archives.count()), random: random, platform: platform)
-			let bytes = copy.count()
-			let archive = try readObjectArchive(copy, platform: platform) otherwise 'unread'
-				refused = refused + 1
-				continue 'copies'
-			end 'unread'
-			var functions = ast.StringList.create(0)
-			archive.addDefinedNames(functions)
-			let request = PartRequest.make(["main"], own: [elfLink("asker", objects: [elfCaller("main", calls: functions, number: call)], machine: machine), LinkArchive.make("damaged", archive: archive)], support: support.clone(), system: system.clone(), opensLibraries: i mod 2 == 0, platform: platform)
-			let part = try linkedPart(request, placement: fixedPlacement()) otherwise 'refusal'
-				refused = refused + 1
-				continue 'copies'
-			end 'refusal'
-			made = made + 1
-			if outgrowsFile(part, bytes: bytes) then outgrown = outgrown + 1
-		end 'copies'
-		Expect.equal(outgrown, expected: 0)
-		Expect.equal(made > 200 and refused > 200, expected: true, message: "{made} made and {refused} refused")
+		try expectDamagedParts(archives, platform: platformOf(machine), support: elfSupportLink(machine), system: elfSystemIndex(machine), placement: fixedPlacement(), seed: elfDamageSeed)
 	end 'machines'
 end 'every damaged copy of an ELF archive makes a part or is refused, within what its bytes allow'

@@ -456,8 +456,11 @@ export union ObjectRefusal implements Error
 	damaged(fault target.FieldError)
 	// The symbol map names a name in a member whose own symbols do not have it.
 	staleSymbolMap(member String, name String)
-	// A universal file without a part for the processor of the link, by the processors that it has one for.
-	otherProcessors(held ast.StringList, wanted String)
+	// A universal file without a part for the processor of the link, by the processors that it has one for, and whether one of them is
+	// that processor of another kind.
+	otherProcessors(held ast.StringList, wanted String, ofOtherKind bool)
+	// A universal file, which is of macOS, in a link for another system.
+	universal
 	member(name String, why MemberRefusal)
 
 	// describe says why, as what follows the library's name.
@@ -469,9 +472,27 @@ export union ObjectRefusal implements Error
 			cLibrary gives "it is a whole C library"
 			importLibrary(dlls) gives "it is an import library of {table.shownText(dlls.joined(separator: " "), most: mostShownListBytes)}"
 			damaged(fault) gives "it is damaged: {fault.describe()}"
-			otherProcessors(held, wanted) gives "it is a universal file {"for {table.shownText(held.joined(separator: " and "), most: mostShownListBytes)}" if not held.isEmpty() else "with no part in it"}, and not for {wanted}"
+			otherProcessors(held, wanted, _) gives "it is a universal file {"for {table.shownText(held.joined(separator: " and "), most: mostShownListBytes)}" if not held.isEmpty() else "with no part in it"}, and not for {wanted}"
+			universal gives "it is a universal file, which holds Mach-O objects"
 			staleSymbolMap(member, name) gives "its symbol map names {shownName(name)} in the member {shownName(member)}, which does not define it"
 			member(name, why) gives "its member {shownName(name)} is {why.describe()}"
 		end 'refusal'
 	end 'describe'
+
+	// otherTarget is how a file that is refused whole is another target's, none where nothing says that it is, as
+	// ObjectArchive.otherTarget is of one that is read.
+	function otherTarget() returns Option with OtherTarget
+		return match self 'refusal'
+			universal gives Option.some(OtherTarget.system)
+			otherProcessors(held, _, ofOtherKind) gives Option.some(OtherTarget.processor) if not held.isEmpty() and not ofOtherKind else Option.none
+			notAnArchive or
+			thinArchive or
+			linkerScript or
+			cLibrary or
+			importLibrary or
+			damaged or
+			staleSymbolMap or
+			member gives Option.none
+		end 'refusal'
+	end 'otherTarget'
 end 'ObjectRefusal'

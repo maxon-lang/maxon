@@ -1,0 +1,68 @@
+// The unwinder of macOS finds the frames of a static library's functions, those with a row of the compact form and those with an entry of
+// call frames: C walks its own stack, an exception of C++ is caught past a frame with something to destroy, and C's cleanup runs. Two types whose
+// routines are not the same are each unwound by their own, also where C calls the program back in between.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> the frames of two calls more: 2, without a frame pointer: 2
+//> thrown and caught: 42 2, without a frame pointer: 42
+//> a cleanup: 71, many registers: 8129952415568234691, a routine of the library's own: true
+//> two routines of another library's own: 3 4
+//> with a function of the program's: 14, thrown and caught after it: 72
+
+foreign type Frames has library ["../support/objects/static/macho/frames.a", "/usr/lib/libc++.1.dylib"]
+	foreign function frames_gained() returns CInt
+	foreign function frames_dwarf_gained() returns CInt
+	foreign function frames_caught(value CInt) returns CInt
+	foreign function frames_caught_dwarf(value CInt) returns CInt
+	foreign function frames_released(text String) returns CInt
+	foreign function frames_greatest(n CLong) returns CLong
+	foreign function frames_owned() returns CInt
+end 'Frames'
+
+foreign type Own has library "../support/objects/static/macho/four.a"
+	foreign function four_first(x CLong) returns CLong
+	foreign function four_second(x CLong) returns CLong
+end 'Own'
+
+typealias Step = function(mutates Called, CInt) returns CInt
+
+foreign type Called
+	has library ["../support/objects/static/macho/glue.a", "../support/objects/static/macho/frames.a", "/usr/lib/libc++.1.dylib"]
+
+	foreign function glue_apply(n CInt, f Step) returns CInt
+	foreign function frames_caught(value CInt) returns CInt
+end 'Called'
+
+function unwound(mutates frames Frames) throws ForeignError
+	print("the frames of two calls more: {try frames.frames_gained()}, without a frame pointer: {try frames.frames_dwarf_gained()}\n")
+	print("thrown and caught: {try frames.frames_caught(4)} {try frames.frames_caught(0)}, without a frame pointer: {try frames.frames_caught_dwarf(4)}\n")
+	print("a cleanup: {try frames.frames_released("seven..")}, many registers: {try frames.frames_greatest(3)}, a routine of the library's own: {(try frames.frames_owned()) > 0}\n")
+end 'unwound'
+
+function ownText(mutates own Own) returns String throws ForeignError
+	return "{try own.four_first(3)} {try own.four_second(4)}"
+end 'ownText'
+
+function calledText(mutates library Called) returns String throws ForeignError
+	let squares = try library.glue_apply(4, f: function(mutates within Called, x CInt) gives squareThrough(within, x: x))
+	return "{squares}, thrown and caught after it: {try library.frames_caught(7)}"
+end 'calledText'
+
+// squareThrough is the square of x, after C has thrown and caught in a call that the program makes of it while C waits for the program.
+function squareThrough(mutates library Called, x CInt) returns CInt
+	if (try library.frames_caught(x) otherwise 0) != (2 if x == 0 else x * 10 + 2) then return -1000
+	return try (x * x) as CInt otherwise -1000
+end 'squareThrough'
+
+function main() returns ExitCode
+	var frames = try Frames.open() otherwise panic("frames.a did not open")
+	try unwound(frames) otherwise panic("frames.a was not called")
+	var own = try Own.open() otherwise panic("four.a did not open")
+	print("two routines of another library's own: {try ownText(own) otherwise panic("four.a was not called")}\n")
+	own.close()
+	frames.close()
+	var called = try Called.open() otherwise panic("glue.a and frames.a did not open")
+	print("with a function of the program's: {try calledText(called) otherwise panic("glue.a and frames.a were not called")}\n")
+	called.close()
+	return 0
+end 'main'

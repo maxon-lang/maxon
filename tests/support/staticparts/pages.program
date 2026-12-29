@@ -1,0 +1,92 @@
+// An input of maxon-bin/driver's tests of static libraries on macOS (foreignpartsserved.maxtest), which compile it as a test of the runtime.
+//
+// What a worker on macOS does to the pages of parts, done to pages of the program's own by a table of a part that it writes itself: with no argument
+// all that ends well, and with one a touch of a closed page, which must end the program, also after it asked for the page as a copy to write, as it
+// does with a second argument.
+
+let pageBytes = macosPageBytes
+
+// The pages in the order of the table's segments: code, constants, constants with addresses and data.
+let segments = 4 as Count
+
+let tableBytes = partTablePersonalitiesOffset + foreignPersonalities * wordBytes
+
+// Where the constants with addresses hold the address of a personality routine, and what the test takes for it.
+let routineWord = 8 as Count
+
+let routine = 0x123456789 as Count
+
+let noAnswer = 0 as Count
+
+// madeTable writes a table whose image starts at an address, each segment a page of its own.
+function madeTable(table Count, image Count)
+	for at in 0 upto tableBytes / wordBytes 'words'
+		__Raw.storeWord(table, offset: at * wordBytes, value: 0)
+	end 'words'
+	__Raw.storeWord(table, offset: partTableStartOffset, value: __Raw.wrappingSub(table, right: image))
+	for i in 0 upto segments 'segments'
+		let segment = partTableSegmentsOffset + i * partSegmentBytes
+		__Raw.storeWord(table, offset: segment, value: i * pageBytes)
+		__Raw.storeWord(table, offset: segment + wordBytes, value: pageBytes - wordBytes)
+	end 'segments'
+	__Raw.storeWord(table, offset: partTablePersonalitiesOffset, value: 2 * pageBytes + routineWord)
+end 'madeTable'
+
+// protections is what macOS answers as a segment is to be readable, and as it is to be writable too: 0 or its error.
+function protections(table Count, segment Count) returns String
+	var readable as Count
+	_ = segmentProtected(table, segment: segment, protection: macosProtRead, error: readable)
+	var writable as Count
+	_ = segmentProtected(table, segment: segment, protection: macosProtReadWrite, error: writable)
+	return "{readable} {writable}"
+end 'protections'
+
+// refusalOf is what the reply says of a refusal: its status, its error and its reason.
+function refusalOf(view Count, areaEnd Count) returns String
+	let text = stringOfBytes(__Raw.wrappingAdd(view, right: __Raw.wrappingAdd(foreignAreaOffset, right: areaEnd)), length: wordAt(view, offset: foreignTextBytesOffset))
+	return "{wordAt(view, offset: foreignResultOffset) == foreignNotStarted} {wordAt(view, offset: foreignReplyErrorOffset)} {text}"
+end 'refusalOf'
+
+// askedForCopy asks macOS for the page of an address as a private copy to write, and says that macOS gave it. It gives one of a closed page too, and
+// the page stays closed.
+function askedForCopy(address Count)
+	let given = machResult(__Raw.callImport5("mach_vm_protect", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: address / macosPageBytes * macosPageBytes, arg3: macosPageBytes, arg4: protectCurrent, arg5: macosVmProtWrite or macosVmProtCopy))
+	print("given a copy {given == machSuccessCode}\n")
+end 'askedForCopy'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let action = try args.get(1) otherwise ""
+	let table = __Raw.frameBuffer(tableBytes)
+	let image = mappedPages(nullPointer, bytes: segments * pageBytes, protection: macosProtReadWrite, flags: macosMapAnonPrivate)
+	if failed(image) then panic("no pages")
+	madeTable(table, image: image)
+	if action != "" 'closed'
+		let page = segmentStart(table, segment: partData)
+		var error as Count
+		if not segmentClosed(table, segment: partData, error: error) then panic("macOS does not close the page")
+		if args.count() > 2 then askedForCopy(page)
+		if action == "read" then print("{__Raw.loadByte(page, offset: 0)}\n")
+		if action == "write" then __Raw.storeByte(page, offset: 0, value: 0)
+		if action == "jump" then print("{__Raw.callCode1(page, arg1: 0)}\n")
+		print("not ended\n")
+		return 0
+	end 'closed'
+	var error as Count
+	print("closed {segmentClosed(table, segment: partData, error: error)}, then {protections(table, segment: partData)}\n")
+	// The words that a refusal is told by, and no more of a worker.
+	let view = allocUncounted(foreignAreaOffset + pageBytes)
+	let served = allocUncounted(pageBytes)
+	let serving = allocUncounted(pageBytes)
+	__Raw.storeWord(served, offset: servedView, value: view)
+	__Raw.storeWord(serving, offset: servingEnd, value: noAnswer)
+	let constants = segmentStart(table, segment: partAddressedConstants)
+	print("opened {partOpened(served, serving: serving, table: table)}")
+	__Raw.storeWord(constants, offset: routineWord, value: routine)
+	print(", sealed {partSealed(served, serving: serving, table: table)}, then {protections(table, segment: partAddressedConstants)}, and holds {wordAt(constants, offset: routineWord) == routine}\n")
+	let named = __Raw.foreignPersonalitiesAddress()
+	print("personality routines: named {wordAt(named, offset: 0) == routine}, none {wordAt(named, offset: wordBytes)}\n")
+	print("opened again {partOpened(served, serving: serving, table: table)}: {refusalOf(view, areaEnd: noAnswer)}\n")
+	print("others kept {otherPartsKept(served, serving: serving, kept: table)}: {refusalOf(view, areaEnd: noAnswer)}\n")
+	return 0
+end 'main'

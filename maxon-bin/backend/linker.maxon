@@ -570,7 +570,7 @@ end 'LinkUnits'
 // symbolMapText), with describesLines the lines of its code (describeLines), and with describes its parts (describeParts).
 // Each of foreignParts is placed in the image (placeParts).
 function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, platform ast.Target, stamp ImageStamp, mutates shares table.Shares, mapsSymbols bool, describesLines bool, describes bool, countsCopies bool, consumes foreignParts ForeignParts = ForeignParts.create(0)) returns Linked
-	let holdsParts = partPageOf(ast.imageFormatOf(platform.system)).isSome()
+	let holdsParts = not platform.isWasm()
 	if foreignParts.count() > 0 and not holdsParts then panic("link: a part of a static library in an image for {platform.name()}, which holds none")
 	var units = laid
 	var copies = InstanceCopies.make(countsCopies)
@@ -603,27 +603,21 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
+	let format = ast.imageFormatOf(platform.system)
 	defineMade(symbols, defined: defined, id: codeMap, kind: LinkTargetKind.linkCodeMap, rt: ir.Rt.rtCodeMap)
 	defineMade(symbols, defined: defined, id: waitNames, kind: LinkTargetKind.linkWaitNames, rt: ir.Rt.rtWaitNames)
 	defineMade(symbols, defined: defined, id: codeStart, kind: LinkTargetKind.linkCodeStart, rt: ir.Rt.rtCodeStart)
 	defineMade(symbols, defined: defined, id: codeEnd, kind: LinkTargetKind.linkCodeEnd, rt: ir.Rt.rtCodeEnd)
 	defineMade(symbols, defined: defined, id: traceFacts, kind: LinkTargetKind.linkTraceFacts, rt: ir.Rt.rtTraceFacts)
 	defineMade(symbols, defined: defined, id: foreignFunctions, kind: LinkTargetKind.linkForeignFunctions, rt: ir.Rt.rtForeignFunctionsTable)
-	if ast.imageFormatOf(platform.system) == ast.ImageFormat.elf 'bound'
-		defineMade(symbols, defined: defined, id: importWords, kind: LinkTargetKind.linkImportWords, rt: ir.Rt.rtForeignImports)
-		// No other image has a range to name.
-		if foreignParts.count() > 0 'range'
-			defineMade(symbols, defined: defined, id: partsStart, kind: LinkTargetKind.linkForeignPartsStart, rt: ir.Rt.rtForeignPartsStart)
-			defineMade(symbols, defined: defined, id: partsEnd, kind: LinkTargetKind.linkForeignPartsEnd, rt: ir.Rt.rtForeignPartsEnd)
-		end 'range'
-	end 'bound'
-	if hasForeignRole(platform.system) 'role'
-		defineMade(symbols, defined: defined, id: foreignRoleStubs, kind: LinkTargetKind.linkForeignRoleStubs, rt: ir.Rt.rtForeignRoleStubs)
-	end 'role'
-	if ast.imageFormatOf(platform.system) == ast.ImageFormat.machO 'late'
-		defineMade(symbols, defined: defined, id: lateFunctions, kind: LinkTargetKind.linkLateFunctions, rt: ir.Rt.rtLateFunctions)
-	end 'late'
-	if holdsParts then defineMade(symbols, defined: defined, id: partTables, kind: LinkTargetKind.linkForeignPartTables, rt: ir.Rt.rtForeignPartTables)
+	defineMade(symbols, defined: defined, id: partTables, kind: LinkTargetKind.linkForeignPartTables, rt: ir.Rt.rtForeignPartTables, isMade: holdsParts)
+	defineMade(symbols, defined: defined, id: importWords, kind: LinkTargetKind.linkImportWords, rt: ir.Rt.rtForeignImports, isMade: format == ast.ImageFormat.elf)
+	defineMade(symbols, defined: defined, id: foreignRoleStubs, kind: LinkTargetKind.linkForeignRoleStubs, rt: ir.Rt.rtForeignRoleStubs, isMade: hasForeignRole(platform.system))
+	defineMade(symbols, defined: defined, id: lateFunctions, kind: LinkTargetKind.linkLateFunctions, rt: ir.Rt.rtLateFunctions, isMade: format == ast.ImageFormat.machO)
+	// An image without a part has no range to name, and the entry of a PE closes each part by its table.
+	let hasRange = foreignParts.count() > 0 and format != ast.ImageFormat.pe
+	defineMade(symbols, defined: defined, id: partsStart, kind: LinkTargetKind.linkForeignPartsStart, rt: ir.Rt.rtForeignPartsStart, isMade: hasRange)
+	defineMade(symbols, defined: defined, id: partsEnd, kind: LinkTargetKind.linkForeignPartsEnd, rt: ir.Rt.rtForeignPartsEnd, isMade: hasRange)
 	let start = codeTarget(symbols, defined: defined, symbol: entry)
 	let settled = substitute(defined, symbols: symbols, substitutes: choice.settled)
 	let saved = substitute(defined, symbols: symbols, substitutes: choice.substitutes)
@@ -660,7 +654,9 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		end 'again'
 	end 'choose'
 	// Marked once the scheduler and the options are chosen, so that a root changes nothing of what the program links but adds to it.
-	let roots = choice.roots.clone() if scheduled else ast.StringList.create(0)
+	var roots = choice.roots.clone() if scheduled else ast.StringList.create(0)
+	let personalities = mostPersonalitiesOf(foreignParts)
+	if personalities > 0 then roots.push(ir.rtSymbol(ir.Rt.rtForeignPersonalities))
 	markRoots(links, units: units, symbols: symbols, defined: defined, roots: roots, refusals: refusals)
 	if platform.isWasm() and scheduled then refusals.note("the program reaches the scheduler, whose green threads switch stacks by rt.stackSwitch, which the runtime of {platform.name()} has no implementation of")
 	if refusals.any() then return Linked.refusing(refusals.texts.clone(), copies: copies, format: ast.imageFormatOf(platform.system))
@@ -725,13 +721,20 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let roleAt = target.alignUp(constSize, alignment: linkDataAlignment)
 	if roleWanted then constSize = try roleAt + WorkerImport.allCases.count() * wordBytes otherwise panic("link: data past memory")
 	let partsAt = target.alignUp(constSize, alignment: linkDataAlignment)
+	let frames = imageFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code, parts: foreignParts)
 	var partRooms = SectionRooms.create(0)
+	var partUnwinds = Option.none as Option with PartUnwinds
 	if foreignParts.count() > 0 'libraries'
 		let shapes = shapesOf(foreignParts)
-		let pageBytes = partPageBytes(ast.imageFormatOf(platform.system))
+		let pageBytes = target.segmentPageBytes(ast.imageFormatOf(platform.system))
 		let past = firstPartPast(shapes, most: objects.partMostBytes, pageBytes: pageBytes)
 		if past.isSome() then return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: past.unwrap()).owner.clone(), why: objects.PartRefusal.tooLarge), copies: copies, format: ast.imageFormatOf(platform.system))
 		partRooms = roomsOf(shapes, pageBytes: pageBytes)
+		if ast.imageFormatOf(platform.system) == ast.ImageFormat.machO 'unwinds'
+			let framesPast = firstFramesPast(callFrameSizesOf(foreignParts), frames: frames)
+			if framesPast.isSome() then return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: framesPast.unwrap()).owner.clone(), why: objects.PartRefusal.callFramesTooLarge), copies: copies, format: ast.ImageFormat.machO)
+			partUnwinds = Option.some(PartUnwinds.of(foreignParts, personalities: personalityPlaces(links, symbols: symbols, defined: defined, count: personalities)))
+		end 'unwinds'
 	end 'libraries'
 	// With no part the room is the word of zero alone, for code that names the tables.
 	if foreignParts.count() > 0 or namedByLiveCode(links, id: partTables) 'tables'
@@ -740,8 +743,9 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let live = livePointers(links, units: units, defined: defined)
 	let positions = dataPositions(links, live: live)
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
-	var imageLayout = ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), signalTrampoline: trampoline, frames: imageFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code, parts: foreignParts))
+	var imageLayout = ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), signalTrampoline: trampoline, frames: frames)
 	imageLayout.partRooms = partRooms.clone()
+	imageLayout.partUnwinds = partUnwinds
 	var image = buildImage(platform, layout: imageLayout, imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
 	var parts = ImageParts.make(ByteArray.create(constSize), data: ByteArray.create(dataSize))
@@ -1026,6 +1030,11 @@ end 'markAgain'
 
 function markRoots(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, roots ast.StringList, mutates refusals LinkRefusals)
 	for root in roots 'roots'
+		if root == ir.rtSymbol(ir.Rt.rtForeignPersonalities) 'words'
+			let words = personalityWords(symbols, defined: defined)
+			try (try links.get(words.unit) otherwise panic("links: index out of range")).liveData.set(words.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
+			continue 'roots'
+		end 'words'
 		markLive(links, units: units, symbols: symbols, defined: defined, start: codeTarget(symbols, defined: defined, symbol: root), refusals: refusals)
 	end 'roots'
 end 'markRoots'
@@ -1233,8 +1242,9 @@ function liveNamedCode(links LinkUnitList, units LinkUnits, defined LinkTargetLi
 	return named
 end 'liveNamedCode'
 
-// defineMade defines an entry of the runtime whose place the link itself makes, in no unit.
-function defineMade(mutates symbols SymbolIds, mutates defined LinkTargetList, id Count, kind LinkTargetKind, rt ir.Rt)
+// defineMade defines an entry of the runtime whose place the link itself makes, in no unit, where the image is one that has it.
+function defineMade(mutates symbols SymbolIds, mutates defined LinkTargetList, id Count, kind LinkTargetKind, rt ir.Rt, isMade bool = true)
+	if not isMade then return
 	try defined.set(id, value: LinkTarget.make(kind, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: id, symbol: ir.rtSymbol(rt), repeatable: false)
 end 'defineMade'
@@ -1259,6 +1269,25 @@ function codeTarget(symbols SymbolIds, defined LinkTargetList, symbol String) re
 	if t.kind != LinkTargetKind.linkCode then panic("link: no unit defines the code of {symbol}")
 	return t
 end 'codeTarget'
+
+// personalityWords is where the runtime has the words of the personality routines of a part, which hold no address in the file.
+function personalityWords(symbols SymbolIds, defined LinkTargetList) returns LinkTarget
+	let t = (try defined.get(lookupSymbol(symbols, symbol: ir.rtSymbol(ir.Rt.rtForeignPersonalities))) otherwise panic("defined: index out of range")).clone()
+	if t.kind != LinkTargetKind.linkData then panic("link: the code of a static library unwinds by personality routines, and the program has no {ir.rtSymbol(ir.Rt.rtForeignPersonalities)} for them")
+	return t
+end 'personalityWords'
+
+// personalityPlaces are where in the image's data so many of those words are.
+function personalityPlaces(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, count Count) returns project.CountList
+	var places = project.CountList.create(0)
+	if count == 0 then return places
+	let words = personalityWords(symbols, defined: defined)
+	let first = pieceDataOffset(linkAt(links, i: words.unit), piece: words.part, offset: words.offset)
+	for i in 0 upto count 'words'
+		places.push(target.sum(first, b: target.product(i, b: wordBytes)))
+	end 'words'
+	return places
+end 'personalityPlaces'
 
 function reachCode(mutates links LinkUnitList, mutates work LiveSectionList, unit Count, part Count)
 	if (try links.get(unit) otherwise panic("links: index out of range")).liveCodeAt(part) then return
@@ -1382,8 +1411,8 @@ function slotFrames(links LinkUnitList, symbols SymbolIds, defined LinkTargetLis
 	end 'slots'
 end 'slotFrames'
 
-// imageFrames is slotFrames, in an ELF image with parts a table with room for their rows, whether C calls the program or not. A Mach-O has no such table:
-// what its unwinder reads of a part is the part's own.
+// imageFrames is slotFrames, in an ELF image with parts a table with room for their rows, whether C calls the program or not. A Mach-O has
+// the rows of its parts in a table of another form (machounwind.maxon).
 function imageFrames(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, platform ast.Target, codeBytes Count, parts ForeignParts) returns Option with FrameTable
 	let slots = slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: codeBytes)
 	if parts.isEmpty() or ast.imageFormatOf(platform.system) != ast.ImageFormat.elf then return slots

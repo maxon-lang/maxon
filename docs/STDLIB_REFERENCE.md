@@ -7934,7 +7934,7 @@ function main() returns ExitCode
 	let log = "ok\nWARN: slow\nERROR: disk\n".toByteArray()
 	let wanted = ByteNeedles.of(ByteNeedleList from ["ERROR".toByteArray(), "WARN".toByteArray()])
 	let first = try wanted.find(log) otherwise return 1
-	let lineStart = try ByteSearch.findLastByte(0x0A, within: log, before: first) otherwise return 2
+	let lineStart = try ByteSearch.findLastByte(0x0A, within: log, before: first as Count) otherwise return 2
 	print("{first}, after the line end at {lineStart}, of {ByteSearch.countByte(0x0A, within: log)} lines\n")
 	return 0
 end 'main'
@@ -7954,7 +7954,7 @@ end 'main'
 function main() returns ExitCode
 	let log = "ok\nerror: disk\nok\nerror: net\n".toByteArray()
 	let first = try ByteSearch.find("error".toByteArray(), within: log) otherwise return 1
-	let lineEnd = try ByteSearch.findByte(0x0A, within: log, from: first) otherwise return 2
+	let lineEnd = try ByteSearch.findByte(0x0A, within: log, from: first as Count) otherwise return 2
 	print("{first} to {lineEnd}\n")
 	let none = try ByteSearch.find("fatal".toByteArray(), within: log) otherwise (e) 'absent'
 		print("{e}\n")
@@ -11858,7 +11858,7 @@ end 'app'
 |-------|------|-------------|
 | `name` | `String` | The name of the foreign type. |
 | `header` | `String` | The C header that declares the functions. It is a path, and is not searched for in `includes`. |
-| `library` | `String` | The library's file, which decides what is declared and gives the name that `has library` takes: a DLL, an import library, an ELF shared object or a Mach-O dynamic library or `.tbd`, or, for `x64-windows`, `x64-linux` and `arm64-linux`, a static library, which `has library` takes by its path from the directory of `output`. |
+| `library` | `String` | The library's file, which decides what is declared and gives the name that `has library` takes: a DLL, an import library, an ELF shared object or a Mach-O dynamic library or `.tbd`, or a static library, which `has library` takes by its path from the directory of `output`. |
 | `output` | `String` | The `.maxon` file of the declarations. |
 | `only` | `StringArray` | Patterns of C names, where `*` is any run of characters: only the functions that one gives are declared, and of the constants of the headers that `header` includes [only those asked for](CLI_REFERENCE.md#what-only-asks-for). Empty for every function and constant that can be written. |
 | `includes` | `StringArray` | Directories to search for the headers that `header` includes. |

@@ -1,0 +1,243 @@
+// An input of maxon-bin/driver's tests of static libraries on macOS (foreignpartsserved.maxtest), which compile it as a test of the runtime.
+//
+// What the worker of a type with a static library does on macOS: partNames are the types that have one, in their order here.
+
+let partNames = ["Glue", "Starts", "Frames", "Four"]
+
+typealias Real = float(f64.min to f64.max) implements CDouble
+
+typealias Step = function(mutates Frames, CInt) returns CInt
+
+foreign type Glue has library ["/usr/lib/libSystem.B.dylib", "glue.a", "asm.a", "atomics.a", "available.a", "blocks.a", "common.a", "complex.a", "cxx.a", "private.a", "weak.a"]
+	foreign function glue_sort(n CInt) returns CInt
+	foreign function glue_switch(k CInt, x CInt) returns CInt
+	foreign function glue_word_length(i CInt) returns CInt
+	foreign function glue_errno(text String) returns CInt
+	foreign function glue_names_are_own() returns CInt
+	foreign function glue_step(by CInt)
+	foreign function glue_cells() returns CLong
+	foreign function glue_far(value CInt) returns CInt
+	foreign function glue_scale(x Real) returns Real
+	foreign function glue_through_more(n CInt) returns CInt
+	foreign function glue_total(text String) returns CLong
+	foreign function asm_calls(x CLong) returns CLong
+	foreign function asm_cells_sum() returns CLong
+	foreign function asm_indirect() returns CLong
+	foreign function asm_after() returns CInt
+	foreign function asm_flat_after(x CLong) returns CLong
+	foreign function asm_pi() returns Real
+	foreign function atomics_ordered(start CLong, by CLong) returns CLong
+	foreign function atomics_ordered_outline(start CLong, by CLong) returns CLong
+	foreign function atomics_pair_outline(start CLong, by CLong) returns CLong
+	foreign function available_on_13() returns CInt
+	foreign function available_on_99() returns CInt
+	foreign function blocks_captured(by CInt) returns CInt
+	foreign function blocks_once() returns CInt
+	foreign function blocks_sorted(n CInt) returns CInt
+	foreign function common_fill(value CInt) returns CInt
+	foreign function common_value() returns CInt
+	foreign function common_is_aligned() returns CInt
+	foreign function complex_quotient(a Real, b Real, c Real, d Real, part CInt) returns Real
+	foreign function cxx_twice(value CInt) returns CInt
+	foreign function cxx_tickets() returns CInt
+	foreign function cxx_area(edge CInt) returns CInt
+	foreign function cxx_shared() returns CInt
+	foreign function private_total(value CInt) returns CInt
+	foreign function weak_absent() returns CInt
+	foreign function weak_call_guarded(x CInt) returns CInt
+	foreign function weak_length(text String) returns CInt
+	foreign function weak_chosen() returns CInt
+	foreign function _dyld_get_image_header(index CUint) returns CSize
+	foreign function strnlen(place CSize, most CSize) returns CSize
+	foreign function memset(place CSize, byte CInt, count CSize) returns CSize
+	foreign function bsearch(key CSize, base CSize, count CSize, width CSize, compare CSize) returns CSize
+end 'Glue'
+
+foreign type Starts has library ["/usr/lib/libSystem.B.dylib", "ctors_a.a", "ctors_b.a"]
+	foreign function ctors_order() returns CLong
+	foreign function ctors_arguments() returns CInt
+	foreign function ctors_more() returns CInt
+	foreign function ctors_b() returns CInt
+end 'Starts'
+
+foreign type Frames has library ["/usr/lib/libc++.1.dylib", "/usr/lib/libSystem.B.dylib", "frames.a", "glue.a"]
+	foreign function frames_depth() returns CInt
+	foreign function frames_gained() returns CInt
+	foreign function frames_dwarf_gained() returns CInt
+	foreign function frames_greatest(n CLong) returns CLong
+	foreign function frames_released(text String) returns CInt
+	foreign function frames_caught(value CInt) returns CInt
+	foreign function frames_caught_dwarf(value CInt) returns CInt
+	foreign function frames_owned() returns CInt
+	foreign function glue_apply(n CInt, step Step) returns CInt
+end 'Frames'
+
+foreign type Four has library ["/usr/lib/libc++.1.dylib", "/usr/lib/libSystem.B.dylib", "four.a"]
+	foreign function four_released(text String) returns CInt
+	foreign function frames_caught_four(value CInt) returns CInt
+end 'Four'
+
+foreign type Without has library "/usr/lib/libSystem.B.dylib"
+	foreign function _dyld_get_image_header(index CUint) returns CSize
+	foreign function strnlen(place CSize, most CSize) returns CSize
+	foreign function memset(place CSize, byte CInt, count CSize) returns CSize
+	foreign function bsearch(key CSize, base CSize, count CSize, width CSize, compare CSize) returns CSize
+end 'Without'
+
+interface Touches
+	function _dyld_get_image_header(mutates self, index CUint) returns CSize throws ForeignError
+	function strnlen(mutates self, place CSize, most CSize) returns CSize throws ForeignError
+	function memset(mutates self, place CSize, byte CInt, count CSize) returns CSize throws ForeignError
+	function bsearch(mutates self, key CSize, base CSize, count CSize, width CSize, compare CSize) returns CSize throws ForeignError
+end 'Touches'
+
+extension Glue implements Touches
+end 'Glue'
+
+extension Without implements Touches
+end 'Without'
+
+enum Touch
+	read
+	write
+	jump
+end 'Touch'
+
+// touched touches a place of the image, which macOS has put elsewhere in each process.
+function touched(mutates worker Worker, touch Touch, place Count) uses Worker returns CSize throws ForeignError where Worker implements Touches
+	let at = __Raw.wrappingAdd(try worker._dyld_get_image_header(0) as Count, right: place) as CSize
+	return match touch 'touch'
+		read gives try worker.strnlen(at, most: 1)
+		write gives try worker.memset(at, byte: 0, count: 1)
+		// C calls the last argument as the function that compares, whose first instruction is at a multiple of its bytes.
+		jump gives try worker.bsearch(at, base: at, count: 1, width: 1, compare: __Raw.wrappingSub(at as Count, right: at mod 4) as CSize)
+	end 'touch'
+end 'touched'
+
+// touchSeen is the signal that a worker dies of as it touches a place, or a dash.
+function touchSeen(mutates worker Worker, touch Touch, place Count) uses Worker returns String where Worker implements Touches
+	_ = try touched(worker, touch: touch, place: place) otherwise (e) 'fell'
+		return match e 'how'
+			crashed(code) gives "{code}"
+			default panic("a touch failed: {e}")
+		end 'how'
+	end 'fell'
+	return "-"
+end 'touchSeen'
+
+typealias Toucher = function(Touch, Count) returns String
+
+function glueTouched(touch Touch, place Count) returns String
+	var glue = try Glue.open() otherwise panic("Glue does not open to touch")
+	let seen = touchSeen(glue, touch: touch, place: place)
+	glue.close()
+	return seen
+end 'glueTouched'
+
+function withoutTouched(touch Touch, place Count) returns String
+	var without = try Without.open() otherwise panic("Without does not open to touch")
+	let seen = touchSeen(without, touch: touch, place: place)
+	without.close()
+	return seen
+end 'withoutTouched'
+
+// partsTouched is what the workers of a type see of the first and the last byte of each segment that has any, each touched by a worker of its own.
+function partsTouched(touches Toucher, touch Touch) returns String
+	var seen = ""
+	var table = __Raw.foreignPartTablesAddress()
+	for name in partNames 'parts'
+		seen = "{seen} {name}"
+		var segment = partTableSegmentsOffset
+		while segment != partSegmentsEnd 'segments'
+			let bytes = segmentBytes(table, segment: segment)
+			if bytes != 0 'held'
+				let first = wordAt(table, offset: segment)
+				seen = "{seen} {touches(touch, first)}/{touches(touch, __Raw.wrappingAdd(first, right: bytes - 1))}"
+			end 'held'
+			segment = __Raw.wrappingAdd(segment, right: partSegmentBytes)
+		end 'segments'
+		table = __Raw.wrappingAdd(table, right: wordAt(table, offset: partTableBytesOffset))
+	end 'parts'
+	return seen
+end 'partsTouched'
+
+function stepped(mutates frames Frames, n CInt) returns CInt
+	let caught = try frames.frames_caught(n) otherwise return -1
+	let caughtByEntry = try frames.frames_caught_dwarf(n) otherwise return -1
+	let gained = try frames.frames_gained() otherwise return -1
+	return try caught * 100 + caughtByEntry + gained otherwise return -1
+end 'stepped'
+
+// depthWithin is how many frames C's unwinder finds in a call that the program makes while C waits for the program.
+function depthWithin(mutates frames Frames, _ CInt) returns CInt
+	return try frames.frames_depth() otherwise 0
+end 'depthWithin'
+
+function glueUsed(mutates glue Glue) throws ForeignError
+	print("sorted {try glue.glue_sort(5)}, switched {try glue.glue_switch(0, x: 8)} {try glue.glue_switch(4, x: 3)} {try glue.glue_switch(6, x: -2)}, by a table {try glue.glue_word_length(3)}\n")
+	print("errno {try glue.glue_errno("99999999999999999999")} {try glue.glue_errno("12")}, addresses in tables are the names' own {try glue.glue_names_are_own()}\n")
+	try glue.glue_step(2)
+	print("data {try glue.glue_cells()} {try glue.glue_far(4)}, scaled {try glue.glue_scale(2.0) > 1.0e299}, members {try glue.glue_through_more(4)} {try glue.glue_total("1 2 3")}\n")
+	print("asm {try glue.asm_calls(4)} {try glue.asm_cells_sum()} {try glue.asm_indirect()} {try glue.asm_after()} {try glue.asm_flat_after(6)} {try glue.asm_pi()}\n")
+	print("atomics {try glue.atomics_ordered(100, by: 7)} {try glue.atomics_ordered_outline(100, by: 7)} {try glue.atomics_pair_outline(5, by: 6)}\n")
+	print("available {try glue.available_on_13()} {try glue.available_on_99()}, blocks {try glue.blocks_captured(4)} {try glue.blocks_once()} {try glue.blocks_once()} {try glue.blocks_sorted(9)}\n")
+	print("common {try glue.common_fill(9)} {try glue.common_value()} {try glue.common_is_aligned()}, complex {try glue.complex_quotient(1.0, b: 2.0, c: 3.0, d: 4.0, part: 0)}\n")
+	print("templates {try glue.cxx_twice(4)} {try glue.cxx_tickets()} {try glue.cxx_area(4)} {try glue.cxx_area(-4)} {try glue.cxx_shared()}, hidden {try glue.private_total(3)}\n")
+	print("weak {try glue.weak_absent()} {try glue.weak_call_guarded(5)} {try glue.weak_length("four")} {try glue.weak_chosen()}\n")
+end 'glueUsed'
+
+function framesUsed(mutates frames Frames) throws ForeignError
+	print("frames {try frames.frames_gained()} {try frames.frames_dwarf_gained()} {try frames.frames_owned() > 0} {try frames.frames_greatest(10)}\n")
+	print("released {try frames.frames_released("four")}, caught {try frames.frames_caught(5)} {try frames.frames_caught_dwarf(6)} {try frames.frames_caught(0)}\n")
+	print("the program called back {try frames.glue_apply(4, step: stepped)}\n")
+	// The walk goes past a frame of the program's by its row alone, and would else end below the call that C waits in.
+	print("past the program's own frames {try frames.glue_apply(1, step: depthWithin) > (try frames.frames_depth())}\n")
+end 'framesUsed'
+
+function fourUsed(mutates four Four) throws ForeignError
+	print("of another type {try four.four_released("three")} {try four.frames_caught_four(7)}\n")
+end 'fourUsed'
+
+function said(error ForeignOpenError) returns String
+	return match error 'error'
+		libraryNotFound(name, reason) gives "no library {name}: {reason}"
+		symbolNotFound(name) gives "no function {name}"
+		workerNotStarted(reason) gives "no worker: {reason}"
+	end 'error'
+end 'said'
+
+function main() returns ExitCode
+	var glue = try Glue.open() otherwise (e) 'closed'
+		panic("Glue does not open: {said(e)}")
+	end 'closed'
+	try glueUsed(glue) otherwise (e) 'failed'
+		panic("Glue fails: {e}")
+	end 'failed'
+	var starts = try Starts.open() otherwise (e) 'stopped'
+		panic("Starts does not open: {said(e)}")
+	end 'stopped'
+	print("started {try starts.ctors_order() otherwise -1}, arguments {try starts.ctors_arguments() otherwise -1}, members {try starts.ctors_more() otherwise -1} {try starts.ctors_b() otherwise -1}\n")
+	var frames = try Frames.open() otherwise (e) 'lost'
+		panic("Frames does not open: {said(e)}")
+	end 'lost'
+	try framesUsed(frames) otherwise (e) 'thrown'
+		panic("Frames fails: {e}")
+	end 'thrown'
+	var four = try Four.open() otherwise (e) 'missed'
+		panic("Four does not open: {said(e)}")
+	end 'missed'
+	try fourUsed(four) otherwise (e) 'raised'
+		panic("Four fails: {e}")
+	end 'raised'
+	four.close()
+	frames.close()
+	glue.close()
+	print("closing\n")
+	starts.close()
+	print("closed\n")
+	for touch in Touch.allCases 'touches'
+		print("{touch.name}: Glue{partsTouched(glueTouched, touch: touch)}\n")
+		print("{touch.name}: Without{partsTouched(withoutTouched, touch: touch)}\n")
+	end 'touches'
+	return 0
+end 'main'

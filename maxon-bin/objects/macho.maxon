@@ -35,8 +35,20 @@ let machoCpuKindMask = 0x00FFFFFF as Count
 
 let machoCpuSignedPointers = 2 as Count
 
-// The kinds of arm64 whose code and pointers are those of the target: any, and version 8.
+// The kinds of arm64 whose code and pointers are those of the target: any, and version 8. A link takes the part of a universal
+// file for the first of them that has one, as ld does.
 let machoCpuPlainKinds = [0 as Count, 1]
+
+// That of x64: any. The other is of processors that not every x64 one is.
+let machoCpuPlainKindsX64 = [3 as Count]
+
+function plainKindsOf(arch ast.TargetArch) returns table.Places
+	return match arch 'arch'
+		arm64 gives machoCpuPlainKinds.clone()
+		x64 gives machoCpuPlainKindsX64.clone()
+		wasm32 gives panic("objects: a Mach-O file for wasm32")
+	end 'arch'
+end 'plainKindsOf'
 
 // MachoHeader is what the header of a 64-bit little-endian Mach-O file says it is.
 type MachoHeader
@@ -67,11 +79,12 @@ function hasSignedPointers(cpuType Count, cpuSubtype Count) returns bool
 	return cpuType == target.machoCpuArm64 and (cpuSubtype and machoCpuKindMask) == machoCpuSignedPointers
 end 'hasSignedPointers'
 
-// machoProcessorText is the processor of a Mach-O file as Apple's tools name it.
+// machoProcessorText is the processor of a Mach-O file as Apple's tools name it, or by the number of a kind that is not known.
 function machoProcessorText(cpuType Count, cpuSubtype Count) returns String
 	if hasSignedPointers(cpuType, cpuSubtype: cpuSubtype) then return "arm64e"
+	let kind = cpuSubtype and machoCpuKindMask
 	return match machoProcessorOf(cpuType) 'processor'
-		targeted(arch) gives "x86_64" if arch == ast.TargetArch.x64 else ast.archName(arch)
+		targeted(arch) gives "{"x86_64" if arch == ast.TargetArch.x64 else ast.archName(arch)}{"" if plainKindsOf(arch).contains(kind) else " of the kind {kind}"}"
 		other(called) gives called.clone()
 	end 'processor'
 end 'machoProcessorText'
@@ -85,6 +98,10 @@ type MachoSlice
 	static function make(cpuType Count, cpuSubtype Count, consumes span target.FileSpan) returns MachoSlice
 		return MachoSlice{cpuType: cpuType, cpuSubtype: cpuSubtype, span: span}
 	end 'make'
+
+	function kind() returns Count
+		return cpuSubtype and machoCpuKindMask
+	end 'kind'
 end 'MachoSlice'
 
 typealias MachoSlices = Array with MachoSlice
@@ -129,6 +146,30 @@ function machoSlicesOf(file ByteArray, wide bool) returns Option with MachoSlice
 	end 'slices'
 	return Option.some(slices)
 end 'machoSlicesOf'
+
+// linkedSliceOf is the part of a universal file that a link for a processor takes, none where every part is for another. No kind
+// of the processor whose code is the target's may have two.
+function linkedSliceOf(slices MachoSlices, arch ast.TargetArch) returns Option with MachoSlice throws target.FieldError
+	let kinds = plainKindsOf(arch)
+	var plain = MachoSlices.create(0)
+	for slice in slices 'slices'
+		let own = match target.machoArchOf(slice.cpuType) 'arch'
+			some(found) gives found == arch
+			none gives false
+		end 'arch'
+		if not own or not kinds.contains(slice.kind()) then continue 'slices'
+		for earlier in plain 'earlier'
+			if earlier.kind() == slice.kind() then throw target.FieldError.impossible("a second part for {ast.archName(arch)} of a universal file", at: slice.span.start)
+		end 'earlier'
+		plain.push(slice.clone())
+	end 'slices'
+	for kind in kinds 'kinds'
+		for slice in plain 'plain'
+			if slice.kind() == kind then return Option.some(slice.clone())
+		end 'plain'
+	end 'kinds'
+	return Option.none
+end 'linkedSliceOf'
 
 // Where a segment's command keeps its name, address, size, initial protection and count of sections, whose headers follow it.
 let segmentNameAt = 8 as Count

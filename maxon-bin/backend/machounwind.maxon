@@ -1,0 +1,150 @@
+// What a Mach-O with parts of static libraries tells Apple's unwinder of its code: one __TEXT,__unwind_info (unwindinfo.maxon) for the program's
+// slots and for every part, and one __TEXT,__eh_frame with the entries of the parts behind the program's own, since the unwinder reads none
+// elsewhere. The table takes the personality routines from words of the program's data, which the worker of a type fills with those of its part, so
+// that the table's most binds each type and not the image. Where there is a table the unwinder looks for no entry by itself, so the slots have rows too.
+
+// CodeUnwindsList is the rows of each part.
+typealias CodeUnwindsList = Array with objects.CodeUnwinds
+
+// PartUnwinds is what the unwinder is told of the parts: the rows of each, the room of their entries among the call frames, and where in the
+// program's data the words of the personality routines are.
+type PartUnwinds
+	var rows as CodeUnwindsList
+	var frames as SectionRoom
+	var personalities as project.CountList
+
+	static function of(parts ForeignParts, consumes personalities project.CountList) returns PartUnwinds
+		var rows = CodeUnwindsList.create(0)
+		for part in parts 'parts'
+			rows.push(part.layout.codeUnwinds().clone())
+		end 'parts'
+		return PartUnwinds{rows: rows, frames: sectionRoom(callFrameSizesOf(parts), alignment: frameLengthBytes), personalities: personalities}
+	end 'of'
+end 'PartUnwinds'
+
+function callFrameSizesOf(parts ForeignParts) returns SegmentSizes
+	var sizes = SegmentSizes.create(0)
+	for part in parts 'parts'
+		sizes.push(part.layout.callFrameSize().clone())
+	end 'parts'
+	return sizes
+end 'callFrameSizesOf'
+
+// mostPersonalitiesOf is how many of the words of personality routines the image names, which the part with the most needs.
+function mostPersonalitiesOf(parts ForeignParts) returns Count
+	var most = 0 as Count
+	for part in parts 'parts'
+		most = max(most, part.layout.personalityCount())
+	end 'parts'
+	return most
+end 'mostPersonalitiesOf'
+
+// firstFramesPast is the first part whose entries, of these sizes, take the call frames of the image past what a row of the table reaches, none
+// where all have room. frames are the program's own.
+function firstFramesPast(sizes SegmentSizes, frames Option with FrameTable) returns Option with Count
+	var taken = target.sum(openFrameBytes(frames), b: frameLengthBytes)
+	for (i, size) in sizes.enumerated() 'parts'
+		taken = target.sum(taken, b: size.size)
+		if taken > unwindFdeOffsetLimit then return Option.some(i as Count)
+	end 'parts'
+	return Option.none
+end 'firstFramesPast'
+
+// openFrameBytes is how long the entries of the program are without their end. Every number of them has a fixed width, so that is the same
+// wherever they and the code lie.
+function openFrameBytes(frames Option with FrameTable) returns Count
+	return match frames 'frames'
+		some(rows) gives rows.ehFrame(0, codeAddress: 0).open().count()
+		none gives 0
+	end 'frames'
+end 'openFrameBytes'
+
+// machoFrameBytes is how long the call frames of an image are, 0 for one that has none.
+function machoFrameBytes(layout ImageLayout) returns Count
+	let own = openFrameBytes(layout.frames)
+	let entries = match layout.partUnwinds 'parts'
+		some(parts) gives target.sum(own, b: parts.frames.size)
+		none gives own
+	end 'parts'
+	return target.sum(entries, b: frameLengthBytes) if entries > 0 else 0
+end 'machoFrameBytes'
+
+// partFramesOf is where from the image's start the entries of each part are, of which a part without any has no use.
+function partFramesOf(parts PartUnwinds, frames Option with FrameTable, text MachOSegment) returns table.Places
+	var places = table.Places.create(0)
+	if parts.frames.size == 0 then return table.Places.filled(parts.rows.count(), value: 0)
+	let start = target.sum(imageOffsetOf(text, section: machoFramesSectionName), b: openFrameBytes(frames))
+	for part in parts.frames.starts 'parts'
+		places.push(target.sum(start, b: part))
+	end 'parts'
+	return places
+end 'partFramesOf'
+
+// imageOffsetOf is where from the image's start a section of a segment is.
+function imageOffsetOf(segment MachOSegment, section String) returns Count
+	return try segment.addressOf(segment.sectionNamed(section)) - machoTextVmAddr otherwise panic("macho: the section {section} below the image")
+end 'imageOffsetOf'
+
+// machoUnwindInfo is the table of an image whose segments are placed. Its length depends on no place of them.
+function machoUnwindInfo(layout ImageLayout, parts PartUnwinds, segments MachOSegments, sections ImageSections) returns ByteArray
+	let text = machoSegmentOf(segments, name: target.machoTextSegment)
+	let codeStart = imageOffsetOf(text, section: machoTextSectionName)
+	var rows = programRows(layout.frames, text: text)
+	rows.append(partRowsOf(layout, parts: parts, text: text, sections: sections))
+	rows.sortBy(function(a UnwindRow, b UnwindRow) gives table.countOrder(a.start, b: b.start))
+	let partCode = table.itemAt(sections, at: objects.PartSegment.code.ordinal as Count)
+	let codeEnd = target.sum(partCode.rva, b: partCode.size) if partCode.size > 0 else target.sum(codeStart, b: layout.codeSize)
+	let dataStart = imageOffsetOf(machoSegmentOf(segments, name: machoDataSegment), section: machoDataSectionName)
+	var words = project.CountList.create(0)
+	for word in parts.personalities 'words'
+		words.push(target.sum(dataStart, b: word))
+	end 'words'
+	let span = CodeSpan.make(codeStart, bytes: try codeEnd - codeStart otherwise panic("macho: the code of the parts below the program's"))
+	return match unwindInfoOf(rows, code: span, personalities: words) 'table'
+		written(bytes) gives bytes.clone()
+		personalitiesPastThree(count) gives panic("macho: {count} words of personality routines")
+		fdePastReach(start, fdeOffset) gives panic("macho: the code at {start} has its entry of call frames at {fdeOffset}, past what a row reaches")
+		offsetPastReach(offset) gives panic("macho: the offset {offset} is past the reach of the unwind table")
+	end 'table'
+end 'machoUnwindInfo'
+
+// programRows are the rows of the program's slots and of the code around them, by their entries of call frames.
+function programRows(frames Option with FrameTable, text MachOSegment) returns UnwindRows
+	var rows = UnwindRows.create(0)
+	if not frames.isSome() then return rows
+	let held = frames.clone().unwrap()
+	let framesAt = imageOffsetOf(text, section: machoFramesSectionName)
+	let codeAt = imageOffsetOf(text, section: machoTextSectionName)
+	let entries = held.ehFrame(framesAt, codeAddress: codeAt).entries.clone()
+	for (i, range) in held.ranges.enumerated() 'ranges'
+		let entry = try table.itemAt(entries, at: i as Count) - framesAt otherwise panic("macho: an entry of call frames before the first")
+		rows.push(UnwindRow.make(target.sum(codeAt, b: range.start), length: range.bytes, rule: UnwindRule.dwarf(entry)))
+	end 'ranges'
+	return rows
+end 'programRows'
+
+function partRowsOf(layout ImageLayout, parts PartUnwinds, text MachOSegment, sections ImageSections) returns UnwindRows
+	var rows = UnwindRows.create(0)
+	let places = partFramesOf(parts, frames: layout.frames, text: text)
+	for (i, unwinds) in parts.rows.enumerated() 'parts'
+		let placement = partPlacementOf(layout.partRooms, sections: sections, part: i as Count, base: 0, callFrames: Option.some(table.itemAt(places, at: i as Count)))
+		for unwind in unwinds 'rows'
+			rows.push(UnwindRow.make(placement.placeOf(unwind.code), length: unwind.bytes, rule: unwindRuleOf(unwind.way, placement: placement, text: text)))
+		end 'rows'
+	end 'parts'
+	return rows
+end 'partRowsOf'
+
+function unwindRuleOf(way objects.UnwindWay, placement objects.PartPlacement, text MachOSegment) returns UnwindRule
+	return match way 'way'
+		compact(encoding, personality, handlers) gives UnwindRule.compact(encoding, personality: personality.clone(), lsda: handlersPlace(handlers, placement: placement))
+		callFrames(entry) gives UnwindRule.dwarf(try placement.placeOf(entry) - imageOffsetOf(text, section: machoFramesSectionName) otherwise panic("macho: an entry of call frames before the first"))
+	end 'way'
+end 'unwindRuleOf'
+
+function handlersPlace(handlers Option with objects.PartAddress, placement objects.PartPlacement) returns Option with Count
+	return match handlers 'handlers'
+		some(place) gives Option.some(placement.placeOf(place))
+		none gives Option.none
+	end 'handlers'
+end 'handlersPlace'

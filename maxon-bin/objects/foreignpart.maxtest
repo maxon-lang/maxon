@@ -47,6 +47,47 @@ test 'every file that is refused is told of at its own library'
 	Expect.equal(said, expected: ["0 E3932: 'a.lib' cannot be read: there is no file at that path (C:/app/a.lib); a static library is named by its path from the file that declares the foreign type", "2 E3912: 'lib/thin.a' cannot be linked: it is a thin archive, which holds no members but names their files: make it without `--thin`", "3 E3932: '../x.lib' leads out of the package 'scriptlib.app' (C:/lib/x.lib), whose build reads its own files alone: name a library in the package"].joined(separator: "\n"))
 end 'every file that is refused is told of at its own library'
 
+// othersOf are the libraries of a type of which a target says that they are another's, each by its place and how, before what is said of them.
+function othersOf(consumes archives NamedArchives, platform ast.Target) returns String
+	return match consumes foreignPartOf(["absent"], archives: archives, opensLibraries: false, support: namedSupport(), systemNames: namedSystem(), platform: platform) 'part'
+		laid(_) gives "laid"
+		refused(findings, others) gives "{othersText(others)}\n{findingLines(findings)}"
+	end 'part'
+end 'othersOf'
+
+function othersText(others OtherTargetLibraries) returns String
+	var said = ast.StringList.create(0)
+	for other in others 'others'
+		said.push("{other.library} {other.how}")
+	end 'others'
+	return said.joined(separator: ", ")
+end 'othersText'
+
+// inMacho is an archive of the fixtures of macOS, and universalDylib a dynamic one that is universal.
+function inMacho(name String) returns NamedArchive
+	return NamedArchive.make(name.clone(), path: name.clone(), content: ArchiveContent.read(staticFixture("macho/{name}")))
+end 'inMacho'
+
+function universalDylib() returns NamedArchive
+	return NamedArchive.make(machoUniversal.clone(), path: machoUniversal.clone(), content: ArchiveContent.read(fixture(machoUniversal)))
+end 'universalDylib'
+
+test 'a universal file is another system\'s to every target but macOS, as an archive of Mach-O objects is'
+	let linuxArm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	for (platform, objects) in [(ast.Target.windowsX64(), "x64-windows holds COFF objects"), (ast.Target.linuxX64(), "x64-linux holds ELF objects for Linux"), (linuxArm64, "arm64-linux holds ELF objects for Linux")] 'targets'
+		for archive in [inMacho("universal.a"), inMacho("universal_kinds.a"), inMacho("universal_without.a"), universalDylib()] as NamedArchives 'files'
+			try Expect.equal(othersOf([archive.clone()], platform: platform), expected: "0 system\n0 E3912: '{archive.name}' cannot be linked: it is a universal file, which holds Mach-O objects: a static library for {objects} alone")
+		end 'files'
+		try Expect.isTrue(othersOf([inMacho("glue.a")], platform: platform).startsWith("0 system\n"), message: "an archive of Mach-O objects")
+	end 'targets'
+end 'a universal file is another system\'s to every target but macOS, as an archive of Mach-O objects is'
+
+test 'a universal file of no part for arm64 is another processor\'s to macOS, but where a part is for another kind of arm64'
+	let ofX64 = NamedArchive.make("x64.a", path: "x64.a", content: ArchiveContent.read(universalOf([(0x01000007 as Count, 3 as Count, zeros(8))])))
+	Expect.equal(othersOf([ofX64], platform: macosPlatform), expected: "0 processor\n0 E3912: 'x64.a' cannot be linked: it is a universal file for x86_64, and not for arm64: build it for arm64 too")
+	Expect.equal(othersOf([inMacho("universal_without.a")], platform: macosPlatform), expected: "\n0 E3912: 'universal_without.a' cannot be linked: it is a universal file for x86_64 and arm64e, and not for arm64: build it for arm64 too")
+end 'a universal file of no part for arm64 is another processor\'s to macOS, but where a part is for another kind of arm64'
+
 test 'a damaged archive is told of by the place of the damage'
 	var cut = staticFixture("glue_md.lib")
 	cut.truncate(200)
@@ -84,7 +125,7 @@ function everyPartRefusal() returns Array with PartRefusal
 	end 'members'
 	refusals.push(PartRefusal.archive(endlessName("a"), why: ObjectRefusal.importLibrary([endlessName("d"), endlessName("e")])))
 	refusals.push(PartRefusal.archive(endlessName("a"), why: ObjectRefusal.staleSymbolMap(endlessName("m"), name: endlessName("s"))))
-	let faults = [PartFault.alignment(endlessName("s"), bytes: 8192), PartFault.misshapen(endlessName("s")), PartFault.importedData(endlessName("s"), name: endlessName("v"), dll: endlessName("d")), PartFault.importedDirectly(endlessName("s"), name: endlessName("v")), PartFault.unplaced(endlessName("s"), symbol: endlessName("v")), PartFault.absoluteTarget(endlessName("s"), symbol: endlessName("v")), PartFault.pastReach(endlessName("s"), symbol: endlessName("v")), PartFault.tooLarge]
+	let faults = [PartFault.alignment(endlessName("s"), bytes: 8192, most: 4096), PartFault.misshapen(endlessName("s")), PartFault.importedData(endlessName("s"), name: endlessName("v"), dll: endlessName("d")), PartFault.importedDirectly(endlessName("s"), name: endlessName("v")), PartFault.unplaced(endlessName("s"), symbol: endlessName("v")), PartFault.absoluteTarget(endlessName("s"), symbol: endlessName("v")), PartFault.pastReach(endlessName("s"), symbol: endlessName("v")), PartFault.tooLarge]
 	for why in faults 'faults'
 		refusals.push(PartRefusal.member(place.clone(), why: why.clone()))
 	end 'faults'
@@ -92,6 +133,8 @@ function everyPartRefusal() returns Array with PartRefusal
 	refusals.push(PartRefusal.reserved(endlessName("x"), by: place.clone()))
 	refusals.push(PartRefusal.splitSet(endlessName("x"), first: place.clone(), second: other.clone()))
 	refusals.push(PartRefusal.codeTooLarge)
+	refusals.push(PartRefusal.personalities([endlessName("_p"), endlessName("_q"), endlessName("_r"), endlessName("_s")]))
+	refusals.push(PartRefusal.callFramesTooLarge)
 	refusals.push(PartRefusal.fallbacks(endlessName("x"), first: place.clone(), second: other.clone()))
 	refusals.push(PartRefusal.fallbackCycle(endlessName("x")))
 	var names = MissingNames.create(0)
@@ -128,6 +171,8 @@ test 'no text of a refusal holds a byte that moves a cursor, or grows with the n
 			reserved or
 			splitSet or
 			codeTooLarge or
+			personalities or
+			callFramesTooLarge or
 			fallbacks or
 			fallbackCycle or
 			notCode or

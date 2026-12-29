@@ -665,10 +665,25 @@ end 'linuxTripletOf'
 type ExportedNames
 	var held as table.StringMap with bool
 	var listed as ast.StringList
+	// lackedBy is, for a name that only some slices of a universal file have, those that lack it.
+	var lackedBy as table.StringMap with String
 
 	static function new() returns Self
-		return Self{held: table.StringMap.new(), listed: ast.StringList.create(0)}
+		return Self{held: table.StringMap.new(), listed: ast.StringList.create(0), lackedBy: table.StringMap.new()}
 	end 'new'
+
+	function addImage(mutates self, image objects.LibraryImage)
+		self.add(image.names)
+		for lack in image.lacks 'lacks'
+			if not lackedBy.has(lack.name) then lackedBy.insert(lack.name.clone(), value: lack.slices.clone())
+		end 'lacks'
+	end 'addImage'
+
+	// lackingSlices are the slices of file that lack a name which others of it have.
+	function lackingSlices(name String, file String) returns Option with String
+		if not lackedBy.has(name) then return Option.none
+		return Option.some("{lackedBy.getOr(name, fallback: "")} of {file}")
+	end 'lackingSlices'
 
 	function add(mutates self, names ast.StringList)
 		for name in names 'names'
@@ -960,6 +975,37 @@ function holdingIn(exported ExportedNames, dependencies Dependencies, name Strin
 	return Holding.nowhere
 end 'holdingIn'
 
+// lackingSlicesIn are the slices that lack a name which others of the same file have, in the declared library's file or in one
+// behind it.
+function lackingSlicesIn(exported ExportedNames, declared String, dependencies Dependencies, name String) returns Option with String
+	let own = exported.lackingSlices(name, file: declared)
+	if own.isSome() then return own
+	for dependency in dependencies 'dependencies'
+		let behind = match dependency 'dependency'
+			followed(_, file, _, _, names, _) gives names.lackingSlices(name, file: file)
+			notRead gives Option.none as Option with String
+			unsearched gives Option.none as Option with String
+		end 'dependency'
+		if behind.isSome() then return behind
+	end 'dependencies'
+	return Option.none
+end 'lackingSlicesIn'
+
+// HadInstead is what the libraries have in the place of a function that they have not: the names nearest to its, or the function
+// itself in some slices of a universal file and not in those that lackedBy says.
+union HadInstead
+	nearest(names objects.NearestNames)
+	inOtherSlices(lackedBy String)
+
+	// text is what follows the words that say that the libraries have no function of the name; lead goes before nearest names.
+	function text(name String, lead String) returns String
+		return match self 'instead'
+			nearest(names) gives objects.offeredText(name, lead: lead, nearest: names)
+			inOtherSlices(lackedBy) gives ": it is not in {lackedBy}, and which slice macOS loads depends on the Mac"
+		end 'instead'
+	end 'text'
+end 'HadInstead'
+
 // LibraryReport is what a report says of a declared library: what answers for it, the functions looked up in it and those found.
 type LibraryReport
 	var declared as String
@@ -970,6 +1016,15 @@ type LibraryReport
 	static function make(consumes declared String, consumes answer LibraryAnswer) returns Self
 		return Self{declared: declared, answer: answer, asked: 0, found: 0}
 	end 'make'
+
+	function lackingSlices(name String) returns Option with String
+		return match answer 'answer'
+			read(_, exported, dependencies) gives lackingSlicesIn(exported, declared: declared, dependencies: dependencies, name: name)
+			otherTarget gives Option.none
+			unread gives Option.none
+			contested gives Option.none
+		end 'answer'
+	end 'lackingSlices'
 end 'LibraryReport'
 
 typealias LibraryReports = Array with LibraryReport
@@ -988,9 +1043,9 @@ union LibraryVerdict
 	// foundNeeded is a function of the file of a library that library needs or re-exports.
 	foundNeeded(library String, file String)
 	// missing is a function that no library which the program can call it from has.
-	missing(nearest objects.NearestNames)
+	missing(instead HadInstead)
 	// notFound is a function that no file read has, which a needed library may have all the same, as why says.
-	notFound(nearest objects.NearestNames, mayComeFrom StringArray, why String)
+	notFound(instead HadInstead, mayComeFrom StringArray, why String)
 	notChecked(library String, why String)
 end 'LibraryVerdict'
 
@@ -1222,7 +1277,7 @@ type LibrarySearch
 	// last name where dyld looks before any other place; else its path, which dyld's marks make one beside the program; else its
 	// name beside the source and, for the host's own target, where the system looks.
 	function answerFor(declared String, dir String, mutates record SearchRecord) returns LibraryAnswer
-		if self.isStatic(declared) then return self.staticAnswer(declared, dir: dir, record: record)
+		if ast.namesStaticLibrary(declared) then return self.staticAnswer(declared, dir: dir, record: record)
 		let asked = askedNameOf(declared, system: target.system)
 		let given = self.namedAnswer(declared, asked: asked, dir: dir, record: record)
 		if given.isSome() then return given.unwrap()
@@ -1244,18 +1299,13 @@ type LibrarySearch
 		return self.missing("no file of this name is beside the source file or where the system looks")
 	end 'answerFor'
 
-	// isStatic is whether declared names a static library, which the link reads and no loader looks for.
-	function isStatic(declared String) returns bool
-		return ast.namesStaticLibrary(declared) and ast.linksStaticLibraries(target)
-	end 'isStatic'
-
 	// searchedFirst are reported, the places of the reports on the libraries names of one type, in the order in which a function is
 	// found: the link takes what the static ones have, and the program loads the others for the rest.
 	function searchedFirst(names StringArray, reported project.CountList) returns project.CountList
 		var ordered = project.CountList.create(0)
 		for isLinked in [true, false] 'kinds'
 			for (at, name) in names.enumerated() 'names'
-				if self.isStatic(name) == isLinked then ordered.push(table.itemAt(reported, at: at as Count))
+				if ast.namesStaticLibrary(name) == isLinked then ordered.push(table.itemAt(reported, at: at as Count))
 			end 'names'
 		end 'kinds'
 		return ordered
@@ -1448,7 +1498,7 @@ type LibrarySearch
 	// isAskedImage is whether an image of the file is of the declared library: an archive's is of a DLL that it names, and that of
 	// its objects is of a static library.
 	function isAskedImage(file objects.LibraryFile, image objects.LibraryImage, declared String, asked String) returns bool
-		if self.isStatic(declared) then return file.format == objects.LibraryFormat.archive and not image.ownName.isSome()
+		if ast.namesStaticLibrary(declared) then return file.format == objects.LibraryFormat.archive and not image.ownName.isSome()
 		return file.format != objects.LibraryFormat.archive or self.ownNameIs(image, declared: declared, asked: asked)
 	end 'isAskedImage'
 
@@ -1491,7 +1541,7 @@ type LibrarySearch
 	// static library, or by a name that it gives itself.
 	function fits(library NamedLibrary, declared String, asked String) returns bool
 		let fileName = fileNameOf(library.spelled, system: target.system)
-		if self.isStatic(declared) then return self.sameName(fileName, b: fileNameOf(declared, system: target.system))
+		if ast.namesStaticLibrary(declared) then return self.sameName(fileName, b: fileNameOf(declared, system: target.system))
 		let byFileName = self.sameName(fileName, b: declared) or self.sameName(fileName, b: asked) or library.spelled == declared
 		return match library.content 'content'
 			unread gives byFileName
@@ -1542,7 +1592,7 @@ type LibrarySearch
 				continue 'images'
 			end 'other'
 			matched = true
-			exported.add(image.names)
+			exported.addImage(image)
 			queueNeeded(image, source: path, disk: record.disk, searched: true, ofSystem: false, inherited: StringArray.create(0), walk: walk)
 		end 'images'
 		if not matched then return LibraryAnswer.otherTarget(path.clone(), reason: "{self.otherTargetReason(file, declared: declared, kinds: kinds)}{advice}")
@@ -1558,7 +1608,7 @@ type LibrarySearch
 	// declared library.
 	function otherTargetReason(file objects.LibraryFile, declared String, kinds ast.StringList) returns String
 		if not kinds.isEmpty() then return "it is for {table.joinedWords(kinds)}, not {target.name()}"
-		if self.isStatic(declared) then return self.notStaticReason(file)
+		if ast.namesStaticLibrary(declared) then return self.notStaticReason(file)
 		if file.format == objects.LibraryFormat.archive then return "it is an archive that holds no dynamic library of this name"
 		var processors = ast.StringList.create(0)
 		for processor in file.processors 'processors'
@@ -1636,7 +1686,7 @@ type LibrarySearch
 		var exported = ExportedNames.new()
 		for image in library.images 'images'
 			if image.targetName() != target.name() then continue 'images'
-			if not needed.isSystems then exported.add(image.names)
+			if not needed.isSystems then exported.addImage(image)
 			queueNeeded(image, source: path, disk: disk, searched: needed.searched, ofSystem: needed.isSystems, inherited: needed.runPaths, walk: walk)
 		end 'images'
 		if not needed.searched then return
@@ -1811,14 +1861,24 @@ type Lookup
 				unlooked(why) then return LibraryVerdict.notChecked(declared, why: unlookedText(asked, why: why))
 			end 'holding'
 		end 'libraries'
-		if known.listed.isEmpty() then addExports(known, reports: reports, libraries: libraries)
-		let nearest = objects.nearestNames(name, known: known.listed)
-		if unread.isEmpty() and placed.isEmpty() then return LibraryVerdict.missing(nearest)
+		let instead = self.hadInstead(name, libraries: libraries, known: known)
+		if unread.isEmpty() and placed.isEmpty() then return LibraryVerdict.missing(instead)
 		let why = mayComeFromText(unread, placed: placed)
 		var mayComeFrom = unread.clone()
 		addEachOnce(mayComeFrom, added: placed)
-		return LibraryVerdict.notFound(nearest, mayComeFrom: mayComeFrom, why: why)
+		return LibraryVerdict.notFound(instead, mayComeFrom: mayComeFrom, why: why)
 	end 'verdictOf'
+
+	function hadInstead(name String, libraries project.CountList, mutates known ExportedNames) returns HadInstead
+		for place in libraries 'libraries'
+			match reportAt(reports, place: place).lackingSlices(name) 'slices'
+				some(lackedBy) then return HadInstead.inOtherSlices(lackedBy.clone())
+				none then continue 'libraries'
+			end 'slices'
+		end 'libraries'
+		if known.listed.isEmpty() then addExports(known, reports: reports, libraries: libraries)
+		return HadInstead.nearest(objects.nearestNames(name, known: known.listed))
+	end 'hadInstead'
 
 	function countLookUp(mutates self, place Count, has bool)
 		countAnswer(try reports.get(place) otherwise panic("driver: a place past the reports of the libraries"), has: has)
@@ -1966,8 +2026,8 @@ type LibraryFindings
 				match finding.verdict 'verdict'
 					found then continue 'functions'
 					foundNeeded(library, file) then lines.push("{place}'{finding.declared.name}' is found in {file}, a needed library of {library}\n")
-					missing(nearest) then lines.push("{place}{self.missingLine(declaredType, name: finding.declared.name, nearest: nearest, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count))}\n")
-					notFound(nearest, _, why) then lines.push("{place}{notFoundText(finding.declared.name, libraries: self.declaredNamesAt(declaredType.libraries), nearest: nearest, why: why)}\n")
+					missing(instead) then lines.push("{place}{self.missingLine(declaredType, name: finding.declared.name, instead: instead, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count))}\n")
+					notFound(instead, _, why) then lines.push("{place}{notFoundText(finding.declared.name, libraries: self.declaredNamesAt(declaredType.libraries), instead: instead, why: why)}\n")
 					notChecked(_, why) then lines.push("{place}'{finding.declared.name}' is not checked: {why}\n")
 				end 'verdict'
 			end 'functions'
@@ -1992,10 +2052,14 @@ type LibraryFindings
 
 	// missingSaid is what is said of a function that is missing from the libraries of its type: whose it is, where header of the
 	// system's C library declares it and none of them is that library.
-	function missingSaid(declaredType TypeFinding, name String, nearest objects.NearestNames, header Option with String) returns MissingSaid
+	function missingSaid(declaredType TypeFinding, name String, instead HadInstead, header Option with String) returns MissingSaid
 		let libraries = self.declaredNamesAt(declaredType.libraries)
-		let said = missingText(name, libraries: libraries, nearest: nearest)
+		let said = missingText(name, libraries: libraries, instead: instead)
 		if not header.isSome() then return MissingSaid.ofLibrary(said)
+		match instead 'own'
+			nearest then break
+			inOtherSlices then return MissingSaid.ofLibrary(said)
+		end 'own'
 		for library in libraries 'libraries'
 			if isSystemsCLibrary(library, system: target.system) then return MissingSaid.ofLibrary(said)
 		end 'libraries'
@@ -2003,8 +2067,8 @@ type LibraryFindings
 	end 'missingSaid'
 
 	// missingLine is what `safeffi check` says after the place of a function that is missing.
-	function missingLine(declaredType TypeFinding, name String, nearest objects.NearestNames, header Option with String) returns String
-		return match self.missingSaid(declaredType, name: name, nearest: nearest, header: header) 'said'
+	function missingLine(declaredType TypeFinding, name String, instead HadInstead, header Option with String) returns String
+		return match self.missingSaid(declaredType, name: name, instead: instead, header: header) 'said'
 			ofLibrary(text) gives text.clone()
 			ofCLibrary(text) gives "{text}: declare it in a foreign type of its own for that library"
 		end 'said'
@@ -2045,14 +2109,14 @@ type LibraryFindings
 	end 'json'
 end 'LibraryFindings'
 
-function missingText(name String, libraries StringArray, nearest objects.NearestNames) returns String
+function missingText(name String, libraries StringArray, instead HadInstead) returns String
 	let one = libraries.count() == 1
-	return "{table.joinedWords(libraries)} {"has" if one else "have"} no '{name}'{objects.offeredText(name, lead: "; it has" if one else "; they have", nearest: nearest)}"
+	return "{table.joinedWords(libraries)} {"has" if one else "have"} no '{name}'{instead.text(name, lead: "; it has" if one else "; they have")}"
 end 'missingText'
 
-function notFoundText(name String, libraries StringArray, nearest objects.NearestNames, why String) returns String
+function notFoundText(name String, libraries StringArray, instead HadInstead, why String) returns String
 	let one = libraries.count() == 1
-	return "'{name}' is not found in {libraries.joined(separator: " or ")}{objects.offeredText(name, lead: ", which has" if one else ", which have", nearest: nearest)}; {why}"
+	return "'{name}' is not found in {libraries.joined(separator: " or ")}{instead.text(name, lead: ", which has" if one else ", which have")}; {why}"
 end 'notFoundText'
 
 // mayComeFromText names the needed libraries that may have a function which no file read has.
@@ -2167,8 +2231,8 @@ function functionFields(finding FunctionFinding, mutates doc JsonDoc) returns Js
 	match finding.verdict 'verdict'
 		found(library) then addStatus(fields, doc: doc, status: "found", library: library)
 		foundNeeded(library, file) then addFoundNeeded(fields, doc: doc, library: library, file: file)
-		missing(nearest) then addNearest(fields, doc: doc, status: "missing", nearest: nearest)
-		notFound(nearest, mayComeFrom, _) then addNotFound(fields, doc: doc, nearest: nearest, mayComeFrom: mayComeFrom)
+		missing(instead) then addInstead(fields, doc: doc, status: "missing", instead: instead)
+		notFound(instead, mayComeFrom, _) then addNotFound(fields, doc: doc, instead: instead, mayComeFrom: mayComeFrom)
 		notChecked(library, _) then addStatus(fields, doc: doc, status: "notChecked", library: library)
 	end 'verdict'
 	return fields
@@ -2184,8 +2248,8 @@ function addFoundNeeded(mutates fields JsonFields, mutates doc JsonDoc, library 
 	fields.text(doc, key: "neededFile", value: file)
 end 'addFoundNeeded'
 
-function addNotFound(mutates fields JsonFields, mutates doc JsonDoc, nearest objects.NearestNames, mayComeFrom StringArray)
-	addNearest(fields, doc: doc, status: "notFound", nearest: nearest)
+function addNotFound(mutates fields JsonFields, mutates doc JsonDoc, instead HadInstead, mayComeFrom StringArray)
+	addInstead(fields, doc: doc, status: "notFound", instead: instead)
 	var items = JsonNodeIdArray.create(0)
 	for name in mayComeFrom 'names'
 		items.push(doc.add(jsonrpc.textNode(name)))
@@ -2193,8 +2257,15 @@ function addNotFound(mutates fields JsonFields, mutates doc JsonDoc, nearest obj
 	fields.array(doc, key: "mayComeFrom", items: items)
 end 'addNotFound'
 
-function addNearest(mutates fields JsonFields, mutates doc JsonDoc, status String, nearest objects.NearestNames)
+function addInstead(mutates fields JsonFields, mutates doc JsonDoc, status String, instead HadInstead)
 	fields.text(doc, key: "status", value: status)
+	match instead 'instead'
+		nearest(names) then addNearest(fields, doc: doc, nearest: names)
+		inOtherSlices(lackedBy) then fields.text(doc, key: "lackedBy", value: lackedBy)
+	end 'instead'
+end 'addInstead'
+
+function addNearest(mutates fields JsonFields, mutates doc JsonDoc, nearest objects.NearestNames)
 	var names = JsonNodeIdArray.create(0)
 	for exported in nearest.exported 'exported'
 		names.push(namedJson(exported, key: "kind", value: "export", doc: doc))

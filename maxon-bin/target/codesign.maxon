@@ -310,7 +310,7 @@ function signatureOfImage(file ByteArray) returns ImageSignature
 end 'signatureOfImage'
 
 // segmentFlaw is what keeps signedMachO from signing the file cut at signatureOffset, none where every place it reads or writes
-// is there: __TEXT with a code section that ends before the signature, __LINKEDIT starting before it, and LC_UUID.
+// is there: __TEXT with a code section that ends before the signature, __LINKEDIT starting before it and past the start of the parts, and LC_UUID.
 function segmentFlaw(file ByteArray, commands MachOCommands, signatureOffset Count) returns Option with ImageFlaw
 	for command in commands 'segments'
 		if command.kind == lcSegment64 and command.size < segmentCommandBaseSize 'short'
@@ -341,9 +341,10 @@ function segmentFlaw(file ByteArray, commands MachOCommands, signatureOffset Cou
 	if codeOffset > signatureOffset or codeSize > signatureOffset or sum(codeOffset, b: codeSize) > signatureOffset 'code'
 		return Option.some(ImageFlaw.malformedCommands)
 	end 'code'
-	if readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes) > signatureOffset 'linkeditStart'
-		return Option.some(ImageFlaw.malformedCommands)
-	end 'linkeditStart'
+	let linkeditOffset = readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes)
+	if linkeditOffset > signatureOffset then return Option.some(ImageFlaw.malformedCommands)
+	let partsStart = machoPartsStart(file, commands: commands)
+	if partsStart.isSome() and partsStart.unwrap() > linkeditOffset then return Option.some(ImageFlaw.malformedCommands)
 	return Option.none
 end 'segmentFlaw'
 

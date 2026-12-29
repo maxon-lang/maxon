@@ -166,7 +166,7 @@ for each function that a module's checks meet one in. Such a value is held by `-
 
 `--timings` and `--metrics=` report every compile the command makes, those of a project file's runners, which come first, among them.
 
-`--timings` (on `build`, `run`, `execute`, `check` and `lint`; `lint` reports each compile it made of the program, once the last has ended: one for its first target, and, for each other target that answers a read of the first one's otherwise, one that checks the modules the target changes, followed by one of the whole program where that one finds an error that a build refuses and nothing the target cannot run, a call or a foreign type (`E3104`) or a static library (`E3931`): a check that finds either is not made whole, whatever else it finds) prints on standard error, once the stages have run, a table with one line for
+`--timings` (on `build`, `run`, `execute`, `check` and `lint`; `lint` reports each compile it made of the program, once the last has ended: one for its first target, and, for each other target that answers a read of the first one's otherwise, one that checks the modules the target changes, followed by one of the whole program where that one finds an error that a build refuses and nothing the target cannot run, a call or a foreign type (`E3104`): a check that finds one is not made whole, whatever else it finds) prints on standard error, once the stages have run, a table with one line for
 each stage of the task graph: the wall time its tasks took, in milliseconds, and its share of the total, a `ranges` line for the part of the `verify` stage that the range analysis took, how many modules a `lower` task lowered the functions of (`modules lowered: <n>`, 0 for a build that found every module's unit in the build cache, whose `lower` line still holds the time of the tasks that lowered nothing), the lines that are not blank of those modules (`lines compiled: <n>`: the input the compile's time is per line of, every module it compiled whole, which `gate selftime` divides its figures by), how many checked states the build wrote to the build cache (`checked states kept: <n>`: the state of a module it checked and lowered whole, which a later build whose edit leaves that module settled loads instead of checking it again; a report counts on from those the compiles of the same build before it kept, one done again or retried, so a build's last report counts the whole build's, and the gate's step `cache` holds a build after an edit to it), the five modules whose
 tasks took longest, and, for a `build`'s link, the instance copies it dropped and their share of the code; a `build` prints it for the runtime's compile, which every build does first, and for the program's, once for each time a compile done again ran. A
 `build` or `check` runs its tasks on every core, so the stages' times add up to the work the compile did, which is more than
@@ -682,11 +682,11 @@ read it is listed as not read all the same. A delayed-init dependency is not loo
 DLL alone, so what a DLL imports is not looked at; an export that forwards to a function of another DLL is a name that the
 DLL has, found whether or not that function is there.
 
-**A static library**, a name that ends in `.lib` or `.a`, is for `x64-windows`, `x64-linux` and `arm64-linux`: the file at
-that path, a path of the target's system, from the source file that declares the type, or a `--library=` file whose last name
-is the declared one's. No directory is searched for it. It is always checked, since it is the file that the link reads, and
-where it is not there its functions are `not checked`. It has the functions that its members define; the command does not link
-them, so what they need that no library has is said by `maxon check`.
+**A static library** is a name that ends in `.lib` or `.a`: the file at that path, a path of the target's system, from the
+source file that declares the type, or a `--library=` file whose last name is the declared one's. No directory is searched
+for it. It is always checked, since it is the file that the link reads, and where it is not there its functions are
+`not checked`. It has the functions that its members define; the command does not link them, so what they need that no library
+has is said by `maxon check`.
 
 **Which file is read** for a declared dynamic library, the first of these that applies:
 
@@ -754,6 +754,11 @@ For a Windows target a declared name or path whose last part has no extension is
 opened without the dot, as Windows' `LoadLibraryExW` takes them: `C:\v1.2\sqlite3` is read as `C:\v1.2\sqlite3.dll`.
 To check against a system library of macOS, name the SDK's `.tbd` with `--library=`.
 
+A universal Mach-O library may hold two slices for one processor, as for arm64 and arm64e, and which of them macOS loads
+depends on the Mac: it has a function where each of its slices for the target's processor has it, and the report says which
+slice lacks another (`libone.dylib has no 'f': it is not in the slice for arm64e of libone.dylib, and which slice macOS loads
+depends on the Mac`).
+
 The read formats are PE (`.dll`), ELF (`.so`), Mach-O (`.dylib`, universal ones included), `.tbd`, and archives (`.lib`,
 `.a`) for the DLLs that their import members name or, as a static library, for the functions that their members define. A library behind a declared one is named under it in the report, with
 `needs` or `re-exports`. A file is refused, with what it is, where it is for another processor or system
@@ -804,8 +809,8 @@ behind it that it or one of them re-exports or needs. A function has its `name`,
 | `status` | With it |
 |---|---|
 | `found` | the `library` that has it, and `neededFile` where a needed or re-exported library of that one does |
-| `missing` | `nearest`, each a `name` and a `kind`, `export` or `c++` (the C++ symbol) |
-| `notFound` | `nearest`, and `mayComeFrom`, the names of the needed libraries that may have it |
+| `missing` | `nearest`, each a `name` and a `kind`, `export` or `c++` (the C++ symbol); or `lackedBy`, a text, where only some slices of a universal library have it |
+| `notFound` | `nearest` or `lackedBy`, as above, and `mayComeFrom`, the names of the needed libraries that may have it |
 | `notChecked` | the `library` that was not read |
 
 **The exit code** is 0 when every declared library was read, every function found and, with `--header=`, every compared
@@ -1029,13 +1034,11 @@ that is not the C library's. The constants, the enumerations that no function na
 and types are those of the header and of the headers in its directory or below it that are not the C library's; a header
 found elsewhere, through `--include=`, gives only the types that the functions use. Of the functions that are left out,
 standard output says one where its header is one that constants are taken from, or where the library exports it; the
-file lists none. The library is read by its file: a
-DLL, an import library, which names the DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`. For
-`x64-windows`, `x64-linux` and `arm64-linux` the library may be a static one (`.lib` or `.a`), whose functions are those that
-its members define and which the file names by its path from the directory of the output file, with `/`, or by its absolute
-path where the two are on different drives, which only a program for Windows can name. For any other target a static library
-is refused (E3931). The declarations are of one target, which the file's first comment names, and they are the same whatever
-host writes them.
+file lists none. The library is read by its file: a DLL, an import library, which names the DLL it stands for, an ELF shared
+object or a Mach-O dynamic library or `.tbd`. It may be a static one (`.lib` or `.a`), whose functions are those that its
+members define and which the file names by its path from the directory of the output file, with `/`, or by its absolute path
+where the two are on different drives, which only a program for Windows can name. The declarations are of one target, which
+the file's first comment names, and they are the same whatever host writes them.
 
 #### What `only` asks for
 

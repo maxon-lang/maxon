@@ -4,10 +4,12 @@ type FoundLibrary implements Cloneable
 	// exported is each name with the place of its library among names, and names those that `has library` takes, in the file's order.
 	var exported as table.StringMap with Count
 	var names as StringArray
+	// lacks is, for a name that only some slices of a universal library have, those that lack it.
+	var lacks as table.StringMap with String
 	var assumption as Option with String
 
 	static function new() returns FoundLibrary
-		return FoundLibrary{exported: table.StringMap.new(), names: StringArray.create(0), assumption: Option.none}
+		return FoundLibrary{exported: table.StringMap.new(), names: StringArray.create(0), lacks: table.StringMap.new(), assumption: Option.none}
 	end 'new'
 
 	// take keeps the exports of the library at a place among names.
@@ -16,6 +18,17 @@ type FoundLibrary implements Cloneable
 			if not exported.has(name) then exported.insert(name.clone(), value: from)
 		end 'names'
 	end 'take'
+
+	// lackedBy is what lacks a symbol: file, which is the library's, or slices of it. It is none where the library has the symbol.
+	function lackedBy(symbol String, file String) returns Option with String
+		if exported.has(symbol) then return Option.none
+		return Option.some("{lacks.getOr(symbol, fallback: "")} of {file}" if lacks.has(symbol) else file.clone())
+	end 'lackedBy'
+
+	// isOwn is whether the library has the symbol, in some of its slices at least.
+	function isOwn(symbol String) returns bool
+		return exported.has(symbol) or lacks.has(symbol)
+	end 'isOwn'
 end 'FoundLibrary'
 
 // libraryValueText is the constant that `has library` takes: a name, or one for each of the libraries that an import library is of,
@@ -55,6 +68,9 @@ function libraryFor(file objects.LibraryFile, fileName String, path String, targ
 	end 'format'
 	for image in images 'exports'
 		found.take(image.names, from: 0)
+		for lack in image.lacks 'lacks'
+			if not found.lacks.has(lack.name) then found.lacks.insert(lack.name.clone(), value: lack.slices.clone())
+		end 'lacks'
 	end 'exports'
 	return found
 end 'libraryFor'
@@ -85,7 +101,6 @@ function archivedLibraries(images objects.LibraryImages, fileName String, path S
 		some(known) gives known
 		none panic("safeffigen: declarations for {target}, which is no target")
 	end 'target'
-	if not ast.linksStaticLibraries(named) then throw NoLibrary.because("{ast.unlinkedStaticLibraryText(fileName)} (E3931): give the dynamic library")
 	if not ast.namesStaticLibrary(path) then throw NoLibrary.because("'{fileName}' is a static library, which `has library` knows by a name that ends in `.lib` or `.a`: give the file such a name")
 	if named.system != ast.TargetSystem.windows 'spelled'
 		match consumes ast.windowsSpellingText(path) 'ofWindows'

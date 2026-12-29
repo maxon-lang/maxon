@@ -264,8 +264,6 @@ end 'mach o lays its segments out in one order and hashes every page'
 // The fields of a segment's command, by their offset in it.
 let segmentNameField = 8 as Count
 
-let segmentAddressField = 24 as Count
-
 // segmentCommandsOf are the segments of a file, in the order of its commands.
 function segmentCommandsOf(file ByteArray) returns target.MachOCommands
 	var segments = target.MachOCommands.create(0)
@@ -289,15 +287,15 @@ function expectSegmentsInOneOrder(file ByteArray)
 	var offset = 0 as Count
 	for segment in segmentCommandsOf(file) 'segments'
 		let name = target.machoNameAt(file, at: target.sum(segment.start, b: segmentNameField))
-		let at = target.readLittle(file, at: target.sum(segment.start, b: segmentAddressField), width: target.machoU64Bytes)
-		let size = target.readLittle(file, at: target.sum(segment.start, b: target.segVmsizeField), width: target.machoU64Bytes)
-		let fileAt = target.readLittle(file, at: target.sum(segment.start, b: target.segFileoffField), width: target.machoU64Bytes)
+		let at = target.segmentWord(file, segment: segment, field: target.segVmaddrField)
+		let size = target.segmentWord(file, segment: segment, field: target.segVmsizeField)
+		let fileAt = target.segmentWord(file, segment: segment, field: target.segFileoffField)
 		expectValue(at, expected: address, label: "{name}'s address")
 		expectValue(fileAt, expected: offset, label: "{name}'s offset")
 		expectValue(size mod target.machoPageBytes, expected: 0, label: "{name}'s memory in pages")
 		expectValue(fileAt mod target.machoPageBytes, expected: 0, label: "{name}'s offset in pages")
 		address = target.sum(at, b: size)
-		offset = target.sum(fileAt, b: target.readLittle(file, at: target.sum(segment.start, b: target.segFilesizeField), width: target.machoU64Bytes))
+		offset = target.sum(fileAt, b: target.segmentWord(file, segment: segment, field: target.segFilesizeField))
 	end 'segments'
 	expectValue(offset, expected: file.count(), label: "the end of the last segment")
 end 'expectSegmentsInOneOrder'
@@ -505,8 +503,8 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	let text = target.machoSegmentNamed(file, commands: commands, name: target.machoTextSegment)
 	let data = target.machoSegmentNamed(file, commands: commands, name: machoDataSegment)
 	let linkedit = target.machoSegmentNamed(file, commands: commands, name: target.machoLinkeditSegment)
-	expectValue(target.readLittle(file, at: target.sum(text.start, b: segmentAddressField), width: target.machoU64Bytes), expected: machoTextVmAddr, label: "__TEXT's address")
-	expectValue(target.readLittle(file, at: target.sum(text.start, b: target.segFileoffField), width: target.machoU64Bytes), expected: 0, label: "__TEXT's offset")
+	expectValue(target.segmentWord(file, segment: text, field: target.segVmaddrField), expected: machoTextVmAddr, label: "__TEXT's address")
+	expectValue(target.segmentWord(file, segment: text, field: target.segFileoffField), expected: 0, label: "__TEXT's offset")
 	expectSegmentsInOneOrder(file)
 	let linkeditEnd = target.sum(target.readLittle(file, at: target.sum(linkedit.start, b: target.segFileoffField), width: target.machoU64Bytes), b: target.readLittle(file, at: target.sum(linkedit.start, b: target.segFilesizeField), width: target.machoU64Bytes))
 	expectValue(linkeditEnd, expected: file.count(), label: "__LINKEDIT ends the file")
@@ -523,7 +521,7 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	let dataOffset = target.readLittle(file, at: target.sum(data.start, b: target.segFileoffField), width: target.machoU64Bytes)
 	expectValue(dataOffset, expected: image.dataRva, label: "__DATA's offset")
 	checkChainedFixups(file, commands: commands, dataOffset: dataOffset, dataSize: target.readLittle(file, at: target.sum(data.start, b: target.segFilesizeField), width: target.machoU64Bytes), image: image, imports: imports, pointers: pointers)
-	checkSignature(file, commands: commands, identifier: identifier, execSegLimit: target.readLittle(file, at: target.sum(text.start, b: target.segFilesizeField), width: target.machoU64Bytes), blobs: blobs)
+	checkSignature(file, commands: commands, identifier: identifier, execSegLimit: target.segmentWord(file, segment: text, field: target.segFilesizeField), blobs: blobs)
 end 'checkMachO'
 
 // expectBuildVersion is that the executable names macOS 13.0 as the lowest version it runs on and 27.3 as its SDK. What the

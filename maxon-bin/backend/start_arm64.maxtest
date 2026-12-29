@@ -291,6 +291,20 @@ function importNamedAt(u CodeUnit, host ast.HostImport) returns Count
 	panic("the unit's code does not call {ast.hostImportName(host)}")
 end 'importNamedAt'
 
+// branchesPast holds an entry to being an ordinary one but for the words of code that stand in it from one on and for what follows its end, and
+// gives how many of its branches go past those words, each by so much farther.
+function branchesPast(entry ByteArray, ordinary ByteArray, from Count, words Count) returns Count
+	var farther = 0 as Count
+	for i in 0 upto ordinary.count() / arm64InstrBytes 'words'
+		let word = arm64WordAt(entry, i: i if i < from else target.sum(i, b: words))
+		let was = arm64WordAt(ordinary, i: i)
+		if word == was then continue 'words'
+		if i >= from or (was and branchIfNotZeroMask) != branchIfNotZeroBits or word != target.sum(was, b: target.product(words, b: branchDistanceStep)) then panic("word {i} of the entry differs from the ordinary one's")
+		farther = farther + 1
+	end 'words'
+	return farther
+end 'branchesPast'
+
 // The call stands past the check of pthread_setspecific and before the mapping of the main stack. The branches before it that
 // go past it, one of pthread_key_create and one of pthread_setspecific, are a word farther from where they go.
 test 'the entry of an arm64 macOS program that can open a foreign library calls the role once the thread has its context, and is a plain one but for the call'
@@ -302,16 +316,48 @@ test 'the entry of an arm64 macOS program that can open a foreign library calls 
 	let ordinary = sectionCode(plain, symbol: entry)
 	let calledWord = call / arm64InstrBytes
 	if serving.count() != ordinary.count() + arm64InstrBytes or arm64WordAt(serving, i: calledWord) != 0x94000000 then panic("the entry that serves a worker is not the plain one and one bl")
-	var farther = 0 as Count
-	for i in 0 upto ordinary.count() / arm64InstrBytes 'words'
-		let word = arm64WordAt(serving, i: i if i < calledWord else i + 1)
-		let was = arm64WordAt(ordinary, i: i)
-		if word == was then continue 'words'
-		if i >= calledWord or (was and branchIfNotZeroMask) != branchIfNotZeroBits or word != was + branchDistanceStep then panic("word {i} of the entry that serves a worker differs from the plain one's")
-		farther = farther + 1
-	end 'words'
-	if farther != 2 then panic("{farther} branches of the entry go past the call of the role")
+	Expect.equal(branchesPast(serving, ordinary: ordinary, from: calledWord, words: 1), expected: 2)
 end 'the entry of an arm64 macOS program that can open a foreign library calls the role once the thread has its context, and is a plain one but for the call'
+
+test 'the entry of an arm64 macOS program with a static library closes the parts right after the call of the role, and ends with a line and 127 where macOS refuses it'
+	var options = RuntimeOptions.make(false)
+	options.servesForeign = true
+	let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none, heapProfile: Option.none, closesParts: true), options: options, target: arm64Macos)
+	let entry = ir.rtSymbol(ir.Rt.rtEntry)
+	let ordinary = sectionCode(servingUnitOf(arm64Macos), symbol: entry)
+	let closing = sectionCode(u, symbol: entry)
+	let start = target.sum(namedAt(u, symbol: foreignRoleSymbol), b: arm64InstrBytes)
+	var golden = ByteArray.create(0)
+	target.pushU32(golden, v: 0x90000010) // adrp x16, mach_task_self
+	target.pushU32(golden, v: 0xF9400210) // ldr x16, [x16, :lo12:mach_task_self]
+	target.pushU32(golden, v: 0xD63F0200) // blr x16
+	target.pushU32(golden, v: 0x90000001) // adrp x1, g.foreignPartsStart
+	target.pushU32(golden, v: 0x91000021) // add x1, x1, :lo12:g.foreignPartsStart
+	target.pushU32(golden, v: 0x90000002) // adrp x2, g.foreignPartsEnd
+	target.pushU32(golden, v: 0x91000042) // add x2, x2, :lo12:g.foreignPartsEnd
+	target.pushU32(golden, v: 0xCB010042) // sub x2, x2, x1
+	target.pushU32(golden, v: 0xD2800023) // mov x3, #1
+	target.pushU32(golden, v: 0xD2800004) // mov x4, #0
+	target.pushU32(golden, v: 0x90000010) // adrp x16, mach_vm_protect
+	let protects = golden.count()
+	target.pushU32(golden, v: 0xF9400210) // ldr x16, [x16, :lo12:mach_vm_protect]
+	target.pushU32(golden, v: 0xD63F0200) // blr x16
+	target.pushU32(golden, v: 0x92407C00) // and x0, x0, #0xffffffff
+	// The line and the exit are the entry's last code, so the branch goes as many words on as there are from it to where the ordinary one ends.
+	let branchAt = target.sum(start, b: golden.count())
+	let lineAt = target.sum(ordinary.count(), b: target.sum(golden.count(), b: arm64InstrBytes))
+	target.pushU32(golden, v: branchIfNotZeroBits + (lineAt - branchAt) / arm64InstrBytes * branchDistanceStep) // cbnz x0, the line
+	table.assertEqStr(Hex.encode(entryBytes(closing, start: start, count: golden.count())), expected: Hex.encode(golden), label: "the closing")
+	if importNamedAt(u, host: ast.HostImport.machTaskSelf) != start or importNamedAt(u, host: ast.HostImport.machVmProtect) != target.sum(start, b: protects - arm64InstrBytes) then panic("the entry closes the parts by other calls")
+	if namedAt(u, symbol: ir.rtSymbol(ir.Rt.rtForeignPartsStart)) >= namedAt(u, symbol: ir.rtSymbol(ir.Rt.rtForeignPartsEnd)) then panic("the entry closes the parts from their end")
+	Expect.equal(branchesPast(closing, ordinary: ordinary, from: start / arm64InstrBytes, words: golden.count() / arm64InstrBytes), expected: 2)
+	if not String.from(u.data.bytes.clone()).contains(partsNotClosed) then panic("the entry has no line of a refused closing")
+	if not Hex.encode(entryBytes(closing, start: lineAt, count: closing.count() - lineAt)).contains("e00f80d2") then panic("the entry does not end with 127") // mov x0, #127
+end 'the entry of an arm64 macOS program with a static library closes the parts right after the call of the role, and ends with a line and 127 where macOS refuses it'
+
+function entryBytes(code ByteArray, start Count, count Count) returns ByteArray
+	return (try code.slice(start, endIndex: target.sum(start, b: count)) otherwise panic("code past its section")).toArray()
+end 'entryBytes'
 
 test 'the role of a foreign worker on arm64 macOS gives the main context its frame record as the top of the stack and calls the life of a worker'
 	let u = servingUnitOf(arm64Macos)

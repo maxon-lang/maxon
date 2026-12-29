@@ -26,7 +26,7 @@ let keyRefused = "the runtime could not make the thread-specific key of the thre
 // emitArm64MacosEntry writes the executable's entry point. The kernel lays out the argument count, the arguments, a null
 // and the environment as it does on Linux, and dyld passes the address of the first argument, so the word before it is
 // the count, and that word is where the process's start is, as the runtime reads it on Linux (processStart).
-function emitArm64MacosEntry(mutates u CodeUnit, count bool, servesForeign bool)
+function emitArm64MacosEntry(mutates u CodeUnit, count bool, servesForeign bool, closesParts bool)
 	let unmapped = u.asm.newLabel()
 	let refused = u.asm.newLabel()
 	let unstacked = u.asm.newLabel()
@@ -44,16 +44,16 @@ function emitArm64MacosEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	u.asm.arm64Address(arm64HostArg(host, index: 0), symbol: ir.rtSymbol(ir.Rt.rtTlsOffset))
 	u.asm.arm64MovImm(arm64HostArg(host, index: 1), value: noKeyDestructor)
 	u.asm.arm64CallImport(ast.HostImport.pthreadKeyCreate)
-	arm64IntOfResult(u, system: host)
-	u.asm.arm64BranchIfNotZero(arm64HostResult(host), label: refused)
+	emitArm64MacosResultChecked(u, refused: refused)
 	u.asm.arm64Address(arm64HostArg(host, index: 1), symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	emitArm64MacosSetContext(u)
-	arm64IntOfResult(u, system: host)
-	u.asm.arm64BranchIfNotZero(arm64HostResult(host), label: refused)
+	emitArm64MacosResultChecked(u, refused: refused)
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
 	// Before the stacks and the fault actions, none of which a worker has: a crash of C takes the signal's default action.
 	if servesForeign then u.asm.arm64CallSymbol(foreignRoleSymbol)
+	let notClosed = u.asm.newLabel()
+	if closesParts then emitArm64MacosPartsClosed(u, refused: notClosed)
 	emitArm64MainStack(u, system: host, unmapped: unmapped)
 	emitArm64SignalStack(u, system: host, failed: unstacked)
 	emitArm64FaultActions(u, system: host)
@@ -62,7 +62,35 @@ function emitArm64MacosEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	emitArm64ContextlessPanic(u, system: host, at: unmapped, message: stackUnmapped)
 	emitArm64ContextlessPanic(u, system: host, at: refused, message: keyRefused)
 	emitArm64ContextlessPanic(u, system: host, at: unstacked, message: signalStackUnmapped)
+	if closesParts then emitArm64LineAndExit(u, system: host, at: notClosed, line: partsNotClosed, code: startRefusedExitCode)
 end 'emitArm64MacosEntry'
+
+// emitArm64MacosResultChecked goes to refused where the int that a call gave is not 0.
+function emitArm64MacosResultChecked(mutates u CodeUnit, refused LabelID)
+	let host = ast.TargetSystem.macos
+	arm64IntOfResult(u, system: host)
+	u.asm.arm64BranchIfNotZero(arm64HostResult(host), label: refused)
+end 'emitArm64MacosResultChecked'
+
+let partsNotClosed = "maxon: macOS refused to close the memory of the program's static libraries (mach_vm_protect failed)\n"
+
+// emitArm64MacosPartsClosed takes every access to the parts of static libraries from the process, and goes to refused where the kernel does
+// not. The entry has it past the branch into the worker's role, whose process alone keeps its own, and before any code that could reach an
+// address of theirs.
+function emitArm64MacosPartsClosed(mutates u CodeUnit, refused LabelID)
+	let host = ast.TargetSystem.macos
+	let start = arm64HostArg(host, index: 1)
+	let length = arm64HostArg(host, index: 2)
+	// The task, which it gives, is the first argument of the next call.
+	u.asm.arm64CallImport(ast.HostImport.machTaskSelf)
+	u.asm.arm64Address(start, symbol: ir.rtSymbol(ir.Rt.rtForeignPartsStart))
+	u.asm.arm64Address(length, symbol: ir.rtSymbol(ir.Rt.rtForeignPartsEnd))
+	u.asm.arm64Sub(length, left: length, right: start)
+	u.asm.arm64MovImm(arm64HostArg(host, index: 3), value: macosVmProtectMaximum)
+	u.asm.arm64MovImm(arm64HostArg(host, index: 4), value: macosVmProtNone)
+	u.asm.arm64CallImport(ast.HostImport.machVmProtect)
+	emitArm64MacosResultChecked(u, refused: refused)
+end 'emitArm64MacosPartsClosed'
 
 // emitArm64MacosForeignRole writes what the entry of a program that can be a worker calls once the main thread has its context:
 // the runtime's life of a foreign library's worker, which returns in a process started as none. It stays on the stack that

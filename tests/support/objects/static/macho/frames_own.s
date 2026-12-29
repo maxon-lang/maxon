@@ -1,5 +1,5 @@
-// A function with a personality routine of this library's own, in a compact row. The routine answers that the unwinding goes
-// on.
+// A function with a personality routine of this library's own, which its entry of call frames names. The routine answers that
+// the unwinding goes on.
 	.section __TEXT,__text,regular,pure_instructions
 
 	.globl	_frames_personality

@@ -41,9 +41,11 @@ function pushSegment(mutates file ByteArray, name String, size Count, fileOffset
 end 'pushSegment'
 
 // unsignedImage is an image of the shape the link leaves before its signature: the header, the commands of __TEXT with its one
-// section, __LINKEDIT, the UUID and the signature, then the code, with the signature command naming the end of the file.
-function unsignedImage() returns ByteArray
-	let commandsBytes = sum(sum(textCommandBytes, b: linkeditCommandBytes), b: sum(uuidCommandBytes, b: signatureCommandBytes))
+// section, a segment of the parts where it is given a place in the file, __LINKEDIT, the UUID and the signature, then the code, with the signature
+// command naming the end of the file.
+function unsignedImage(partsAt Option with Count = Option.none) returns ByteArray
+	let partsBytes = segmentCommandBaseSize if partsAt.isSome() else 0
+	let commandsBytes = sum(sum(sum(textCommandBytes, b: partsBytes), b: linkeditCommandBytes), b: sum(uuidCommandBytes, b: signatureCommandBytes))
 	let codeAt = sum(machHeaderSize, b: commandsBytes)
 	let fileEnd = sum(codeAt, b: fixtureCodeBytes)
 	var file = ByteArray.create(0)
@@ -51,7 +53,7 @@ function unsignedImage() returns ByteArray
 	pushU32(file, v: machoCpuArm64)
 	pushU32(file, v: 0)
 	pushU32(file, v: mhFiletypeExecute)
-	pushU32(file, v: fixtureCommandCount)
+	pushU32(file, v: fixtureCommandCount + 1 if partsAt.isSome() else fixtureCommandCount)
 	pushU32(file, v: commandsBytes)
 	pushU32(file, v: 0)
 	pushU32(file, v: 0)
@@ -62,6 +64,7 @@ function unsignedImage() returns ByteArray
 	pushU64(file, v: fixtureCodeBytes)
 	pushU32(file, v: codeAt)
 	pushZeros(file, n: 28)
+	if partsAt.isSome() then pushSegment(file, name: machoPartCodeSegment, size: partsBytes, fileOffset: partsAt.clone().unwrap(), sections: 0)
 	pushSegment(file, name: machoLinkeditSegment, size: linkeditCommandBytes, fileOffset: fileEnd, sections: 0)
 	pushU32(file, v: lcUuid)
 	pushU32(file, v: uuidCommandBytes)
@@ -253,4 +256,8 @@ test 'a code section or a __LINKEDIT segment outside the file before the signatu
 	let linkeditAt = segmentOf(linkedit, name: machoLinkeditSegment).start
 	writeLittle(linkedit, at: sum(linkeditAt, b: segFileoffField), width: machoU64Bytes, value: linkedit.count())
 	expectRefusal(linkedit, words: "prog's load commands are malformed{buildAgain}")
+	var parts = signedMachO(unsignedImage(Option.some(machHeaderSize)), identifier: fixtureProgram, attachable: false)
+	let partsAt = segmentOf(parts, name: machoPartCodeSegment).start
+	writeLittle(parts, at: sum(partsAt, b: segFileoffField), width: machoU64Bytes, value: signatureAtOf(parts) + 1)
+	expectRefusal(parts, words: "prog's load commands are malformed{buildAgain}")
 end 'a code section or a __LINKEDIT segment outside the file before the signature is malformed'

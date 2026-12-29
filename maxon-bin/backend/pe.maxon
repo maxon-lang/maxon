@@ -7,8 +7,6 @@ typealias SectionList = Array with Section
 
 let peFileAlignment = 512 as Count
 
-let peSectionAlignment = 4096 as Count
-
 export let windowsEntryStackBytes = (x64WindowsHostShadowBytes + wordBytes) as Count
 
 // peImageBase is where the image asks to be loaded. The loader may put it elsewhere, and then moves every address of the
@@ -282,12 +280,12 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	let dataSpan = dataSize if dataSize > 0 else 1
 	// A section with no data still has bytes in the file.
 	let constLength = layout.constSize if layout.constSize > 0 else peEmptyDataSize
-	let constRva = target.sum(peTextRva, b: target.alignUp(codeSpan, alignment: peSectionAlignment))
-	let dataRva = target.sum(constRva, b: target.alignUp(constLength, alignment: peSectionAlignment))
-	let idataRva = target.sum(dataRva, b: target.alignUp(dataSpan, alignment: peSectionAlignment))
+	let constRva = target.sum(peTextRva, b: target.alignUp(codeSpan, alignment: target.peSectionAlignment))
+	let dataRva = target.sum(constRva, b: target.alignUp(constLength, alignment: target.peSectionAlignment))
+	let idataRva = target.sum(dataRva, b: target.alignUp(dataSpan, alignment: target.peSectionAlignment))
 	let table = buildImports(idataRva, dll: dll, imports: imports)
 	let idataSize = table.bytes.count()
-	let relocRva = target.sum(idataRva, b: target.alignUp(idataSize, alignment: peSectionAlignment))
+	let relocRva = target.sum(idataRva, b: target.alignUp(idataSize, alignment: target.peSectionAlignment))
 	let relocations = buildRelocations(dataRva, relocated: relocated)
 	let relocSize = relocations.count()
 	// A section with no data still has bytes in the file.
@@ -299,19 +297,19 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	sections.push(Section.make(".idata", size: idataSize, rva: idataRva, flags: peDataFlags))
 	if relocSize > 0 then sections.push(Section.make(".reloc", size: relocSize, rva: relocRva, flags: peRelocFlags))
 	var rsrcRva = relocRva
-	if relocSize > 0 then rsrcRva = target.sum(relocRva, b: target.alignUp(relocSize, alignment: peSectionAlignment))
+	if relocSize > 0 then rsrcRva = target.sum(relocRva, b: target.alignUp(relocSize, alignment: target.peSectionAlignment))
 	let resources = buildRsrcSection(rsrcRva, stamp: stamp)
 	let rsrcSize = resources.count()
 	let rsrcSection = sections.count()
 	sections.push(Section.make(".rsrc", size: rsrcSize, rva: rsrcRva, flags: peConstFlags))
-	var imageSize = target.sum(rsrcRva, b: target.alignUp(rsrcSize, alignment: peSectionAlignment))
+	var imageSize = target.sum(rsrcRva, b: target.alignUp(rsrcSize, alignment: target.peSectionAlignment))
 	let firstPartSection = sections.count()
 	var partCodeSize = 0 as Count
 	var partDataSize = 0 as Count
 	if layout.partRooms.count() > 0 'parts'
 		for segment in objects.PartSegment.allCases 'segments'
 			let section = partSection(segment, room: try layout.partRooms.get(segment.ordinal as Count) otherwise panic("pe: a segment with no room"), rva: imageSize)
-			imageSize = target.sum(imageSize, b: target.alignUp(section.size, alignment: peSectionAlignment))
+			imageSize = target.sum(imageSize, b: target.alignUp(section.size, alignment: target.peSectionAlignment))
 			let held = target.alignUp(section.held, alignment: peFileAlignment)
 			if section.flags == peCodeContent 'code'
 				partCodeSize = target.sum(partCodeSize, b: held)
@@ -352,7 +350,7 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	target.pushU32(w, v: entryRva)
 	target.pushU32(w, v: peTextRva)
 	target.pushU64(w, v: peImageBase)
-	target.pushU32(w, v: peSectionAlignment)
+	target.pushU32(w, v: target.peSectionAlignment)
 	target.pushU32(w, v: peFileAlignment)
 	target.pushU16(w, v: peOsVersionMajor)
 	target.pushU16(w, v: 0)

@@ -443,12 +443,10 @@ test 'a library that no foreign type can name, or of another target, is refused'
 	let other = libraryOf(["f"], cTarget: cheader.CTarget.x64Linux)
 	expectNoFile(safeffigen.generate(listing.clone(), library: other, request: typedRequest(generatedType), bare: bareProject(cheader.CTarget.x64Windows)), why: "'lib.dll' holds no library for x64-windows")
 	expectNoFile(safeffigen.generate(listing, library: archiveOf(["f"], cTarget: cheader.CTarget.x64Windows), request: typedRequest(generatedType), bare: bareProject(cheader.CTarget.x64Windows)), why: "'lib.dll' is a static library, which `has library` knows by a name that ends in `.lib` or `.a`: give the file such a name")
-	let elsewhere = listingOf(["one.h", "int f(int a);\n"], header: "one.h", cTarget: cheader.CTarget.arm64Macos)
-	expectNoFile(safeffigen.generate(elsewhere, library: archiveOf(["f"], cTarget: cheader.CTarget.arm64Macos), request: typedRequest(generatedType), bare: bareProject(cheader.CTarget.arm64Macos)), why: "'lib.dll' is a static library, which the link reads for x64 Windows and Linux alone so far (E3931): give the dynamic library")
 end 'a library that no foreign type can name, or of another target, is refused'
 
-test 'a static library of Linux is named by its path from the file that is written, and by none that a Windows host alone reads'
-	for cTarget in [cheader.CTarget.x64Linux, cheader.CTarget.arm64Linux] 'targets'
+test 'a static library of Linux or macOS is named by its path from the file that is written, and by none that a Windows host alone reads'
+	for cTarget in [cheader.CTarget.x64Linux, cheader.CTarget.arm64Linux, cheader.CTarget.arm64Macos] 'targets'
 		let listing = listingOf(["one.h", "int f(int a);\n"], header: "one.h", cTarget: cTarget)
 		var request = typedRequest(generatedType)
 		request.libraryPath = "../libs/libone.a"
@@ -460,7 +458,7 @@ test 'a static library of Linux is named by its path from the file that is writt
 			expectNoFile(safeffigen.generate(listing.clone(), library: archiveOf(["f"], cTarget: cTarget), request: request.clone(), bare: bareProject(cTarget)), why: "'lib.dll' is a static library, and `has library` cannot name it by '{path}', which {why}")
 		end 'paths'
 	end 'targets'
-end 'a static library of Linux is named by its path from the file that is written, and by none that a Windows host alone reads'
+end 'a static library of Linux or macOS is named by its path from the file that is written, and by none that a Windows host alone reads'
 
 // archiveOf is a static library for cTarget whose members define the functions names.
 function archiveOf(names ast.StringList, cTarget cheader.CTarget) returns objects.LibraryFile
@@ -476,6 +474,19 @@ test 'a static library is named by its path from the file that is written, and g
 	Expect.contains(file.text, needle: "\tforeign function f(a CInt) returns CInt\n")
 	Expect.equal(file.text.contains("foreign function g("), expected: false)
 end 'a static library is named by its path from the file that is written, and gives the functions that its members define'
+
+test 'a function that a slice of a universal library lacks is left out, and the text says which slice'
+	let cTarget = cheader.CTarget.arm64Macos
+	let library = "libslices-macho-universal.dylib"
+	let listing = listingOf(["one.h", "int in_both(int a);\nint in_plain(int a);\n"], header: "one.h", cTarget: cTarget)
+	let request = safeffigen.GenerationRequest.make("one.h", libraryFile: library.clone(), typeName: generatedType.clone(), asker: cheader.Asker.commandLine)
+	let read = try objects.readLibrary(fileBytes("{checkedLibraries}/{library}")) otherwise panic("{library} is not read")
+	let file = writtenBy(safeffigen.generate(listing, library: read, request: request, bare: bareProject(cTarget)))
+	Expect.contains(file.text, needle: "\tforeign function in_both(")
+	Expect.equal(file.leftFunctions.count(), expected: 1)
+	let left = file.leftFunctions.first()
+	Expect.equal("{left.name}: {left.why}", expected: "in_plain: is not in the slice for arm64e of {library}")
+end 'a function that a slice of a universal library lacks is left out, and the text says which slice'
 
 test 'an import library gives the names of its DLLs, in the order in which the functions need them'
 	let target = foreignTargetOf(cheader.CTarget.x64Windows)

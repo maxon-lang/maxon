@@ -82,19 +82,19 @@ export function foreignPartOf(consumes functions ast.StringList, consumes archiv
 	var others = OtherTargetLibraries.create(0)
 	for (at, archive) in archives.enumerated() 'archives'
 		names.push(archive.name.clone())
-		var link as LinkArchive
-		match consumes archiveOpened(archive, at: at as Count, keeper: FileKeeper.program, platform: platform, findings: findings) 'opened'
-			some(found) then link = found
-			none then continue 'archives'
+		var other as Option with OtherTarget
+		match consumes archiveOpened(archive, at: at as Count, keeper: FileKeeper.program, platform: platform, findings: findings, other: other) 'opened'
+			some(link) then opened.push(link)
+			none then break
 		end 'opened'
-		match link.archive.otherTarget() 'other'
+		match other 'other'
 			some(how) then others.push(OtherTargetLibrary.make(at as Count, how: how))
 			none then break
 		end 'other'
-		opened.push(link)
 	end 'archives'
 	if not findings.isEmpty() then return ForeignPart.refused(findings, others: others)
-	let routines = archiveOpened(support, at: 0, keeper: FileKeeper.compiler, platform: platform, findings: findings)
+	var ofSupport as Option with OtherTarget
+	let routines = archiveOpened(support, at: 0, keeper: FileKeeper.compiler, platform: platform, findings: findings, other: ofSupport)
 	let system = openedNames(systemNames, findings: findings)
 	if not routines.isSome() or not system.isSome() then return ForeignPart.refused(findings, others: others)
 	let request = PartRequest.make(functions, own: opened, support: routines.unwrap(), system: system.unwrap(), opensLibraries: opensLibraries, platform: platform)
@@ -160,14 +160,22 @@ function bytesOf(archive NamedArchive, at Count, keeper FileKeeper, mutates find
 	return Option.none
 end 'bytesOf'
 
-function archiveOpened(archive NamedArchive, at Count, keeper FileKeeper, platform ast.Target, mutates findings LibraryFindings) returns Option with LinkArchive
+// archiveOpened reads the archive of a file, none with a finding at a place where that is refused. Its last parameter gets how the
+// file is another target's, whether it is refused whole or by the objects in it.
+function archiveOpened(archive NamedArchive, at Count, keeper FileKeeper, platform ast.Target, mutates findings LibraryFindings, sets other Option with OtherTarget) returns Option with LinkArchive
+	other = Option.none
+	var bytes as ByteArray
 	match consumes bytesOf(archive, at: at, keeper: keeper, findings: findings) 'bytes'
-		some(bytes) then return Option.some(LinkArchive.make(archive.name.clone(), archive: try readObjectArchive(bytes, platform: platform) otherwise (why) 'refused'
-			findings.push(keeper.refusedFinding(archive.name, at: at, why: why, words: LibraryWords.of(platform)))
-			return Option.none
-		end 'refused'))
+		some(read) then bytes = read
 		none then return Option.none
 	end 'bytes'
+	let opened = try readObjectArchive(bytes, platform: platform) otherwise (why) 'refused'
+		other = why.otherTarget()
+		findings.push(keeper.refusedFinding(archive.name, at: at, why: why, words: LibraryWords.of(platform)))
+		return Option.none
+	end 'refused'
+	other = opened.otherTarget()
+	return Option.some(LinkArchive.make(archive.name.clone(), archive: opened))
 end 'archiveOpened'
 
 function openedNames(list NamedArchive, mutates findings LibraryFindings) returns Option with SystemNameIndex
@@ -235,9 +243,21 @@ export function refusalFinding(refusal PartRefusal, archives ast.StringList, lin
 		notCode(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "the C function '{shownName(name)}' that the foreign type declares is data in its static library, and no function: take its declaration out")
 		splitSet(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryMember, message: "the sections '{shownName(name)}', whose start or end C asks for, are of two kinds, one in {shownPlace(first)} and one in {shownPlace(second)}, and so do not stand side by side: make all of them constants, or all of them data")
 		codeTooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "the static libraries of this foreign type have more code than a branch of arm64 reaches across, which is 128 MiB: name a dynamic library in their place")
+		personalities(names) gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "the code of the static libraries of this foreign type unwinds by the personality routines {quotedNames(names)}, and macOS finds {target.foreignPersonalities} of a foreign type: name the libraries in two foreign types")
+		callFramesTooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "with the static libraries of this foreign type those of the program have more call frames than the 16 MiB that macOS finds: compile them without `-fomit-frame-pointer`{orDynamic}")
 		tooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "with the static libraries of this foreign type those of the program make {tooLargeText}: name a dynamic library in their place")
 	end 'refusal'
 end 'refusalFinding'
+
+// quotedNames are names in quotes, the last after an "and".
+function quotedNames(names ast.StringList) returns String
+	var quoted = ast.StringList.create(0)
+	for name in names 'names'
+		quoted.push("'{shownName(name)}'")
+	end 'names'
+	let last = try quoted.pop() otherwise panic("objects: no name to quote")
+	return last if quoted.isEmpty() else "{quoted.joined(separator: ", ")} and {last}"
+end 'quotedNames'
 
 let tooLargeText = "more than the 1 GiB of memory that a program's static libraries may take"
 
@@ -253,7 +273,8 @@ function archiveFinding(name String, at Count, why ObjectRefusal, words LibraryW
 		importLibrary(dlls) gives fileFinding(name, at: at, why: why, fix: importFix(dlls))
 		damaged gives fileFinding(name, at: at, why: why, fix: "make it again")
 		staleSymbolMap gives fileFinding(name, at: at, why: why, fix: "make it again")
-		otherProcessors(_, wanted) gives fileFinding(name, at: at, why: why, fix: "build it for {wanted} too")
+		otherProcessors(_, wanted, _) gives fileFinding(name, at: at, why: why, fix: "build it for {wanted} too")
+		universal gives fileFinding(name, at: at, why: why, fix: "a static library for {words.target()} holds {words.objects()} alone")
 	end 'why'
 end 'archiveFinding'
 
@@ -296,8 +317,8 @@ function ownMemberFix(why MemberRefusal, words LibraryWords) returns String
 		absolute32 gives ": {words.absolute32Fix()}{orDynamic}"
 		absoluteInCode gives ": {words.absoluteInCodeFix()}{orDynamic}"
 		unknownDirective(word) gives directiveFix(word)
-		writableCode gives ": make the section read-only{orDynamic}"
-		terminators gives ": register them with `atexit`{orDynamic}"
+		writableCode gives ": {words.codeFix()}{orDynamic}"
+		terminators gives ": {words.terminatorsFix()}{orDynamic}"
 		unboundUnwindRows gives ": compile it with MSVC or clang{orDynamic}"
 		unboundFrame gives ": compile it again, and leave its sections as the compiler wrote them{orDynamic}"
 		indirectFunction gives ": compile it without the attributes `ifunc`, `target_clones` and `target_version`{orDynamic}"
@@ -307,7 +328,7 @@ function ownMemberFix(why MemberRefusal, words LibraryWords) returns String
 		startFragment gives ": give the function the attribute `constructor` or `destructor` in place of the section{orDynamic}"
 		unreadRelocations gives ": have them written in the form RELA, as GCC and clang do unasked{orDynamic}"
 		compressedContents gives ": leave the section as the compiler wrote it{orDynamic}"
-		symbolOutside gives ": compile it without `-fsanitize=hwaddress`, in assembly define the symbol inside the section{orDynamic}"
+		symbolOutside gives ": {words.outsideFix()}{orDynamic}"
 		signedPointers or
 		unknownProcessorKind gives ": build it for {words.processor()}"
 		otherSystem gives ": build it for macOS"
@@ -353,10 +374,10 @@ end 'linkTimeFix'
 
 function partFaultText(why PartFault, words LibraryWords) returns String
 	return match why 'why'
-		alignment(section, bytes) gives "'{shownName(section)}' is to start at a multiple of {bytes} bytes, and {mostPartAlignment} is the most that a part of the image gives: ask for less"
+		alignment(section, bytes, most) gives "'{shownName(section)}' is to start at a multiple of {bytes} bytes, and {most} is the most that a part of the image gives: ask for less"
 		misshapen(section) gives "its section '{shownName(section)}' is a table that the system reads, and is not one of whole entries: compile it again{orDynamic}"
 		importedData(section, name, dll) gives "its section '{shownName(section)}' uses the variable '{shownName(name)}' of {shownName(dll)} as if it were its own: {words.variableFix()}"
-		importedDirectly(section, name) gives "its section '{shownName(section)}' uses '{shownName(name)}' of a dynamic library as if the program itself held it: compile it with `-fPIC`{orDynamic}"
+		importedDirectly(section, name) gives "its section '{shownName(section)}' uses '{shownName(name)}' of a dynamic library as if the program itself held it: {words.directFix()}{orDynamic}"
 		unplaced(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' in a section that no image holds: compile it again{orDynamic}"
 		absoluteTarget(section, symbol) gives "its section '{shownName(section)}' measures from itself to '{shownName(symbol)}', a fixed address, and the image moves: read the address from a word of 64 bits{orDynamic}"
 		pastReach(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' {words.pastReach()}{orDynamic}"

@@ -1,0 +1,96 @@
+// An input of maxon-bin/driver's tests of static libraries on macOS (foreignpartsserved.maxtest), which compile it as a test of the runtime.
+//
+// The opens of types with a static library that fail on macOS, the weak names of one that names no dynamic library, archives of other forms, and in
+// a program that C never calls back a walk of the stack and what C throws.
+
+foreign type Lacks has library ["/usr/lib/libSystem.B.dylib", "blocks.a"]
+	foreign function strings_length() returns CLong
+end 'Lacks'
+
+foreign type Leaves has library "starts.a"
+	foreign function starts_exit() returns CInt
+end 'Leaves'
+
+foreign type Falls has library "starts.a"
+	foreign function starts_crash() returns CInt
+end 'Falls'
+
+foreign type Weak has library "weak.a"
+	foreign function weak_absent() returns CInt
+	foreign function weak_length(text String) returns CInt
+	foreign function weak_ask_elsewhere(x CInt) returns CInt
+end 'Weak'
+
+foreign type Universal has library "universal.a"
+	foreign function small_next(by CInt) returns CInt
+end 'Universal'
+
+foreign type Prelinked has library ["/usr/lib/libc++.1.dylib", "prelinked.a"]
+	foreign function frames_gained() returns CInt
+	foreign function frames_dwarf_gained() returns CInt
+	foreign function frames_released(text String) returns CInt
+	foreign function frames_caught(value CInt) returns CInt
+	foreign function frames_caught_dwarf(value CInt) returns CInt
+	foreign function private_total(value CInt) returns CInt
+end 'Prelinked'
+
+function said(error ForeignOpenError) returns String
+	return match error 'error'
+		libraryNotFound(name, reason) gives "no library {name}: {reason}"
+		symbolNotFound(name) gives "no function {name}"
+		workerNotStarted(reason) gives "no worker: {reason}"
+	end 'error'
+end 'said'
+
+function lackingOpened()
+	var lacks = try Lacks.open() otherwise (e) 'refused'
+		print("{said(e)}\n")
+		return
+	end 'refused'
+	lacks.close()
+end 'lackingOpened'
+
+function leavingOpened()
+	var leaves = try Leaves.open() otherwise (e) 'refused'
+		print("{said(e)}\n")
+		return
+	end 'refused'
+	leaves.close()
+end 'leavingOpened'
+
+function fallingOpened()
+	var falls = try Falls.open() otherwise (e) 'refused'
+		print("{said(e)}\n")
+		return
+	end 'refused'
+	falls.close()
+end 'fallingOpened'
+
+function prelinkedUsed(mutates worker Prelinked) throws ForeignError
+	print("joined by a linker: frames {try worker.frames_gained()} {try worker.frames_dwarf_gained()}, released {try worker.frames_released("four")}, caught {try worker.frames_caught(5)} {try worker.frames_caught_dwarf(6)}, hidden {try worker.private_total(3)}\n")
+end 'prelinkedUsed'
+
+function main() returns ExitCode
+	lackingOpened()
+	leavingOpened()
+	fallingOpened()
+	var weak = try Weak.open() otherwise (e) 'closed'
+		panic("weak: {said(e)}")
+	end 'closed'
+	print("weak names {try weak.weak_absent() otherwise -1} {try weak.weak_length("four") otherwise -1} {try weak.weak_ask_elsewhere(5) otherwise -2}\n")
+	weak.close()
+	var universal = try Universal.open() otherwise (e) 'stopped'
+		panic("of a universal file: {said(e)}")
+	end 'stopped'
+	_ = try universal.small_next(5) otherwise -1
+	print("of a universal file {try universal.small_next(6) otherwise -1}\n")
+	universal.close()
+	var prelinked = try Prelinked.open() otherwise (e) 'lost'
+		panic("joined by a linker: {said(e)}")
+	end 'lost'
+	try prelinkedUsed(prelinked) otherwise (e) 'failed'
+		panic("joined by a linker: {e}")
+	end 'failed'
+	prelinked.close()
+	return 0
+end 'main'

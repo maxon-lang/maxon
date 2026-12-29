@@ -43,10 +43,10 @@ function leavesToOthers(done TargetCheck, taken TakenLibraries) returns bool
 	return others
 end 'leavesToOthers'
 
-// libraryAt is the library whose errors stand at site, by JudgedLibrary.named, none where no library's do.
-function libraryAt(done TargetCheck, site diag.Site) returns Option with String
+// libraryAt is the library whose errors stand at site, none where no library's do.
+function libraryAt(done TargetCheck, site diag.Site) returns Option with JudgedLibrary
 	for library in done.libraries 'libraries'
-		if library.site.module == site.module and library.site.offset == site.offset then return Option.some(library.named.clone())
+		if library.site.module == site.module and library.site.offset == site.offset then return Option.some(library.clone())
 	end 'libraries'
 	return Option.none
 end 'libraryAt'
@@ -120,15 +120,20 @@ function errorsOfTargetsThatRun(checks TargetChecks, taken TakenLibraries) retur
 end 'errorsOfTargetsThatRun'
 
 // addTargetErrors adds to all the errors of done that no check before it has said. Each target that reads a static library says
-// its own way what to do about it, so errors of one code about one library at one clause are one, and said holds those.
+// its own way what to do about it, so errors of one code about one library at one clause are one, and said holds those, and each
+// library that has any. Where done finds a library to be another target's, its code hangs on how its own archives are read, and
+// its error adds nothing to what is said of the library already.
 function addTargetErrors(mutates all diag.ErrorList, mutates said table.StringMap with bool, done TargetCheck)
 	var saying = ast.StringList.create(0)
 	for e in done.errs 'errors'
-		let library = libraryAt(done, site: e.site)
-		if library.isSome() 'library'
-			let fault = "{e.code} {library.clone().unwrap()}"
-			if said.has(fault) then continue 'errors'
+		let judged = libraryAt(done, site: e.site)
+		if judged.isSome() 'library'
+			let library = judged.unwrap()
+			let fault = "{e.code} {library.named}"
+			let any = "any {library.named}"
+			if said.has(fault) or (library.other.isSome() and said.has(any)) then continue 'errors'
 			saying.push(fault)
+			saying.push(any)
 		end 'library'
 		if not holdsError(all, e: e) then all.push(e.clone())
 	end 'errors'

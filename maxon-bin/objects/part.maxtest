@@ -45,7 +45,7 @@ end 'placeWords'
 
 function faultText(why PartFault) returns String
 	return match why 'why'
-		alignment(section, bytes) gives "alignment {bytes} of {section}"
+		alignment(section, bytes, _) gives "alignment {bytes} of {section}"
 		misshapen(section) gives "misshapen {section}"
 		importedData(section, name, dll) gives "data {name} of {dll} in {section}"
 		importedDirectly(section, name) gives "{name} used directly in {section}"
@@ -90,6 +90,8 @@ function partRefusalText(refusal PartRefusal) returns String
 		notCode(declared) gives "{declared} is no function"
 		splitSet(name, first, second) gives "{name} of two kinds: {placeWords(first)} {placeWords(second)}"
 		codeTooLarge gives "too much code"
+		personalities(names) gives "personalities {names.joined(separator: ", ")}"
+		callFramesTooLarge gives "too many call frames"
 		tooLarge gives "too large"
 	end 'refusal'
 end 'partRefusalText'
@@ -235,7 +237,7 @@ end 'linkNumbers'
 
 function sectionAddress(part PlacedPart, numbers table.StringMap with Count, member String, section String) returns Count
 	let number = try numbers.get("{member} {section}") otherwise panic("part test: no section {section} of {member}")
-	return target.sum(part.placement.startOf(part.layout.segmentOf(number)), b: part.layout.offsetOf(number))
+	return target.sum(part.placement.startOfRun(part.layout.runOf(number)), b: part.layout.offsetOf(number))
 end 'sectionAddress'
 
 function decimal(digits String) returns Count
@@ -287,12 +289,12 @@ function checkRelocation(making Making, numbers table.StringMap with Count, list
 	let address = factPlace(part, numbers: numbers, words: words, at: 1)
 	if what == "index" 'index'
 		let holder = segmentAt(part, address: sectionAddress(part, numbers: numbers, member: table.itemAt(words, at: 6), section: table.itemAt(words, at: 7)))
-		try Expect.equal("{fact}: {numberAt(part, address: address, width: 2)}", expected: "{fact}: {part.placement.sectionOf(holder)}")
+		try Expect.equal("{fact}: {numberAt(part, address: address, width: 2)}", expected: "{fact}: {part.placement.sectionOf(PieceRun.of(holder))}")
 		return
 	end 'index'
 	if kind == "sectionRelative32" 'within'
 		let expected = expectedTarget(making, numbers: numbers, words: words)
-		let start = part.placement.sectionStartOf(segmentAt(part, address: expected))
+		let start = part.placement.sectionStartOf(PieceRun.of(segmentAt(part, address: expected)))
 		try Expect.equal("{fact}: {farther(start, distance: numberAt(part, address: address, width: 4))}", expected: "{fact}: {expected}")
 		return
 	end 'within'
@@ -1224,3 +1226,45 @@ test 'every damaged copy of an archive makes a part or is refused, within what i
 	Expect.equal(target.sum(made, b: refused), expected: damagedPartCopies)
 	Expect.equal(made > 200 and refused > 200, expected: true)
 end 'every damaged copy of an archive makes a part or is refused, within what its bytes allow'
+
+// callingAll is an object for Linux or macOS that calls every name of a list.
+function callingAll(calls ast.StringList, platform ast.Target) returns LinkArchive
+	return match platform.system 'system'
+		linux gives elfCallingAll(calls, machine: target.elfMachineX64 if platform.arch == ast.TargetArch.x64 else target.elfMachineArm64)
+		macos gives machoLink("asker", objects: [machoCalling("main", calls: calls)])
+		windows or
+		wasi gives panic("part test: no such object for {platform.name()}")
+	end 'system'
+end 'callingAll'
+
+function elfCallingAll(calls ast.StringList, machine Count) returns LinkArchive
+	return elfLink("asker", objects: [elfCaller("main", calls: calls, number: callOf(machine))], machine: machine)
+end 'elfCallingAll'
+
+// expectDamagedParts links damaged copies of archives for Linux or macOS, each with an object that calls every name that it defines: a part comes of
+// some, the others are refused, and no part takes more than the copy's bytes allow.
+function expectDamagedParts(archives DamagedFiles, platform ast.Target, support LinkArchive, system SystemNameIndex, placement PartPlacement, seed Count) throws TestFailure
+	var random = table.DamageRandom.seeded(seed)
+	var made = 0 as Count
+	var refused = 0 as Count
+	var outgrown = 0 as Count
+	for i in 0 upto damagedPartCopies 'copies'
+		let copy = bodyDamaged(table.itemAt(archives, at: try i mod archives.count() otherwise panic("part test: no archives to damage")), random: random, platform: platform)
+		let bytes = copy.count()
+		let archive = try readObjectArchive(copy, platform: platform) otherwise 'unread'
+			refused = table.successor(refused)
+			continue 'copies'
+		end 'unread'
+		var functions = ast.StringList.create(0)
+		archive.addDefinedNames(functions)
+		let request = PartRequest.make(["main"], own: [callingAll(functions, platform: platform), LinkArchive.make("damaged", archive: archive)], support: support.clone(), system: system.clone(), opensLibraries: i mod 2 == 0, platform: platform)
+		let part = try linkedPart(request, placement: placement.clone()) otherwise 'refusal'
+			refused = table.successor(refused)
+			continue 'copies'
+		end 'refusal'
+		made = table.successor(made)
+		if outgrowsFile(part, bytes: bytes) or unwindsOutgrow(part) then outgrown = table.successor(outgrown)
+	end 'copies'
+	try Expect.equal(outgrown, expected: 0)
+	try Expect.equal(made > 200 and refused > 200, expected: true, message: "{made} made and {refused} refused")
+end 'expectDamagedParts'

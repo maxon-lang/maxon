@@ -8,27 +8,27 @@ function linuxFixture(name String, arch ast.TargetArch) returns NamedArchive
 	return linuxArchive("{name}.a", file: staticFixture("{elfFixture(arch, name: name)}.a"))
 end 'linuxFixture'
 
-// linuxOwnFile is a file that the compiler holds for a processor's parts.
-function linuxOwnFile(rest String, arch ast.TargetArch) returns NamedArchive
-	let path = "../../runtime/foreign/{ast.archName(arch)}-linux-{rest}"
-	return linuxArchive(rest, file: try File.readBinary(FilePath.init(path.clone())) otherwise panic("linux texts: {path} cannot be read"))
-end 'linuxOwnFile'
+// ownFile is a file that the compiler holds for the parts of a target.
+function ownFile(rest String, platform ast.Target) returns NamedArchive
+	let path = "../../runtime/foreign/{platform.name()}-{rest}"
+	return linuxArchive(rest, file: try File.readBinary(FilePath.init(path.clone())) otherwise panic("texts: {path} cannot be read"))
+end 'ownFile'
 
 function machineOf(arch ast.TargetArch) returns Count
 	return target.elfMachineX64 if arch == ast.TargetArch.x64 else target.elfMachineArm64
 end 'machineOf'
 
-function linuxFindings(consumes archives NamedArchives, functions ast.StringList, arch ast.TargetArch, consumes support NamedArchive) returns String
-	return match consumes foreignPartOf(functions.clone(), archives: archives, opensLibraries: false, support: support, systemNames: linuxOwnFile("system-names.txt", arch: arch), platform: linuxTargetOf(arch)) 'part'
+function findingsOn(platform ast.Target, consumes archives NamedArchives, functions ast.StringList, consumes support NamedArchive) returns String
+	return match consumes foreignPartOf(functions.clone(), archives: archives, opensLibraries: false, support: support, systemNames: ownFile("system-names.txt", platform: platform), platform: platform) 'part'
 		laid(_) gives "laid"
 		refused(findings, _) gives findingLines(findings)
 	end 'part'
-end 'linuxFindings'
+end 'findingsOn'
 
 // linuxSaid is what is said of a type for a processor that names archives and declares functions, and `laid` where they make a
 // part.
 function linuxSaid(consumes archives NamedArchives, functions ast.StringList, arch ast.TargetArch) returns String
-	return linuxFindings(archives, functions: functions, arch: arch, support: linuxOwnFile("support.a", arch: arch))
+	return findingsOn(linuxTargetOf(arch), archives: archives, functions: functions, support: ownFile("support.a", platform: linuxTargetOf(arch)))
 end 'linuxSaid'
 
 // The advice that ends the text of what another compile may not mend.
@@ -85,9 +85,13 @@ function elfRefusals(arch ast.TargetArch) returns RefusedTexts
 	return texts
 end 'elfRefusals'
 
-// linuxRefusal is the finding of a refusal of a type that names a.a and b.a.
+// refusalOn is the finding of a refusal of a type that names a.a and b.a.
+function refusalOn(platform ast.Target, refusal PartRefusal) returns String
+	return findingLines([refusalFinding(refusal, archives: ["a.a", "b.a"], platform: platform)])
+end 'refusalOn'
+
 function linuxRefusal(refusal PartRefusal, arch ast.TargetArch) returns String
-	return findingLines([refusalFinding(refusal, archives: ["a.a", "b.a"], platform: linuxTargetOf(arch))])
+	return refusalOn(linuxTargetOf(arch), refusal: refusal)
 end 'linuxRefusal'
 
 function ofMember(archive String, member String = "one.o") returns MemberPlace
@@ -126,7 +130,7 @@ function linuxFaults(past String) returns FaultTexts
 	texts.push(FaultText.make(PartFault.importedData(".text", name: "stdout", dll: "libc.so.6"), text: "its section '.text' uses the variable 'stdout' of libc.so.6 as if it were its own: declare it as a variable, as its header does"))
 	texts.push(FaultText.orDynamic(PartFault.importedDirectly(".text", name: "stdout"), text: "its section '.text' uses 'stdout' of a dynamic library as if the program itself held it: compile it with `-fPIC`"))
 	texts.push(FaultText.orDynamic(PartFault.unplaced(".data", symbol: "note"), text: "its section '.data' refers to 'note' in a section that no image holds: compile it again"))
-	texts.push(FaultText.make(PartFault.alignment(".data", bytes: 8192), text: "'.data' is to start at a multiple of 8192 bytes, and 4096 is the most that a part of the image gives: ask for less"))
+	texts.push(FaultText.make(PartFault.alignment(".data", bytes: 8192, most: 4096), text: "'.data' is to start at a multiple of 8192 bytes, and 4096 is the most that a part of the image gives: ask for less"))
 	texts.push(FaultText.make(PartFault.tooLarge, text: "it makes more than the 1 GiB of memory that a program's static libraries may take: name a dynamic library in its place"))
 	texts.push(FaultText.orDynamic(PartFault.pastReach(".text", symbol: "far"), text: "its section '.text' refers to 'far' {past}"))
 	return texts
@@ -203,23 +207,23 @@ function linuxSources() returns SourceTexts
 	return texts
 end 'linuxSources'
 
-// linuxMissing is what is said of a name that a member of a.a wants and nobody has, after who wants it.
-function linuxMissing(consumes missing MissingName, arch ast.TargetArch) returns String
+// missingOn is what is said of a name that a member of a.a wants and nobody has, after who wants it.
+function missingOn(platform ast.Target, consumes missing MissingName) returns String
 	let start = "0 E3914: nothing defines '{missing.name}', which the member 'one.o' of 'a.a' uses: "
-	let said = linuxRefusal(PartRefusal.missing([missing], count: 1, unread: UnreadMembers.create(0), unreadCount: 0), arch: arch)
+	let said = refusalOn(platform, refusal: PartRefusal.missing([missing], count: 1, unread: UnreadMembers.create(0), unreadCount: 0))
 	return (try said.cutPrefix(start) otherwise return said).clone()
-end 'linuxMissing'
+end 'missingOn'
 
-function wantedInLinux(name String, isInner bool = false, listedIn Option with String = Option.none) returns MissingName
-	return MissingName.make(name.clone(), wantedBy: Option.some(ofMember("a.a")), wishes: ast.StringList.create(0), isInner: isInner, listedIn: listedIn.clone())
-end 'wantedInLinux'
+function wantedName(name String, isInner bool = false, listedIn Option with String = Option.none, wishes ast.StringList = ast.StringList.create(0)) returns MissingName
+	return MissingName.make(name.clone(), wantedBy: Option.some(ofMember("a.a")), wishes: wishes.clone(), isInner: isInner, listedIn: listedIn.clone())
+end 'wantedName'
 
 test 'a name that a switch or a library of a compiler for Linux makes is told of with what to leave out or to name'
 	for (at, source) in linuxSources().enumerated() 'sources'
 		for name in source.names.split(" ") 'names'
 			for arch in elfArches 'processors'
 				let words = LibraryWords.of(linuxTargetOf(arch))
-				Expect.equal(linuxMissing(wantedInLinux(name), arch: arch), expected: "for '{name}', {source.advice}")
+				Expect.equal(missingOn(linuxTargetOf(arch), missing: wantedName(name)), expected: "for '{name}', {source.advice}")
 				Expect.isTrue(sourceOf(name, words: words).holds(table.itemAt(words.sources(), at: at as Count)), message: "'{name}' is of another source than the one in its place")
 			end 'processors'
 		end 'names'
@@ -231,10 +235,12 @@ end 'a name that a switch or a library of a compiler for Linux makes is told of 
 
 test 'every source of names is one of some system, and no name of C++ of the library itself has one'
 	for source in NameSource.allCases 'sources'
-		Expect.isTrue(LibraryWords.windowsX64.sources().contains(source) or LibraryWords.linuxX64.sources().contains(source), message: "no system has a source of {source.patterns().joined(separator: " ")}")
+		Expect.isTrue(LibraryWords.windowsX64.sources().contains(source) or LibraryWords.linuxX64.sources().contains(source) or LibraryWords.macosArm64.sources().contains(source), message: "no system has a source of {source.patterns().joined(separator: " ")}")
 	end 'sources'
 	for name in ["_Z5totalii", "_ZN4rows5totalEii", "_ZTI4Rows", "_ZTIN4rows3RowE", "_ZTIP4Rows", "_ZTV4Rows", "total", "omplete", "end"] 'own'
-		Expect.isTrue(not sourceOf(name, words: LibraryWords.linuxX64).isSome(), message: "'{name}' is the library's own")
+		for words in [LibraryWords.linuxX64, LibraryWords.macosArm64] 'systems'
+			Expect.isTrue(not sourceOf(name, words: words).isSome(), message: "'{name}' is the library's own for {words.target()}")
+		end 'systems'
 	end 'own'
 end 'every source of names is one of some system, and no name of C++ of the library itself has one'
 
@@ -249,9 +255,9 @@ end 'a name that only glibc or a library beside it has is told of with that libr
 
 test 'a library of the names that nobody has is said once, and a hidden name asks for a static one'
 	let listed = Option.some("libc.so.6") as Option with String
-	let said = linuxRefusal(PartRefusal.missing([wantedInLinux("error", listedIn: listed), wantedInLinux("getwd", listedIn: listed), wantedInLinux("own")], count: 3, unread: UnreadMembers.create(0), unreadCount: 0), arch: ast.TargetArch.x64)
+	let said = linuxRefusal(PartRefusal.missing([wantedName("error", listedIn: listed), wantedName("getwd", listedIn: listed), wantedName("own")], count: 3, unread: UnreadMembers.create(0), unreadCount: 0), arch: ast.TargetArch.x64)
 	Expect.equal(said, expected: "0 E3914: nothing defines 'error', 'getwd' and 'own', which the member 'one.o' of 'a.a' uses: name the library that has them; for 'error', name `libc.so.6` too, and the program then runs only where that library has the name")
-	Expect.equal(linuxMissing(wantedInLinux("error", isInner: true, listedIn: listed), arch: ast.TargetArch.x64), expected: "for 'error', name the static library that has it, or declare it without hidden visibility, which keeps every dynamic library from giving it")
+	Expect.equal(missingOn(ast.Target.linuxX64(), missing: wantedName("error", isInner: true, listedIn: listed)), expected: "for 'error', name the static library that has it, or declare it without hidden visibility, which keeps every dynamic library from giving it")
 end 'a library of the names that nobody has is said once, and a hidden name asks for a static one'
 
 // LinuxCase is an archive that a compiler made, a function of it, and what is said of a type that names the two.
@@ -349,6 +355,6 @@ test 'an object for another system or processor says which it is for'
 end 'an object for another system or processor says which it is for'
 
 test 'a support archive that is damaged is told of as no file of the program'
-	let said = linuxFindings([linuxFixture("glue", arch: ast.TargetArch.x64)], functions: ["glue_sort_gcc"], arch: ast.TargetArch.x64, support: linuxArchive("support.a", file: "none".toByteArray()))
+	let said = findingsOn(linuxTargetOf(ast.TargetArch.x64), archives: [linuxFixture("glue", arch: ast.TargetArch.x64)], functions: ["glue_sort_gcc"], support: linuxArchive("support.a", file: "none".toByteArray()))
 	Expect.equal(said, expected: "0 E3912: 'support.a' is not used: it is not an archive; it is a file of the compiler's own: install Maxon again")
 end 'a support archive that is damaged is told of as no file of the program'

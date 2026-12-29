@@ -386,7 +386,7 @@ function main() returns ExitCode
 	let log = "ok\nWARN: slow\nERROR: disk\n".toByteArray()
 	let wanted = ByteNeedles.of(ByteNeedleList from ["ERROR".toByteArray(), "WARN".toByteArray()])
 	let first = try wanted.find(log) otherwise return 1
-	let lineStart = try ByteSearch.findLastByte(0x0A, within: log, before: first) otherwise return 2
+	let lineStart = try ByteSearch.findLastByte(0x0A, within: log, before: first as Count) otherwise return 2
 	print("{first}, after the line end at {lineStart}, of {ByteSearch.countByte(0x0A, within: log)} lines\n")
 	return 0
 end 'main'
@@ -406,7 +406,7 @@ end 'main'
 function main() returns ExitCode
 	let log = "ok\nerror: disk\nok\nerror: net\n".toByteArray()
 	let first = try ByteSearch.find("error".toByteArray(), within: log) otherwise return 1
-	let lineEnd = try ByteSearch.findByte(0x0A, within: log, from: first) otherwise return 2
+	let lineEnd = try ByteSearch.findByte(0x0A, within: log, from: first as Count) otherwise return 2
 	print("{first} to {lineEnd}\n")
 	let none = try ByteSearch.find("fatal".toByteArray(), within: log) otherwise (e) 'absent'
 		print("{e}\n")

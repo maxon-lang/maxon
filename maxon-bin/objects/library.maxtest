@@ -11,6 +11,8 @@ let machoArm64 = "libtotal-macho-arm64.dylib"
 
 let machoUniversal = "libtotal-macho-universal.dylib"
 
+let machoSlicesApart = "libslices-macho-universal.dylib"
+
 let machoCpp = "librow-cpp-macho-arm64.dylib"
 
 let machoForward = "libforward-macho-arm64.dylib"
@@ -109,6 +111,39 @@ test 'a universal Mach-O library answers for each processor'
 	let image = "macOS @rpath/libtotal-macho-universal.dylib: {totalNames} {needsSystem}"
 	Expect.equal(answerOf(fixture(machoUniversal)), expected: "macho for x64 arm64 | x64/{image} | arm64/{image}")
 end 'a universal Mach-O library answers for each processor'
+
+test 'a universal library has the names that each of its slices for arm64 has, and says which slice lacks another'
+	let image = "arm64/macOS @rpath/libslices-macho-universal.dylib: in_both {needsSystem}"
+	let file = fixture(machoSlicesApart)
+	Expect.equal(answerOf(file), expected: "macho for arm64 arm64 | {image} | {image}")
+	let library = try readLibrary(file)
+	for read in library.images 'images'
+		var lacks = ast.StringList.create(0)
+		for lack in read.lacks 'lacks'
+			lacks.push("{lack.name}: {lack.slices}")
+		end 'lacks'
+		Expect.equal(lacks.joined(separator: "; "), expected: "in_plain: the slice for arm64e; in_signed: the slice for arm64")
+	end 'images'
+end 'a universal library has the names that each of its slices for arm64 has, and says which slice lacks another'
+
+test 'the names of three slices for one target are those of each, and a slice for another target takes none from them'
+	var images = LibraryImages.create(0)
+	for (names, arch) in [(["a", "b", "c"], ast.TargetArch.arm64), (["a", "d"], ast.TargetArch.x64), (["a", "b"], ast.TargetArch.arm64), (["a", "c"], ast.TargetArch.arm64)] 'slices'
+		let held = names.clone() as ast.StringList
+		images.push(LibraryImage.make(LibraryProcessor.targeted(arch), system: LibrarySystem.targeted(ast.TargetSystem.macos), ownName: Option.none, names: held, reexports: ast.StringList.create(0), needs: ast.StringList.create(0), loads: ImageLoads.none()))
+	end 'slices'
+	keepSharedNames(images, slices: ["arm64", "x86_64", "arm64e", "arm64 of the kind 12"])
+	var said = ast.StringList.create(0)
+	for image in images 'images'
+		var lacks = ""
+		for lack in image.lacks 'lacks'
+			lacks = "{lacks}; {lack.name} not in {lack.slices}"
+		end 'lacks'
+		said.push("{image.names.joined(separator: " ")}{lacks}")
+	end 'images'
+	let shared = "a; b not in the slice for arm64 of the kind 12; c not in the slice for arm64e"
+	Expect.equal(said.joined(separator: " | "), expected: "{shared} | a d | {shared} | {shared}")
+end 'the names of three slices for one target are those of each, and a slice for another target takes none from them'
 
 test 'a universal header of 64-bit offsets reads as one of 32-bit'
 	let narrow = fixture(machoUniversal)
@@ -238,6 +273,22 @@ test 'a universal archive passes over its slices of 32 bits'
 	let narrowed = patched(fixture(universalArchive), at: fatHeaderBytes, width: 4, value: 0x07000000)
 	Expect.equal(answerOf(narrowed), expected: "archive for x86 arm64 | arm64/macOS -: {archiveNames}")
 end 'a universal archive passes over its slices of 32 bits'
+
+// archiveSlice is a part of a universal file for a kind of arm64: an archive of an object that defines one name.
+function archiveSlice(kind Count, name String) returns CraftedSlice
+	return (target.machoCpuArm64, kind, archiveOfOne(machoCalling(name, calls: ast.StringList.create(0)).file()))
+end 'archiveSlice'
+
+test 'a universal archive gives the names of the slice that a link takes, and of no other for the processor'
+	let signed = archiveSlice(0x80000002, name: "of_arm64e")
+	let later = archiveSlice(0x8000000C, name: "of_a_later_kind")
+	let plain = archiveSlice(0, name: "of_any")
+	let eighth = archiveSlice(1, name: "of_version_8")
+	Expect.equal(answerOf(universalOf([signed.clone(), eighth.clone(), later.clone(), plain.clone()])), expected: "archive for arm64e arm64 arm64 of the kind 12 | arm64/macOS -: of_any")
+	Expect.equal(answerOf(universalOf([signed.clone(), eighth])), expected: "archive for arm64e arm64 | arm64/macOS -: of_version_8")
+	Expect.equal(answerOf(universalOf([signed, later])), expected: "archive for arm64e arm64 of the kind 12 | ")
+	try Expect.contains(answerOf(universalOf([plain.clone(), plain])), needle: "a second part for arm64 of a universal file")
+end 'a universal archive gives the names of the slice that a link takes, and of no other for the processor'
 
 test 'the members of an archive have their long names'
 	for library in [coffArchive, elfArchive, machoArchive] 'libraries'

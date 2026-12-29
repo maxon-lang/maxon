@@ -4,32 +4,47 @@
 
 // PartPlacement is where the image puts each segment of a part, by the segment's order: its address from the image's start,
 // the number of the section of the image that holds it, and where that section starts, which is not the segment's own start
-// where several parts share the section. The base is the address of the image's start, 0 where the system may move it.
+// where several parts share the section. The base is the address of the image's start, 0 where the system may move it. callFrames is
+// where the part's entries are among the image's call frames, none in an image that leaves them in the part.
 export type PartPlacement
 	var base as Count
 	var starts as table.Places
 	var sections as table.Places
 	var sectionStarts as table.Places
+	var callFrames as Option with Count
 
-	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places) returns PartPlacement
-		return PartPlacement{base: base, starts: starts, sections: sections, sectionStarts: sectionStarts}
+	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places, consumes callFrames Option with Count = Option.none) returns PartPlacement
+		return PartPlacement{base: base, starts: starts, sections: sections, sectionStarts: sectionStarts, callFrames: callFrames}
 	end 'make'
 
 	export function startOf(segment PartSegment) returns Count
-		return table.itemAt(starts, at: segment.ordinal as Count)
+		return self.startOfRun(PieceRun.of(segment))
 	end 'startOf'
 
+	function startOfRun(run PieceRun) returns Count
+		return match run 'run'
+			code or
+			constants or
+			relocatedConstants or
+			data gives table.itemAt(starts, at: run.ordinal as Count)
+			callFrames gives match self.callFrames 'frames'
+				some(at) gives at
+				none gives panic("objects: call frames in an image that leaves them in the part")
+			end 'frames'
+		end 'run'
+	end 'startOfRun'
+
 	// placeOf is where a place of the part is from the image's start.
-	function placeOf(place PartAddress) returns Count
-		return target.sum(self.startOf(place.segment), b: place.at)
+	export function placeOf(place PartAddress) returns Count
+		return target.sum(self.startOfRun(place.run), b: place.at)
 	end 'placeOf'
 
-	function sectionOf(segment PartSegment) returns Count
-		return table.itemAt(sections, at: segment.ordinal as Count)
+	function sectionOf(run PieceRun) returns Count
+		return table.itemAt(sections, at: run.ordinal as Count)
 	end 'sectionOf'
 
-	function sectionStartOf(segment PartSegment) returns Count
-		return table.itemAt(sectionStarts, at: segment.ordinal as Count)
+	function sectionStartOf(run PieceRun) returns Count
+		return table.itemAt(sectionStarts, at: run.ordinal as Count)
 	end 'sectionStartOf'
 end 'PartPlacement'
 
@@ -74,7 +89,7 @@ export function orderFrames(mutates frames FramedCodes)
 	frames.sortBy(function(a FramedCode, b FramedCode) gives table.countOrderAfter(codeOrder(a.code, extent: a.bytes, otherStart: b.code, otherExtent: b.bytes), a: a.entry, b: b.entry))
 end 'orderFrames'
 
-// PlacedPart is a part at its place: the bytes that each segment holds, the code of it that has entries of call frames, in the
+// PlacedPart is a part at its place: the bytes that each run holds, those of the segments first, the code of it that has entries of call frames, in the
 // order of the code, and where from the image's start the words are that the open adds the start to.
 export type PlacedPart
 	export var layout as PartLayout
@@ -83,6 +98,11 @@ export type PlacedPart
 	export var frames as FramedCodes
 	var addresses as table.Places
 	var importedAddresses as Array with ImportedAddress
+
+	// callFrameBytes are the entries that the image has among its own call frames.
+	export function callFrameBytes() returns borrowed ByteArray
+		return table.itemAt(segments, at: PieceRun.callFrames.ordinal as Count)
+	end 'callFrameBytes'
 
 	static function make(consumes layout PartLayout, consumes placement PartPlacement, consumes segments SegmentBytes) returns PlacedPart
 		return PlacedPart{layout: layout, placement: placement, segments: segments, frames: FramedCodes.create(0), addresses: table.Places.create(0), importedAddresses: Array.create(0)}
@@ -94,13 +114,13 @@ export type PlacedPart
 	end 'placedAt'
 end 'PlacedPart'
 
-// PartAddress is a place in a part: its segment and its offset there.
-type PartAddress
-	var segment as PartSegment
+// PartAddress is a place in a part: its run and its offset there.
+export type PartAddress
+	var run as PieceRun
 	var at as Count
 
-	static function make(segment PartSegment, at Count) returns PartAddress
-		return PartAddress{segment: segment, at: at}
+	static function make(run PieceRun, at Count) returns PartAddress
+		return PartAddress{run: run, at: at}
 	end 'make'
 end 'PartAddress'
 
@@ -219,22 +239,22 @@ export function placedPart(consumes layout PartLayout, consumes placement PartPl
 	return part
 end 'placedPart'
 
-// heldBytes are the segments as the members' files have them.
+// heldBytes are the runs as the members' files have them.
 function heldBytes(layout PartLayout) returns SegmentBytes
 	let zeros = ByteArray.create(1)
 	let trap = layout.code().padding.clone()
 	var segments = SegmentBytes.create(0)
-	for segment in PartSegment.allCases 'segments'
+	for run in PieceRun.allCases 'segments'
 		var bytes = ByteArray.create(0)
-		let filler = trap.clone() if segment == PartSegment.code else zeros.clone()
+		let filler = trap.clone() if run == PieceRun.code else zeros.clone()
 		for section in layout.order 'sections'
 			let held = layout.reach.sectionAt(section)
-			if layout.segmentOf(section) != segment or not held.contents.isSome() then continue 'sections'
+			if layout.runOf(section) != run or not held.contents.isSome() then continue 'sections'
 			let span = held.contents.clone().unwrap()
 			pad(bytes, upTo: layout.offsetOf(section), filler: filler)
 			bytes.append((try table.itemAt(layout.reach.selection.request.archives, at: layout.reach.memberHolding(section).archive).archive.file.slice(span.start, endIndex: span.finish()) otherwise panic("objects: a section past its file")).toArray())
 		end 'sections'
-		pad(bytes, upTo: layout.sizeOf(segment).held, filler: filler)
+		pad(bytes, upTo: layout.sizeOfRun(run).held, filler: filler)
 		segments.push(bytes)
 	end 'segments'
 	return segments
@@ -250,11 +270,11 @@ end 'pad'
 // addressOf is where in the part a target stands, none for one that is not in it.
 function addressOf(layout PartLayout, leads LinkTarget) returns Option with PartAddress
 	return match leads 'leads'
-		section(number, at) gives Option.some(PartAddress.make(layout.segmentOf(number), at: target.sum(layout.offsetOf(number), b: at)))
-		common(name) gives Option.some(PartAddress.make(PartSegment.data, at: table.itemAt(layout.commons, at: placeIn(layout.reach.commonAt, key: name))))
-		imported(name) gives Option.some(PartAddress.make(PartSegment.code, at: placeIn(layout.jumps, key: placeIn(layout.reach.slotAt, key: name))))
-		importedWord(name) gives Option.some(PartAddress.make(PartSegment.relocatedConstants, at: placeIn(layout.slotOffsets, key: placeIn(layout.reach.slotAt, key: name))))
-		word(at) gives Option.some(PartAddress.make(PartSegment.relocatedConstants, at: table.itemAt(layout.wordOffsets, at: at)))
+		section(number, at) gives Option.some(PartAddress.make(layout.runOf(number), at: target.sum(layout.offsetOf(number), b: at)))
+		common(name) gives Option.some(PartAddress.make(PieceRun.data, at: table.itemAt(layout.commons, at: placeIn(layout.reach.commonAt, key: name))))
+		imported(name) gives Option.some(PartAddress.make(PieceRun.code, at: placeIn(layout.jumps, key: placeIn(layout.reach.slotAt, key: name))))
+		importedWord(name) gives Option.some(PartAddress.make(PieceRun.relocatedConstants, at: placeIn(layout.slotOffsets, key: placeIn(layout.reach.slotAt, key: name))))
+		word(at) gives Option.some(PartAddress.make(PieceRun.relocatedConstants, at: table.itemAt(layout.wordOffsets, at: at)))
 		setStart(set) gives Option.some(setPlace(layout, set: set, isStop: false))
 		setStop(set) gives Option.some(setPlace(layout, set: set, isStop: true))
 		absolute or
@@ -266,7 +286,7 @@ end 'addressOf'
 
 function setPlace(layout PartLayout, set Count, isStop bool) returns PartAddress
 	let range = table.itemAt(layout.setRanges, at: set).clone().unwrap()
-	return PartAddress.make(range.segment, at: range.finish if isStop else range.start)
+	return PartAddress.make(range.run, at: range.finish if isStop else range.start)
 end 'setPlace'
 
 function placeIn(places table.IntMap with Count, key Count) returns Count
@@ -293,7 +313,7 @@ function valueOf(part PlacedPart, leads LinkTarget) returns Count
 end 'valueOf'
 
 function relocateSection(mutates part PlacedPart, section Count, relocation Relocation, leads LinkTarget) throws PartRefusal
-	let place = PartAddress.make(part.layout.segmentOf(section), at: target.sum(part.layout.offsetOf(section), b: relocation.at as Count))
+	let place = PartAddress.make(part.layout.runOf(section), at: target.sum(part.layout.offsetOf(section), b: relocation.at as Count))
 	let field = part.placement.placeOf(place)
 	if isAbsolute(relocation.kind) 'address'
 		match dutyOf(part.layout.reach, leads: leads) 'duty'
@@ -310,11 +330,11 @@ end 'relocateSection'
 // framedCodeOf reads an entry of call frames whose relocations are written, as an unwinder does: the address of its code, which is that
 // itself or the way to it from its own field, and how much code there is.
 function framedCodeOf(part PlacedPart, section Count) returns FramedCode
-	let entry = PartAddress.make(part.layout.segmentOf(section), at: part.layout.offsetOf(section))
-	let field = PartAddress.make(entry.segment, at: target.sum(entry.at, b: frameCodeAt))
+	let entry = PartAddress.make(part.layout.runOf(section), at: part.layout.offsetOf(section))
+	let field = PartAddress.make(entry.run, at: target.sum(entry.at, b: frameCodeAt))
 	let address = table.itemAt(part.layout.reach.sectionAt(section).relocations, at: 0).kind.clone()
 	let width = address.width() as Count
-	let bytes = table.itemAt(part.segments, at: entry.segment.ordinal as Count)
+	let bytes = table.itemAt(part.segments, at: entry.run.ordinal as Count)
 	let written = target.readLittle(bytes, at: field.at, width: width)
 	let code = written if isAbsolute(address) else wrappingSum(part.placedAt(field), b: target.signExtended(written, bits: target.product(width, b: target.bitsPerByte)))
 	let range = target.readLittle(bytes, at: target.sum(entry.at, b: frameRangeAt(address.width())), width: width)
@@ -382,8 +402,8 @@ function numberOf(part PlacedPart, place PartAddress, kind RelocationKind, leads
 		absolute64 gives to
 		imageRelative32 gives wrappingDifference(to, b: part.placement.base)
 		pcRelative32(bias) gives wrappingDifference(to, b: target.sum(field, b: target.sum(kind.width() as Count, b: bias as Count)))
-		sectionRelative32 gives wrappingDifference(to, b: target.sum(part.placement.base, b: part.placement.sectionStartOf(segmentHolding(part.layout, leads: leads))))
-		sectionIndex16 gives wrappingSum(part.placement.sectionOf(segmentHolding(part.layout, leads: leads)), b: ast.signedToU64Bits(addend))
+		sectionRelative32 gives wrappingDifference(to, b: target.sum(part.placement.base, b: part.placement.sectionStartOf(runHolding(part.layout, leads: leads))))
+		sectionIndex16 gives wrappingSum(part.placement.sectionOf(runHolding(part.layout, leads: leads)), b: ast.signedToU64Bits(addend))
 		distance64 or
 		near21 or
 		branch26 or
@@ -406,7 +426,7 @@ function fieldWritten(mutates part PlacedPart, place PartAddress, kind Relocatio
 		return true
 	end 'whole'
 	if part.placedAt(place) mod width != 0 then panic("objects: an instruction at a place that is no multiple of its size")
-	var instruction = target.readLittle(table.itemAt(part.segments, at: place.segment.ordinal as Count), at: place.at, width: width)
+	var instruction = target.readLittle(table.itemAt(part.segments, at: place.run.ordinal as Count), at: place.at, width: width)
 	for run in runs 'runs'
 		instruction = run.merged(instruction, number: number shr range.scale)
 	end 'runs'
@@ -414,14 +434,14 @@ function fieldWritten(mutates part PlacedPart, place PartAddress, kind Relocatio
 	return true
 end 'fieldWritten'
 
-function segmentHolding(layout PartLayout, leads LinkTarget) returns PartSegment
+function runHolding(layout PartLayout, leads LinkTarget) returns PieceRun
 	let address = addressOf(layout, leads: leads)
 	if not address.isSome() then panic("objects: a section of what stands in none")
-	return address.unwrap().segment
-end 'segmentHolding'
+	return address.unwrap().run
+end 'runHolding'
 
 function writeInPart(mutates part PlacedPart, place PartAddress, width Count, value Count)
-	target.writeLittle(try part.segments.get(place.segment.ordinal as Count) otherwise panic("objects: a segment past the last"), at: place.at, width: width, value: value)
+	target.writeLittle(try part.segments.get(place.run.ordinal as Count) otherwise panic("objects: a run past the last"), at: place.at, width: width, value: value)
 end 'writeInPart'
 
 // wrappingSum and wrappingDifference are those of two words, as the processor adds and takes away addresses.
@@ -440,9 +460,9 @@ function writeJumps(mutates part PlacedPart) throws PartRefusal
 		if not imported.called then continue 'slots'
 		let word = LinkTarget.importedWord(try part.layout.reach.selection.names.places.get(imported.name) otherwise panic("objects: a word of a name that is not of the link"))
 		let at = placeIn(part.layout.jumps, key: slot)
-		target.copyInto(try part.segments.get(PartSegment.code.ordinal as Count) otherwise panic("objects: a segment past the last"), at: at, src: code.jump)
+		target.copyInto(try part.segments.get(PieceRun.code.ordinal as Count) otherwise panic("objects: a run past the last"), at: at, src: code.jump)
 		for field in code.jumpFields 'fields'
-			let place = PartAddress.make(PartSegment.code, at: target.sum(at, b: field.at))
+			let place = PartAddress.make(PieceRun.code, at: target.sum(at, b: field.at))
 			let number = numberOf(part, place: place, kind: field.kind, leads: word, addend: 0)
 			if not fieldWritten(part, place: place, kind: field.kind, number: number) then throw PartRefusal.tooLarge
 		end 'fields'
@@ -453,7 +473,7 @@ end 'writeJumps'
 function writeWords(mutates part PlacedPart)
 	for i in 0 upto part.layout.reach.words.count() 'words'
 		let leads = table.itemAt(part.layout.reach.words, at: i).clone()
-		let place = PartAddress.make(PartSegment.relocatedConstants, at: table.itemAt(part.layout.wordOffsets, at: i))
+		let place = PartAddress.make(PieceRun.relocatedConstants, at: table.itemAt(part.layout.wordOffsets, at: i))
 		writeInPart(part, place: place, width: ast.wordBytes, value: valueOf(part, leads: leads))
 		match dutyOf(part.layout.reach, leads: leads) 'duty'
 			nothing then continue 'words'
@@ -472,7 +492,7 @@ function sortRows(mutates part PlacedPart)
 		let from = target.sum(start, b: target.product(order.get(to), b: unwindRowBytes))
 		let into = target.sum(start, b: target.product(to, b: unwindRowBytes))
 		for i in 0 upto unwindRowBytes 'bytes'
-			writeInPart(part, place: PartAddress.make(PartSegment.constants, at: target.sum(into, b: i)), width: 1, value: table.itemAt(constants, at: target.sum(from, b: i)) as Count)
+			writeInPart(part, place: PartAddress.make(PieceRun.constants, at: target.sum(into, b: i)), width: 1, value: table.itemAt(constants, at: target.sum(from, b: i)) as Count)
 		end 'bytes'
 	end 'rows'
 end 'sortRows'

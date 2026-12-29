@@ -24,45 +24,58 @@ test 'a static library that changes while a compile holds it is linked as it was
 	made.ended()
 end 'a static library that changes while a compile holds it is linked as it was read, and the compile knows that it moved'
 
-// staticProgram is a program whose foreign type names a static library, where written is the text of its String literal.
-function staticProgram(written String) returns String
-	return "foreign type Strings has library \"{written}\"\n\tforeign function strings_sum_gcc(k CInt) returns CInt\nend 'Strings'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+// staticProgram is a program whose foreign type names a static library, where written is the text of its String literal, and
+// declares the function of C called declared.
+function staticProgram(written String, declared String) returns String
+	return "foreign type Strings has library \"{written}\"\n\tforeign function {declared}(k CInt) returns CInt\nend 'Strings'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 end 'staticProgram'
 
-// staticErrors are the errors of a check for target of staticProgram(written), in a directory of its own for use, which holds
-// the fixture of x64 Linux as `x64.a` and that of arm64 Linux as `arm64.lib`.
-function staticErrors(use String, written String, target ast.Target) returns String
+// staticErrors are the errors of a check for target of staticProgram, in a directory of its own for use, which holds the
+// fixture of x64 Linux as `x64.a`, that of arm64 Linux as `arm64.lib` and that of macOS as `macos.lib`.
+function staticErrors(use String, written String, target ast.Target, declared String = "strings_sum_gcc") returns String
 	var made = TestDirectory.make("static-libraries", of: use)
-	for (name, processor) in [("x64.a", "x64"), ("arm64.lib", "arm64")] 'libraries'
-		writeLibrary(FilePath.joinedSpelling(made.path, name: name), content: fileBytes("{partFixtureDirectory}/elf/{processor}/strings.a"))
+	for (name, fixture) in [("x64.a", "elf/x64/strings.a"), ("arm64.lib", "elf/arm64/strings.a"), ("macos.lib", "macho/glue.a")] 'libraries'
+		writeLibrary(FilePath.joinedSpelling(made.path, name: name), content: fileBytes("{partFixtureDirectory}/{fixture}"))
 	end 'libraries'
-	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: staticProgram(written))
+	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: staticProgram(written, declared: declared))
 	// A check that finds the instances holds the program, and reads its static libraries.
 	return errorsIn(made, target: target, goal: Goal.instances)
 end 'staticErrors'
 
-test 'a static library is linked for x64 Windows and for both Linux targets, and refused for arm64 macOS'
+// refusedElsewhere is the refusal of the static library written, whose members are all another target's as said says, for the declared C
+// function.
+function refusedElsewhere(declared String, written String, members StringArray, said String) returns String
+	var places = StringArray.create(0)
+	for member in members 'members'
+		places.push("the member '{member}' of '{written}' is {said}")
+	end 'members'
+	return "E3914 nothing defines '{declared}', which the foreign type declares: name the library that has it. The names of these members are not read, and may be among them: {places.joined(separator: "; ")}"
+end 'refusedElsewhere'
+
+test 'a static library is linked for its own target of Linux or macOS, whatever its extension, and refused for another'
 	let linuxArm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
 	table.assertEqStr(staticErrors("linked", written: "x64.a", target: ast.Target.linuxX64()), expected: "", label: "an archive on x64 Linux")
 	// `.lib` is a static library on Linux too: what the file holds says whose it is.
 	table.assertEqStr(staticErrors("linked", written: "arm64.lib", target: linuxArm64), expected: "", label: "a .lib of ELF objects on arm64 Linux")
 	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	table.assertEqStr(staticErrors("linked", written: "macos.lib", target: macos, declared: "glue_sort"), expected: "", label: "a .lib of Mach-O objects on arm64 macOS")
 	for written in ["x64.a", "arm64.lib"] 'libraries'
-		table.assertEqStr(staticErrors("linked", written: written, target: macos), expected: "E3931 '{written}' is a static library, which the link reads for x64 Windows and Linux alone so far: name a dynamic library on arm64-macos", label: "{written} on macOS")
+		table.assertEqStr(staticErrors("linked", written: written, target: macos), expected: refusedElsewhere("strings_sum_gcc", written: written, members: ["strings_gcc.o", "strings_clang.o"], said: "an ELF object: a static library for arm64-macos holds Mach-O objects for macOS alone"), label: "{written} on macOS")
 	end 'libraries'
-end 'a static library is linked for x64 Windows and for both Linux targets, and refused for arm64 macOS'
+	table.assertEqStr(staticErrors("linked", written: "macos.lib", target: linuxArm64, declared: "glue_sort"), expected: refusedElsewhere("glue_sort", written: "macos.lib", members: ["glue.o", "glue_more.o"], said: "a Mach-O object: a static library for arm64-linux holds ELF objects for Linux alone"), label: "an archive of macOS on arm64 Linux")
+end 'a static library is linked for its own target of Linux or macOS, whatever its extension, and refused for another'
 
-test 'a static library of Linux is named by a path of Linux, and a name that a Windows host would read for itself is refused'
+test 'a static library of Linux or macOS is named by a path of its system, and a name that a Windows host would read for itself is refused'
 	let drive = "names a drive of Windows, which its program's system has none of: write its path from the folder of the file that states it, or a whole one, as `/folder/name`"
 	let backslash = "has a `\\`, which parts no names in a path of its program's system: write `/` between the names"
-	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)] 'targets'
 		for (written, said) in [("C:x64.a", "'C:x64.a' {drive}"), ("c:/libs/x64.a", "'c:/libs/x64.a' {drive}"), ("sub\\\\x64.a", "'sub\\x64.a' {backslash}"), ("/no-such-directory/x64.a", "'/no-such-directory/x64.a' cannot be read: there is no file at that path (/no-such-directory/x64.a); a static library is named by its path from the file that declares the foreign type")] 'names'
 			table.assertEqStr(staticErrors("named", written: written, target: target), expected: "E3932 {said}", label: "{written} on {target.name()}")
 		end 'names'
 	end 'targets'
 	// A `..` is taken out of the text, so that no directory has to be there.
 	table.assertEqStr(staticErrors("named", written: "sub/../x64.a", target: ast.Target.linuxX64()), expected: "", label: "a `..` of a directory that is not there")
-end 'a static library of Linux is named by a path of Linux, and a name that a Windows host would read for itself is refused'
+end 'a static library of Linux or macOS is named by a path of its system, and a name that a Windows host would read for itself is refused'
 
 // placeWord names where the name of a static library leads, for a program of system that a compiler on hostSystem makes.
 function placeWord(name String, system ast.TargetSystem, hostSystem ast.TargetSystem) returns String
@@ -75,17 +88,18 @@ end 'placeWord'
 
 test 'a name of a static library leads where its target says, on a Windows host as on another'
 	for host in [ast.TargetSystem.windows, ast.TargetSystem.linux, ast.TargetSystem.macos] 'hosts'
-		let linux = ast.TargetSystem.linux
-		for name in ["x.a", "sub/x.lib", "../x.a", "./C:x.a"] 'relative'
-			Expect.equal(placeWord(name, system: linux, hostSystem: host), expected: "read")
-		end 'relative'
-		for name in ["C:x.a", "C:/x.a", "sub\\x.a", "\\x.a", "\\\\server\\share\\x.a"] 'ofWindows'
-			Expect.equal(placeWord(name, system: linux, hostSystem: host), expected: "nowhere")
-		end 'ofWindows'
-		let whole = "elsewhere" if host == ast.TargetSystem.windows else "read"
-		for name in ["/usr/lib/x.a", "//server/share/x.a"] 'whole'
-			Expect.equal(placeWord(name, system: linux, hostSystem: host), expected: whole)
-		end 'whole'
+		for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
+			for name in ["x.a", "sub/x.lib", "../x.a", "./C:x.a"] 'relative'
+				Expect.equal(placeWord(name, system: system, hostSystem: host), expected: "read")
+			end 'relative'
+			for name in ["C:x.a", "C:/x.a", "sub\\x.a", "\\x.a", "\\\\server\\share\\x.a"] 'ofWindows'
+				Expect.equal(placeWord(name, system: system, hostSystem: host), expected: "nowhere")
+			end 'ofWindows'
+			let whole = "elsewhere" if host == ast.TargetSystem.windows else "read"
+			for name in ["/usr/lib/x.a", "//server/share/x.a"] 'whole'
+				Expect.equal(placeWord(name, system: system, hostSystem: host), expected: whole)
+			end 'whole'
+		end 'systems'
 		let windows = ast.TargetSystem.windows
 		Expect.equal(placeWord("sub\\x.lib", system: windows, hostSystem: host), expected: "read")
 		Expect.equal(placeWord("/x.lib", system: windows, hostSystem: host), expected: "nowhere")

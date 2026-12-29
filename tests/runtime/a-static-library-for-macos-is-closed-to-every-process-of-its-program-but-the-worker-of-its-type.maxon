@@ -1,0 +1,260 @@
+// The code, the constants and the data of the static libraries lie in the program's own image, and only the worker of a library's type has them
+// open. A program that has just called the library, and one started from the same file after it, faults as it reads, writes or jumps to the first or
+// the last byte of each segment, and no call opens a page again. The workers of two types that have static libraries read the pages of their own
+// alone, and that of a type without one reads none, nor may any of them open another. None of these takes them from the worker that has them
+// open, nor from the next one.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> the segments: __FOREIGN_TEXT __FOREIGN_CONST __FOREIGN_RELRO __FOREIGN_DATA
+//> the program that called it: 24 faults of 24, opened again: 0
+//> a program started after it opened: 24 faults of 24, opened again: 0
+//> each page is open in the worker of its type alone: true
+//> a worker of a type without one reads a page: false
+//> the worker still: 1001000 10, the next one: 1001000 5
+
+let systemLibrary = "/usr/lib/libSystem.B.dylib"
+
+foreign type Glue has library ["../support/objects/static/macho/glue.a", systemLibrary]
+	foreign function glue_sort(n CInt) returns CInt
+	foreign function glue_far(value CInt) returns CInt
+	foreign function access(path CSize, mode CInt) returns CInt
+	foreign function mprotect(place CSize, bytes CSize, protection CInt) returns CInt
+	foreign function _dyld_get_image_header(image CUint32) returns CSize
+end 'Glue'
+
+foreign type Beside has library ["../support/objects/static/macho/private.a", systemLibrary]
+	foreign function private_total(value CInt) returns CInt
+	foreign function access(path CSize, mode CInt) returns CInt
+	foreign function mprotect(place CSize, bytes CSize, protection CInt) returns CInt
+	foreign function _dyld_get_image_header(image CUint32) returns CSize
+end 'Beside'
+
+foreign type Loaded has library systemLibrary
+	foreign function access(path CSize, mode CInt) returns CInt
+	foreign function mprotect(place CSize, bytes CSize, protection CInt) returns CInt
+	foreign function _dyld_get_image_header(image CUint32) returns CSize
+end 'Loaded'
+
+let childDeadline = 60000 as WaitDeadlineMs
+
+// The parts of a Mach-O file's header and of its command for a segment.
+let machoMagicNumber = 0xFEEDFACF as Count
+
+let commandCountAt = 16 as Count
+
+let headerBytes = 32 as Count
+
+let segmentCommand = 0x19 as Count
+
+let segmentNameAt = 8 as Count
+
+let segmentNameBytes = 16 as Count
+
+let segmentAddressAt = 24 as Count
+
+let segmentLengthAt = 32 as Count
+
+let closedPrefix = "__FOREIGN_"
+
+// The error of a call that is given an address that it cannot read.
+let badAddress = 14 as CInt
+
+// Segment is a segment of the static libraries, by its distance from the start of the image.
+type Segment
+	export var name as String
+	export var start as Count
+	export var bytes as Count
+
+	static function make(consumes name String, start Count, bytes Count) returns Segment
+		return Segment{name: name, start: start, bytes: bytes}
+	end 'make'
+
+	// ends are its first byte and its last.
+	export function ends() returns Places
+		return [start, __Raw.wrappingSub(__Raw.wrappingAdd(start, right: bytes), right: 1)]
+	end 'ends'
+end 'Segment'
+
+typealias Segments = Array with Segment
+
+typealias Places = Array with Count
+
+typealias PageMarks = Array with bool
+
+// imageStart is where the header of this program is, some pages below its code.
+function imageStart() returns Count
+	var page = __Raw.codeStartAddress() / macosPageBytes * macosPageBytes
+	while __Raw.loadWord32(page, offset: 0) != machoMagicNumber 'below'
+		page = __Raw.wrappingSub(page, right: macosPageBytes)
+	end 'below'
+	return page
+end 'imageStart'
+
+function segmentName(command Count) returns String
+	var bytes = ByteArray.create(0)
+	for at in 0 upto segmentNameBytes 'bytes'
+		let byte = __Raw.loadByte(command, offset: __Raw.wrappingAdd(segmentNameAt, right: at))
+		if byte == 0 then break 'bytes'
+		bytes.push(byte)
+	end 'bytes'
+	return String.from(bytes)
+end 'segmentName'
+
+// closedSegments are the segments of the static libraries, as the header of this program has them.
+function closedSegments() returns Segments
+	let image = imageStart()
+	var found = Segments.create(0)
+	var linkedAt = 0 as Count
+	var command = __Raw.wrappingAdd(image, right: headerBytes)
+	for _ in 0 upto __Raw.loadWord32(image, offset: commandCountAt) 'commands'
+		if __Raw.loadWord32(command, offset: 0) == segmentCommand 'segment'
+			let name = segmentName(command)
+			let address = __Raw.loadWord(command, offset: segmentAddressAt)
+			if name == "__TEXT" then linkedAt = address
+			if name.startsWith(closedPrefix) then found.push(Segment.make(name, start: __Raw.wrappingSub(address, right: linkedAt), bytes: __Raw.loadWord(command, offset: segmentLengthAt)))
+		end 'segment'
+		command = __Raw.wrappingAdd(command, right: __Raw.loadWord32(command, offset: 4))
+	end 'commands'
+	return found
+end 'closedSegments'
+
+function touches(action String, address Count)
+	if action == "read" then print("read {__Raw.loadByte(address, offset: 0)}\n")
+	if action == "write" then __Raw.storeByte(address, offset: 0, value: 0)
+	if action == "jump" then print("jumped {__Raw.callCode1(address, arg1: 0)}\n")
+	print("no fault\n")
+end 'touches'
+
+// touched does an action to the byte at a distance from the start of the image, or asks to open the segments again.
+function touched(action String, given Count)
+	if action == "open" 'open'
+		print("{openedAgain()}\n")
+		return
+	end 'open'
+	touches(action, address: __Raw.wrappingAdd(imageStart(), right: given))
+end 'touched'
+
+function numberIn(text String) returns Count
+	let number = try int.fromString(text) otherwise panic("no number: {text}")
+	return try number as Count otherwise panic("a number below zero: {text}")
+end 'numberIn'
+
+// faultsOf starts the program again for each touch of each segment's ends, and says how many of them end it by a fault.
+function faultsOf(own FilePath, starts String, segments Segments) returns String
+	var touched = 0 as Count
+	var faulted = 0 as Count
+	for segment in segments 'segments'
+		for action in ["read", "write", "jump"] 'actions'
+			for given in segment.ends() 'ends'
+				let out = try MxSubprocess.run(Executable.path(own.clone()), arguments: [starts.clone(), action.clone(), "{given}"], deadline: childDeadline) otherwise panic("the program was not run")
+				touched = __Raw.wrappingAdd(touched, right: 1)
+				let told = "{out.stdout}{out.stderr}"
+				if out.stdout.isEmpty() and told.contains("invalid memory access") 'fault'
+					faulted = __Raw.wrappingAdd(faulted, right: 1)
+				end 'fault' else 'none'
+					print("{action} of {segment.name}: {told}\n")
+				end 'none'
+			end 'ends'
+		end 'actions'
+	end 'segments'
+	let opened = try MxSubprocess.run(Executable.path(own.clone()), arguments: [starts.clone(), "open", "0"], deadline: childDeadline) otherwise panic("the program was not run")
+	return "{faulted} faults of {touched}, opened again: {opened.stdout.trim()}"
+end 'faultsOf'
+
+// openedAgain is how many segments this process may give an access back to.
+function openedAgain() returns Count
+	var opened = 0 as Count
+	for segment in closedSegments() 'segments'
+		if checkedInt(__Raw.callImport3("mprotect", arg1: __Raw.wrappingAdd(imageStart(), right: segment.start), arg2: segment.bytes, arg3: macosProtRead)) == 0 then opened = __Raw.wrappingAdd(opened, right: 1)
+	end 'segments'
+	return opened
+end 'openedAgain'
+
+interface Reader
+	function access(mutates self, path CSize, mode CInt) returns CInt throws ForeignError
+	function mprotect(mutates self, place CSize, bytes CSize, protection CInt) returns CInt throws ForeignError
+	function lastError() returns ForeignLastError
+	function _dyld_get_image_header(mutates self, image CUint32) returns CSize throws ForeignError
+end 'Reader'
+
+extension Glue implements Reader
+end 'Glue'
+
+extension Beside implements Reader
+end 'Beside'
+
+extension Loaded implements Reader
+end 'Loaded'
+
+// pagesOf has a mark for each page of the segments, open where a worker can read it: the system reads the path that it is given, and says where
+// it cannot. A closed page that the worker may open again panics.
+function pagesOf(mutates worker T, segments Segments) uses T returns PageMarks where T implements Reader
+	let image = try worker._dyld_get_image_header(0) as Count otherwise panic("the worker was not asked for its image")
+	var marks = PageMarks.create(0)
+	for segment in segments 'segments'
+		for page in 0 upto segment.bytes / macosPageBytes 'pages'
+			let place = __Raw.wrappingAdd(image, right: __Raw.wrappingAdd(segment.start, right: page * macosPageBytes)) as CSize
+			_ = try worker.access(place, mode: 0) otherwise panic("the worker was not asked")
+			let isOpen = worker.lastError().errno != badAddress
+			if not isOpen 'closed'
+				let answer = try worker.mprotect(place, bytes: macosPageBytes as CSize, protection: 1) otherwise panic("the worker was not asked")
+				if answer == 0 then panic("a worker opened a page of {segment.name}")
+			end 'closed'
+			marks.push(isOpen)
+		end 'pages'
+	end 'segments'
+	return marks
+end 'pagesOf'
+
+// openToOne is whether each page is open in one of two workers and in no more.
+function openToOne(first PageMarks, second PageMarks) returns bool
+	for (at, isOpen) in first.enumerated() 'pages'
+		if isOpen == (try second.get(at) otherwise panic("the workers were asked for different pages")) then return false
+	end 'pages'
+	return true
+end 'openToOne'
+
+function used(mutates library Glue) returns String
+	let sorted = try library.glue_sort(1000) otherwise panic("the library was not called")
+	return "{sorted} {try library.glue_far(5) otherwise panic("the library was not called")}"
+end 'used'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 3 'started'
+		let starts = arguments.get(1)
+		let action = arguments.get(2)
+		if starts == "calls" 'called'
+			var called = try Glue.open() otherwise panic("the library did not open")
+			_ = used(called)
+			touched(action, given: numberIn(arguments.get(3)))
+			called.close()
+			return 0
+		end 'called'
+		touched(action, given: numberIn(arguments.get(3)))
+		return 0
+	end 'started'
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let segments = closedSegments()
+	var names = StringArray.create(0)
+	for segment in segments 'names'
+		names.push(segment.name.clone())
+	end 'names'
+	print("the segments: {names.joined(separator: " ")}\n")
+	var library = try Glue.open() otherwise panic("the library did not open")
+	_ = used(library)
+	print("the program that called it: {faultsOf(own, starts: "calls", segments: segments)}\n")
+	print("a program started after it opened: {faultsOf(own, starts: "after", segments: segments)}\n")
+	var beside = try Beside.open() otherwise panic("the second library did not open")
+	let total = try beside.private_total(5) otherwise panic("the second library was not called")
+	if total != 28 then panic("the second library answered {total}")
+	print("each page is open in the worker of its type alone: {openToOne(pagesOf(library, segments: segments), second: pagesOf(beside, segments: segments))}\n")
+	beside.close()
+	var loaded = try Loaded.open() otherwise panic("the system's library did not open")
+	print("a worker of a type without one reads a page: {pagesOf(loaded, segments: segments).contains(true)}\n")
+	loaded.close()
+	var next = try Glue.open() otherwise panic("the library did not open again")
+	print("the worker still: {used(library)}, the next one: {used(next)}\n")
+	next.close()
+	library.close()
+	return 0
+end 'main'

@@ -56,24 +56,6 @@ function shapesOf(parts ForeignParts) returns PartShapes
 	return shapes
 end 'shapesOf'
 
-// partPageOf is the page that the system maps the segments of parts by, or none where images of a format hold no part: the one place that says
-// which do.
-function partPageOf(format ast.ImageFormat) returns Option with Count
-	return match format 'format'
-		pe gives Option.some(peSectionAlignment)
-		elf gives Option.some(elfPageBytes)
-		machO or
-		wasm gives Option.none
-	end 'format'
-end 'partPageOf'
-
-function partPageBytes(format ast.ImageFormat) returns Count
-	return match partPageOf(format) 'page'
-		some(bytes) gives bytes
-		none gives panic("link: a part of a static library in an image of a format that holds none")
-	end 'page'
-end 'partPageBytes'
-
 // partsStartOf is where from the image's start its parts begin, on a page.
 function partsStartOf(image Image) returns Count
 	for section in image.partSections 'sections'
@@ -88,7 +70,7 @@ function partsEndOf(image Image) returns Count
 	for section in image.partSections 'sections'
 		if section.size > 0 then finish = target.sum(section.rva, b: section.size)
 	end 'sections'
-	return target.alignUp(finish, alignment: partPageBytes(image.format))
+	return target.alignUp(finish, alignment: target.segmentPageBytes(image.format))
 end 'partsEndOf'
 
 // partRowCount is how many rows the parts add to the image's table of frames.
@@ -103,21 +85,30 @@ end 'partRowCount'
 function roomsOf(shapes PartShapes, pageBytes Count) returns SectionRooms
 	var rooms = SectionRooms.create(0)
 	for segment in objects.PartSegment.allCases 'segments'
-		rooms.push(sectionRoom(shapes, segment: segment, pageBytes: pageBytes))
+		rooms.push(sectionRoom(piecesOf(shapes, segment: segment), alignment: pageBytes))
 	end 'segments'
 	return rooms
 end 'roomsOf'
 
-// sectionRoom gives each part's piece of a section pages of its own, since the part's worker opens them alone. The pieces whose
-// bytes are followed by the longest run of zeros come last, where the file holds none of the last run.
-function sectionRoom(shapes PartShapes, segment objects.PartSegment, pageBytes Count) returns SectionRoom
-	var order = table.placesUpTo(shapes.count())
-	order.sortBy(function(a Count, b Count) gives table.countOrderAfter(table.countOrder(zeroTail(shapes, part: a, segment: segment), b: zeroTail(shapes, part: b, segment: segment)), a: a, b: b))
-	var room = SectionRoom.make(shapes.count())
+// piecesOf are what each part takes of one segment.
+function piecesOf(shapes PartShapes, segment objects.PartSegment) returns SegmentSizes
+	var pieces = SegmentSizes.create(0)
+	for sizes in shapes 'parts'
+		pieces.push(table.itemAt(sizes, at: segment.ordinal as Count).clone())
+	end 'parts'
+	return pieces
+end 'piecesOf'
+
+// sectionRoom gives each part's piece of a section its place. A piece of a segment starts at a page of its own, since the part's worker opens its
+// pages alone. The pieces whose bytes are followed by the longest run of zeros come last, where the file holds none of the last run.
+function sectionRoom(pieces SegmentSizes, alignment Count) returns SectionRoom
+	var order = table.placesUpTo(pieces.count())
+	order.sortBy(function(a Count, b Count) gives table.countOrderAfter(table.countOrder(zeroTail(pieces, part: a), b: zeroTail(pieces, part: b)), a: a, b: b))
+	var room = SectionRoom.make(pieces.count())
 	for part in order 'parts'
-		let taken = table.itemAt(table.itemAt(shapes, at: part), at: segment.ordinal as Count)
+		let taken = table.itemAt(pieces, at: part)
 		if taken.size == 0 then continue 'parts'
-		let start = target.alignUp(room.size, alignment: pageBytes)
+		let start = target.alignUp(room.size, alignment: alignment)
 		table.setItemAt(room.starts, at: part, value: start)
 		room.size = target.sum(start, b: taken.size)
 		if taken.held > 0 then room.held = target.sum(start, b: taken.held)
@@ -126,8 +117,8 @@ function sectionRoom(shapes PartShapes, segment objects.PartSegment, pageBytes C
 end 'sectionRoom'
 
 // zeroTail is how many zeros follow what the file holds of a part's piece.
-function zeroTail(shapes PartShapes, part Count, segment objects.PartSegment) returns Count
-	let taken = table.itemAt(table.itemAt(shapes, at: part), at: segment.ordinal as Count)
+function zeroTail(pieces SegmentSizes, part Count) returns Count
+	let taken = table.itemAt(pieces, at: part)
 	return try taken.size - taken.held otherwise panic("link: a segment that holds more than it takes")
 end 'zeroTail'
 
@@ -153,8 +144,21 @@ function partTablesBytes(parts ForeignParts) returns Count
 	return bytes
 end 'partTablesBytes'
 
-// partPlacementOf is where the image puts the segments of the part at a place among the parts, whose addresses count from base.
-function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count) returns objects.PartPlacement
+// partSectionsFrom are the places of the parts' sections past an offset of the file, in a format that maps the file as it lies, none where rooms
+// says there is no part.
+function partSectionsFrom(past Count, rooms SectionRooms, pageBytes Count) returns ImageSections
+	var sections = ImageSections.create(0)
+	var at = target.alignUp(past, alignment: pageBytes)
+	for (i, room) in rooms.enumerated() 'rooms'
+		sections.push(ImageSection.make(at, size: room.size, fileOffset: at, number: table.successor(i as Count)))
+		at = target.alignUp(target.sum(at, b: room.size), alignment: pageBytes)
+	end 'rooms'
+	return sections
+end 'partSectionsFrom'
+
+// partPlacementOf is where the image puts the segments of the part at a place among the parts, whose addresses count from base, and its call
+// frames, where the image has them among its own.
+function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count, consumes callFrames Option with Count) returns objects.PartPlacement
 	var starts = table.Places.create(0)
 	var numbers = table.Places.create(0)
 	var sectionStarts = table.Places.create(0)
@@ -165,7 +169,7 @@ function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count,
 		numbers.push(section.number)
 		sectionStarts.push(section.rva)
 	end 'segments'
-	return objects.PartPlacement.make(base, starts: starts, sections: numbers, sectionStarts: sectionStarts)
+	return objects.PartPlacement.make(base, starts: starts, sections: numbers, sectionStarts: sectionStarts, callFrames: callFrames)
 end 'partPlacementOf'
 
 // PlacedParts is what the link has of parts that are in the image: an ID of their bytes and their tables, or the part that cannot be placed.
@@ -186,7 +190,7 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 	while rest.count() > 0 'parts'
 		let part = rest.pop()
 		let owner = part.owner.clone()
-		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base))
+		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base), callFrames: image.partFramesAt(index))
 		let placed = try objects.placedPart(part.layout, placement: placement) otherwise (why) 'refused'
 			return PlacedParts.refused(RefusedPart.make(owner, why: why))
 		end 'refused'
@@ -199,6 +203,11 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 			target.copyInto(image.file, at: start, src: bytes)
 			ids.append(codeBuildId(bytes))
 		end 'segments'
+		// They lie in a segment that the file has as the memory has it.
+		if image.partFramesAt(index).isSome() and placed.callFrameBytes().count() > 0 'frames'
+			target.copyInto(image.file, at: image.partFramesAt(index).unwrap(), src: placed.callFrameBytes())
+			ids.append(codeBuildId(placed.callFrameBytes()))
+		end 'frames'
 		let written = objects.partTableOf(placed, owner: owner, start: target.sum(image.constRva, b: tableAt))
 		target.copyInto(constants, at: tableAt, src: written)
 		ids.append(codeBuildId(written))
