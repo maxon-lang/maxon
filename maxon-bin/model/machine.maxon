@@ -145,18 +145,22 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// leaving is the registers whose words the instruction that runs takes out of its function, a field for the same reason.
 	var leaving as ir.RegList
 
-	// make is the process at its start: its main thread at the entry stub, with the process's id.
+	// Only the Linux main thread shares the process's id.
 	static function make(consumes memory Memory, consumes system System, consumes program frozen with ProgramIndex, consumes linked backend.Linked, pc Count, limit Count) returns Machine
-		let id = idOfThread(mainThread)
+		let id = idOfThread(mainThread, windows: linked.windows())
 		var whole = system
 		let image = whole.tree.entryAt(programPath)
 		let working = whole.tree.entryAt(workingPath)
 		whole.tree.runs(image)
 		whole.tree.holds(working)
-		let process = Process.make(id, main: mainThread, memory: firstMemory, fds: FdTable.ofStreams(), image: image, working: working)
+		let process = Process.make(firstProcessId, main: mainThread, memory: firstMemory, fds: FdTable.ofStreams(), image: image, working: working)
 		let main = ModelThread.make(id, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
 		return Machine{memory: memory, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, schedule: ScheduleFold.new(), ending: Option.none, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
 	end 'make'
+
+	function imageSystem() returns ast.TargetSystem
+		return ast.TargetSystem.windows if linked.windows() else ast.TargetSystem.linux
+	end 'imageSystem'
 
 	function ended() returns bool
 		return ending.isSome()
@@ -318,6 +322,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// raise makes a signal the running thread's step raised the one delivered once the step gives up: the first, where a step
 	// raises more than one.
 	function raise(mutates self, consumes signal Raised)
+		if linked.windows() 'windows'
+			self.gap(GapKind.unmodelled, what: "a Windows exception at {thread.pc:x}")
+			return
+		end 'windows'
 		if probing 'probe'
 			self.probeFailed("raised the signal {signal.signal}")
 			return
@@ -382,6 +390,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function loadAs(mutates self, address Count, width ir.RawWidth, how AccessClass) returns Count
 		if self.halted() then return 0
+		if address >= windowsSharedData and address < windowsSharedData + windowsPageBytes and linked.windows() 'shared'
+			if address == windowsInterruptTime and width == ir.RawWidth.width64 then return ir.wrapAdd(monotonicStartNanos, b: system.clock.elapsed) / windowsFileTick
+			self.gap(GapKind.unmodelled, what: "a read of the Windows shared data page at {address:x}")
+			return 0
+		end 'shared'
 		return try memory.loadWordAs(address, width: width, how: how) otherwise (fault) 'faulted'
 			self.faulted(fault)
 			return 0
@@ -1073,7 +1086,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			for k in 0 upto kindWords(f.kindAt(f.blockParam(block, i: i))) 'lanes'
 				carried.push(self.lane(r, lane: k))
 			end 'lanes'
-			if marks then carried.push(1 if thread.frames.isMarked(ir.regIndex(r)) else 0)
+			if marks then carried.push(thread.frames.addressMark(ir.regIndex(r)))
 		end 'read'
 		var next = 0 as Count
 		for i in 0 upto count 'write'
@@ -1083,7 +1096,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 				next = table.successor(next)
 			end 'lanes'
 			if marks 'marks'
-				thread.frames.mark(ir.regIndex(r), isAddress: table.itemAt(carried, at: next) != 0)
+				thread.frames.mark(ir.regIndex(r), value: table.itemAt(carried, at: next))
 				next = table.successor(next)
 			end 'marks'
 		end 'write'
@@ -1156,7 +1169,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitStoreSlot'
 
 	function visitSlotAddr(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setWord(x.dst, value: self.slotAddress(ir.slotAddrSlot(x)))
+		self.makeObjectAddress(x.dst, disp: backend.slotDisp(ir.slotAddrSlot(x)))
 	end 'visitSlotAddr'
 
 	function visitLoadParam(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1264,8 +1277,31 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.setWord(x.dst, value: address)
 	end 'visitGlobalAddr'
 
+	function tookAnswer(mutates self, dst ir.Reg) returns bool
+		if thread.resume != Resume.answered then return false
+		if not process.windows.packets.isEmpty() then self.collectedPackets()
+		thread.resume = Resume.ask
+		self.setKept(dst, value: thread.regs.word(syscallResult()))
+		return true
+	end 'tookAnswer'
+
 	function visitCallImport(mutates self, f ir.IrFunction, x ir.Instr)
-		self.gap(GapKind.unmodelled, what: "the import {ir.callImportName(f, x: x)}, which Linux has none of")
+		if self.tookAnswer(x.dst) then return
+		let name = ir.callImportName(f, x: x)
+		if not linked.windows() 'linux'
+			self.gap(GapKind.unmodelled, what: "the import {name}, which Linux has none of")
+			return
+		end 'linux'
+		var args = Words.create(0)
+		for i in 0 upto ir.callImportArgsCount(x) 'args'
+			args.push(self.argWord(f, start: ir.callImportArgsStart(x), at: i))
+		end 'args'
+		let answer = self.windowsImport(name, args: args)
+		if thread.waits() 'blocked'
+			thread.frames.atInstr = table.predecessor(thread.frames.atInstr)
+			return
+		end 'blocked'
+		if not self.halted() then self.setKept(x.dst, value: answer)
 	end 'visitCallImport'
 
 	// visitSyscall makes the call with its number and words in the registers of the convention, as the native code does, and
@@ -1273,11 +1309,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// delivery decides the call's answer), stays at it, and the thread, run again, takes
 	// the answer that ended the wait (Resume.answered) instead of making the call.
 	function visitSyscall(mutates self, f ir.IrFunction, x ir.Instr)
-		if thread.resume == Resume.answered 'answered'
-			thread.resume = Resume.ask
-			self.setKept(x.dst, value: thread.regs.word(syscallResult()))
-			return
-		end 'answered'
+		if self.tookAnswer(x.dst) then return
 		let start = ir.syscallArgsStart(x)
 		var args = Words.create(0)
 		for i in 1 upto ir.syscallArgsCount(x) 'args'
@@ -1313,7 +1345,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		for i in 0 upto ir.exitProcessCodeCount(x) 'code'
 			args.push(self.argWord(f, start: ir.exitProcessCodeStart(x), at: i))
 		end 'code'
-		_ = self.syscall(linuxSysExitGroup, args: args)
+		if linked.windows() 'windows'
+			_ = self.windowsImport("ExitProcess", args: args)
+		end 'windows' else 'linux'
+			_ = self.syscall(linuxSysExitGroup, args: args)
+		end 'linux'
 	end 'visitExitProcess'
 
 	function visitMemoryGrow(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1381,9 +1417,9 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.setWord(x.dst, value: context)
 	end 'visitThreadContext'
 
-	// threadContext is the running thread's context, the word its thread pointer addresses ([fs:0]).
+	// threadContext is the running thread's context, held at fs:0 or in a slot of the TEB.
 	function threadContext(mutates self) returns Count
-		return self.loadWord(thread.threadPointer)
+		return self.loadWord(thread.locals.context)
 	end 'threadContext'
 
 	function visitCallCode(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1401,11 +1437,17 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		for i in 1 upto ir.callHostArgsCount(x) 'words'
 			words.push(self.argWord(f, start: start, at: i))
 		end 'words'
+		let address = self.argWord(f, start: start, at: 0)
+		if linked.windows() 'windows'
+			let answer = self.windowsHostCall(address, args: words)
+			if not self.halted() then self.setKept(x.dst, value: answer)
+			return
+		end 'windows'
 		if words.count() > backend.conventionArgCount(x64, kind: backend.ConventionKind.host, system: ast.TargetSystem.linux) 'stacked'
 			self.gap(GapKind.unmodelled, what: "a callhost with words past the registers of its convention, which no function of the program's takes")
 			return
 		end 'stacked'
-		self.passHostWords(self.argWord(f, start: start, at: 0), args: words)
+		self.passHostWords(address, args: words)
 		let door = self.resolve(ir.rtSymbol(ir.Rt.rtHostCall))
 		if not self.halted() then self.callFrom(door, args: CallWords.new(), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
 	end 'visitCallHost'
@@ -1884,7 +1926,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitFrameCopy'
 
 	function visitFrameArea(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setWord(x.dst, value: self.objectAddress(backend.frameAreaDisp(f, box: ir.frameAreaBox(x), words: ir.frameAreaWords(x))))
+		self.makeObjectAddress(x.dst, disp: backend.frameAreaDisp(f, box: ir.frameAreaBox(x), words: ir.frameAreaWords(x)))
 	end 'visitFrameArea'
 
 	function visitFrameWipe(mutates self, f ir.IrFunction, x ir.Instr)

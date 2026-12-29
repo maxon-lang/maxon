@@ -1,0 +1,46 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+// model-harness: processors 2 3 4, steps 124027
+//> the thread that the monitor and ticker suspend ends the process
+
+function main() returns ExitCode
+	#if os(Windows)
+		let ending = greenSpawn(__Raw.codeAddress("testEnding"))
+		greenReady(ending)
+		_ = greenAwait(ending)
+	#endif
+	return 1
+end 'main'
+
+#if os(Windows)
+	function testEnding(g Count) returns Count
+		print("the thread that the monitor and ticker suspend ends the process\n")
+		let scheduler = schedulerOfThread()
+		// Keep the green thread on the very thread the ticker holds through the call to systemExit.
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		let ticker = newRuntimeThread(scheduler, code: __Raw.codeAddress("testTicker"))
+		__Raw.storeWord(ticker, offset: contextTestArgumentOffset, value: __Raw.threadContext())
+		startRaisedThread(ticker)
+		semasleep(threadBlock(ticker))
+		systemExit(0)
+		return 0
+	end 'testEnding'
+
+	function testTicker(context Count)
+		let target = __Raw.loadWord(context, offset: contextTestArgumentOffset)
+		let profile = __Raw.cpuProfileAddress()
+		let buffer = __Raw.frameBuffer(windowsContextBytes + windowsContextAlignment)
+		let registers = __Raw.wrappingAdd(buffer, right: __Raw.wrappingSub(windowsContextAlignment, right: buffer mod windowsContextAlignment))
+		let frames = __Raw.frameBuffer(mostFramesBytes)
+		// A tick may still hold a thread after resuming it. The monitor owes its own resume there.
+		threadHeld(target)
+		_ = sampleTaken(profile, thread: target, mark: openToProfiles, registers: registers, frames: frames)
+		preemptThread(schedulerOf(context), context: target, g: noGreen)
+		threadLetGo(target)
+		// The mark of a profile that has ended keeps the stack walk and leaves the ring alone.
+		threadHeld(target)
+		semawakeup(threadBlock(context))
+		_ = sampleTaken(profile, thread: target, mark: openToProfiles, registers: registers, frames: frames)
+		threadLetGo(target)
+	end 'testTicker'
+#endif

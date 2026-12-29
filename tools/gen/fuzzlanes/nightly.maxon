@@ -38,15 +38,15 @@ let failureCondition = "failure()"
 // shardsProgram is what the run of a fuzz step names where the step runs shards.
 let shardsProgram = "bin/fuzzshards"
 
-// NightlyTargets are what the checks read of the table of targets: the targets of the role nightly-fuzz, and the one native
-// target of the role services with its runner.
+// The services jobs name a runner. Each matrix gets its targets from the role that its input selects.
 type NightlyTargets
 	var matrix as StringArray
+	var modelWindows as String
 	var services as String
 	var servicesRunner as String
 
-	static function make(consumes matrix StringArray, consumes services String, consumes servicesRunner String) returns NightlyTargets
-		return NightlyTargets{matrix: matrix, services: services, servicesRunner: servicesRunner}
+	static function make(consumes matrix StringArray, consumes services String, consumes servicesRunner String, consumes modelWindows String) returns NightlyTargets
+		return NightlyTargets{matrix: matrix, modelWindows: modelWindows, services: services, servicesRunner: servicesRunner}
 	end 'make'
 end 'NightlyTargets'
 
@@ -57,20 +57,26 @@ function roleCells(table targets.TargetTable, column String, role NightlyHosts) 
 	end 'refused'
 end 'roleCells'
 
+function singleHost(table targets.TargetTable, role NightlyHosts) returns (String, String) throws FuzzLanesError
+	let runners = try roleCells(table, column: targets.runnerColumn, role: role)
+	if runners.count() != 1 then throw FuzzLanesError.roleTargets(role.rawValue.clone(), runners: runners.clone())
+	let names = try roleCells(table, column: targets.targetColumn, role: role)
+	let name = try names.get(0) otherwise panic("fuzzlanes: no target for {role.rawValue}")
+	return (name.clone(), runners.get(0).clone())
+end 'singleHost'
+
 function nightlyTargetsOf(table targets.TargetTable) returns NightlyTargets throws FuzzLanesError
 	let matrix = try roleCells(table, column: targets.targetColumn, role: NightlyHosts.nightlyFuzz)
-	let services = try roleCells(table, column: targets.targetColumn, role: NightlyHosts.services)
-	let runners = try roleCells(table, column: targets.runnerColumn, role: NightlyHosts.services)
-	if services.count() != 1 then throw FuzzLanesError.servicesTargets(runners.clone())
-	let target = services.get(0)
-	let runner = try runners.get(0) otherwise panic("fuzzlanes: one services runner")
-	return NightlyTargets.make(matrix.clone(), services: target.clone(), servicesRunner: runner.clone())
+	let (target, runner) = try singleHost(table, role: NightlyHosts.services)
+	let (windows, _) = try singleHost(table, role: NightlyHosts.modelWindows)
+	return NightlyTargets.make(matrix, services: target, servicesRunner: runner, modelWindows: windows)
 end 'nightlyTargetsOf'
 
 // Job is what the checks read of a job of the workflow: its key, and of its fuzz step and its upload what each gives.
 type Job
 	var key as String
 	var runner as Option with String
+	var windowsMatrix as bool
 	var minutes as Option with Count
 	var stepMinutes as Option with Count
 	var out as Option with String
@@ -80,7 +86,7 @@ type Job
 	var budget as Option with String
 
 	static function keyed(key String) returns Job
-		return Job{key: key.clone(), runner: Option.none, minutes: Option.none, stepMinutes: Option.none, out: Option.none, uploaded: Option.none, condition: Option.none, sharded: false, budget: Option.none}
+		return Job{key: key.clone(), windowsMatrix: false, runner: Option.none, minutes: Option.none, stepMinutes: Option.none, out: Option.none, uploaded: Option.none, condition: Option.none, sharded: false, budget: Option.none}
 	end 'keyed'
 end 'Job'
 
@@ -146,6 +152,7 @@ function jobOf(key String, body StringArray) returns Job
 	var job = Job.keyed(key)
 	var step = Step.other
 	for line in body 'lines'
+		if line.contains("fromJSON(needs.prepare.outputs.{NightlyHosts.modelWindows.rawValue})") then job.windowsMatrix = true
 		if line.startsWith(jobRunnerKey) then job.runner = Option.some(firstWord(valueOf(line, key: jobRunnerKey)))
 		if line.startsWith(jobMinutesKey) then job.minutes = minutesOf(firstWord(valueOf(line, key: jobMinutesKey)))
 		if line.startsWith(stepStart) then step = stepOf(line)
@@ -276,11 +283,13 @@ function artifactProblems(jobs Jobs, template String, lanes Lanes) returns Strin
 end 'artifactProblems'
 
 // boundOf is the bound in minutes of the fuzz job of the key that runs on the target, none where the nightly has no such job: a
-// job on the services runner runs on the services target, and every other one on each target of the matrix.
+// job on the services runner runs on the services target, and every other one on each target of its matrix.
 function boundOf(jobs Jobs, key String, target String, runners NightlyTargets) returns Option with Count
 	for job in jobs 'jobs'
 		if job.key != key or not isFuzzJobName(key) then continue 'jobs'
-		let ran = runners.services == target if job.runner.holds(runners.servicesRunner) else runners.matrix.contains(target)
+		var ran = runners.matrix.contains(target)
+		if job.windowsMatrix then ran = runners.modelWindows == target
+		if job.runner.holds(runners.servicesRunner) then ran = runners.services == target
 		if not ran then continue 'jobs'
 		return match job.minutes 'minutes'
 			some(minutes) gives Option.some(minutes)
@@ -342,6 +351,14 @@ function checkNightly(table String, template String, times String, hostTable tar
 	let lanes = try readLanes(table)
 	let jobs = jobsOf(try workflow(lanes, template: template))
 	var problems = artifactProblems(jobs, template: template, lanes: lanes)
-	problems.append(timeProblems(times, jobs: jobs, runners: try nightlyTargetsOf(hostTable)))
+	let hosts = try nightlyTargetsOf(hostTable)
+	for lane in lanes 'lanes'
+		if not lane.night.isSome() then continue 'lanes'
+		let night = lane.night.clone().unwrap()
+		if night.hosts != NightlyHosts.modelWindows then continue 'lanes'
+		let flag = "--model={hosts.modelWindows}"
+		if not night.flags.contains(flag) then problems.push("{tablePath}:{lane.line}: the {night.hosts.rawValue} matrix selects {flag}: give that flag in nightly-flags")
+	end 'lanes'
+	problems.append(timeProblems(times, jobs: jobs, runners: hosts))
 	if problems.count() > 0 then throw FuzzLanesError.nightly(problems.clone())
 end 'checkNightly'

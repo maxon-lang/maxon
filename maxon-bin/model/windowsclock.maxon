@@ -1,0 +1,83 @@
+let windowsSharedData = 0x7ffe0000 as Count
+
+let windowsInterruptTime = windowsSharedData + ir.wordBytes
+
+let windowsAllGroups = 0xffff as Count
+
+let windowsCounterFrequency = 10000000 as Count
+
+let windowsFileEpoch = 116444736000000000 as Count
+
+let windowsFileTick = 100 as Count
+
+// Cycle accounting follows executed steps. The clock may jump while no thread runs.
+let windowsCyclesPerMicro = 3192 as Count
+
+function windowsCycles(steps Count) returns Count
+	return ir.wrapMul(steps, b: stepNanos * windowsCyclesPerMicro) / nanosPerMicro
+end 'windowsCycles'
+
+extension Machine
+	function winGetActiveProcessorCount(mutates self, args Words) returns Count
+		let group = argumentAt(args, at: 0) and windowsAllGroups
+		if group != windowsAllGroups and group != 0 then return self.winFailure(winInvalidParameter)
+		return system.scheduler.processors() as Count
+	end 'winGetActiveProcessorCount'
+
+	function winGetProcessAffinityMask(mutates self, args Words) returns Count
+		if argumentAt(args, at: 0) != ir.bitsOfWord(backend.currentProcess) then return self.importGap("GetProcessAffinityMask for another process", kind: GapKind.processes)
+		let mask = windowsProcessorMask(system.scheduler.processors())
+		self.storeWord(argumentAt(args, at: 1), value: mask)
+		self.storeWord(argumentAt(args, at: 2), value: mask)
+		return 1
+	end 'winGetProcessAffinityMask'
+
+	function winQueryPerformanceFrequency(mutates self, args Words) returns Count
+		self.storeWord(argumentAt(args, at: 0), value: windowsCounterFrequency)
+		return 1
+	end 'winQueryPerformanceFrequency'
+
+	function winQueryPerformanceCounter(mutates self, args Words) returns Count
+		let now = ir.wrapAdd(monotonicStartNanos, b: system.clock.elapsed)
+		self.storeWord(argumentAt(args, at: 0), value: now / (nanosPerSecond / windowsCounterFrequency))
+		return 1
+	end 'winQueryPerformanceCounter'
+
+	function winGetTickCount64(args Words) returns Count
+		return ir.wrapAdd(monotonicStartNanos, b: system.clock.elapsed) / nanosPerMilli
+	end 'winGetTickCount64'
+
+	function winGetSystemTimePreciseAsFileTime(mutates self, args Words) returns Count
+		let now = ir.wrapAdd(realtimeEpochNanos, b: system.clock.elapsed)
+		self.storeWord(argumentAt(args, at: 0), value: ir.wrapAdd(windowsFileEpoch, b: now / windowsFileTick))
+		return 0
+	end 'winGetSystemTimePreciseAsFileTime'
+
+	function winQueryThreadCycleTime(mutates self, args Words) returns Count
+		let found = self.windowsThread(argumentAt(args, at: 0))
+		if not found.isSome() then return self.winFailure(windowsInvalidHandle)
+		let cycles = windowsCycles(threadAt(thread, slots: system.threads, current: current, index: found.unwrap()).steps)
+		self.storeWord(argumentAt(args, at: 1), value: cycles)
+		return 1
+	end 'winQueryThreadCycleTime'
+
+	function winQueryProcessCycleTime(mutates self, args Words) returns Count
+		if argumentAt(args, at: 0) != ir.bitsOfWord(backend.currentProcess) then return self.importGap("QueryProcessCycleTime for another process", kind: GapKind.processes)
+		var steps = 0 as Count
+		for at in 0 upto system.threads.count() 'threads'
+			let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
+			if t.process == processAt then steps = ir.wrapAdd(steps, b: t.steps)
+		end 'threads'
+		self.storeWord(argumentAt(args, at: 1), value: windowsCycles(steps))
+		return 1
+	end 'winQueryProcessCycleTime'
+
+	function winSwitchToThread(mutates self, args Words) returns Count
+		let others = othersThan(runnableOf(thread, slots: system.threads, current: current), running: current)
+		if others.isEmpty() then return 0
+		system.scheduler.turnEnded(current)
+		process.windows.yieldedTo = Option.some(system.scheduler.pick(others, running: current))
+		self.stopRunning()
+		return 1
+	end 'winSwitchToThread'
+end 'Machine'

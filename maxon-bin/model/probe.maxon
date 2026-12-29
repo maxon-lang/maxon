@@ -263,11 +263,11 @@ end 'ProbeStack'
 // probed calls the function of the runtime at entry with one word on the probe's thread and gives its result, which means nothing
 // where the probe ended the run.
 function probed(mutates m Machine, entry Count, argument Count, lowered opt.LoweredLists) returns Count
-	let context = m.loadWord(threadAt(m.thread, slots: m.system.threads, current: m.current, index: m.process.main).threadPointer)
+	let context = m.loadWord(threadAt(m.thread, slots: m.system.threads, current: m.current, index: m.process.main).locals.context)
 	let stack = ProbeStack.made(m, context: context)
 	var caller = ModelThread.make(noThreadId, pc: entry, running: Running.irRunning)
 	caller.process = m.processAt
-	caller.threadPointer = stack.threadPointer
+	caller.locals = ThreadLocals.atFs(stack.threadPointer)
 	caller.regs.setSp(stack.record)
 	caller.regs.setFp(deepestFrame)
 	caller.regs.setWord(argNumber(0), value: argument)
@@ -307,6 +307,7 @@ extension Machine
 		match point 'point'
 			syncOp(op) then self.probeMeetsOp(op)
 			syncStep then self.probeFailed("made an atomic operation of a routine")
+			windowsCall then self.probeFailed("called a Windows service")
 			syscall or
 			tick then break
 			stackSwitch then self.probeFailed("switched stacks")
@@ -357,7 +358,12 @@ extension Machine
 	end 'mayBeAsked'
 
 	function dueAt(index ThreadIndex) returns Deadline
-		return threadAt(thread, slots: system.threads, current: current, index: index).dueBy(system.files)
+		let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
+		let due = candidate.dueBy(system.files)
+		if not linked.windows() then return due
+		let watched = candidate.windowsRequest()
+		if not watched.isSome() then return due
+		return earlier(due, b: self.windowsWaitDue(watched.unwrap()))
 	end 'dueAt'
 
 	// monitorContext is the context of the runtime's monitor, none before the scheduler has started it.
@@ -372,9 +378,9 @@ extension Machine
 		return self.addressIn(self.resolve(ir.rtSymbol(ir.Rt.rtMainContext)), offset: contextSchedulerOffset)
 	end 'schedulerRecord'
 
-	// contextOf is the context of the thread at a place, the word that its thread pointer addresses.
+	// contextOf is the context of the thread at a place, taken from its thread-local slot.
 	function contextOf(mutates self, index ThreadIndex) returns Option with Count
-		let pointer = threadAt(thread, slots: system.threads, current: current, index: index).threadPointer
+		let pointer = threadAt(thread, slots: system.threads, current: current, index: index).locals.context
 		return self.addressIn(pointer, offset: 0)
 	end 'contextOf'
 

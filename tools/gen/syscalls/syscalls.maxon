@@ -1,15 +1,21 @@
-// The generator of the machine model's system calls, from their table, maxon-bin/model/syscalls.tsv (its header says what each
-// column holds), held to the linuxSys rows of the ABI table: the enum of the calls, a function for each column that the model
-// reads, and the dispatch of a call to its function or to its gap (maxon-bin/model/syscalls_gen.maxon).
-
-let tablePath = "maxon-bin/model/syscalls.tsv"
-
 let abiPath = "maxon-bin/backend/abi.tsv"
 
-let outputPath = "maxon-bin/model/syscalls_gen.maxon"
+let windowsSystem = "windows"
 
-// A row of the ABI table that is a number the runtime names, and what starts the name of one that is a call of x86-64 Linux.
-let abiConstKind = "const"
+let nativePrefix = "ntdll."
+
+enum CallTable
+	syscalls
+	imports
+
+	function path() returns String
+		return "maxon-bin/model/{self.name}.tsv"
+	end 'path'
+
+	function outputPath() returns String
+		return "maxon-bin/model/{self.name}_gen.maxon"
+	end 'outputPath'
+end 'CallTable'
 
 let systemCallPrefix = "linuxSys"
 
@@ -90,8 +96,6 @@ enum Part
 	end 'gapKind'
 end 'Part'
 
-// CallRow is a row of the table, its call by the name of its constant without its prefix, and its cells as the generated code
-// writes them.
 type CallRow
 	var call as String
 	var part as Part
@@ -109,8 +113,19 @@ end 'CallRow'
 
 typealias CallRows = Array with CallRow
 
-// SyscallsError is a refusal of the table, or a table that cannot be read.
 export union SyscallsError implements Error
+	refused(reason String)
+	file(error output.FileError)
+
+	export function text() returns String
+		return match self 'error'
+			refused(reason) gives reason.clone()
+			file(error) gives error.text()
+		end 'error'
+	end 'text'
+end 'SyscallsError'
+
+union RowError implements Error
 	cell(error tsv.CellError)
 	twice(line Count, call String)
 	unnamed(line Count, call String)
@@ -120,52 +135,58 @@ export union SyscallsError implements Error
 	unknownConstant(line Count, name String)
 	unheld(line Count, call String)
 	heldGap(line Count, call String)
-	file(error output.FileError)
+	noSource(line Count, call String)
 
-	export function text() returns String
+	function message(kind CallTable) returns String
+		let tablePath = kind.path()
+		let prefix = systemCallPrefix if kind == CallTable.syscalls else "import {windowsSystem} "
+		let subject = "number" if kind == CallTable.syscalls else "name"
 		return match self 'error'
 			cell(error) gives "{tablePath}:{error.text()}"
 			twice(line, call) gives "{tablePath}:{line}: {call} has two rows"
-			unnamed(line, call) gives "{tablePath}:{line}: {abiPath} has no row {systemCallPrefix}{call}"
-			unlisted(call) gives "{tablePath}: no row for {call}, whose number {abiPath} names {systemCallPrefix}{call}"
+			unnamed(line, call) gives "{tablePath}:{line}: {abiPath} has no row {prefix}{call}"
+			unlisted(call) gives "{tablePath}: no row for {call}, whose {subject} {abiPath} names {prefix}{call}"
 			unsourced(line, call) gives "{tablePath}:{line}: {call} says what it does by itself or how short it is, and names no source of that"
 			unwaited(line, call) gives "{tablePath}:{line}: {call} says what a wait of it answers by itself, and {tsv.noneCell} in breaks says that it does not wait"
 			unknownConstant(line, name) gives "{tablePath}:{line}: {abiPath} has no constant {name}"
 			unheld(line, call) gives "{tablePath}:{line}: {call} is answered and names no case that holds it"
 			heldGap(line, call) gives "{tablePath}:{line}: {call} is not answered, so no case holds it: write {tsv.noneCell} in held"
-			file(error) gives error.text()
+			noSource(line, call) gives "{tablePath}:{line}: {call} is answered and names no source for its contract"
 		end 'error'
-	end 'text'
-end 'SyscallsError'
+	end 'message'
+end 'RowError'
 
-// run is the output of the tables of the repository at root.
 export function run(root String) returns output.Outputs throws SyscallsError
-	var inputs = StringArray.create(0)
-	for path in [tablePath, abiPath] as StringArray 'inputs'
-		let text = try output.readText(root, path: path) otherwise (error) 'unread'
+	let source = try output.readText(root, path: abiPath) otherwise (error) 'unread'
+		throw SyscallsError.file(error)
+	end 'unread'
+	let names = try abi.CallNames.of(source, system: windowsSystem) otherwise (error) 'invalid'
+		throw SyscallsError.refused(error.text())
+	end 'invalid'
+	var outs = output.Outputs.create(0)
+	for kind in CallTable.allCases 'tables'
+		let text = try output.readText(root, path: kind.path()) otherwise (error) 'missing'
 			throw SyscallsError.file(error)
-		end 'unread'
-		inputs.push(text)
-	end 'inputs'
-	return try generate(try inputs.get(0) otherwise panic("syscalls: a table not read"), abi: try inputs.get(1) otherwise panic("syscalls: a table not read"))
+		end 'missing'
+		outs.push(try generate(text, kind: kind, names: names))
+	end 'tables'
+	return outs
 end 'run'
 
-// generate is the output of the table's text, whose calls are those that the ABI table's text numbers.
-function generate(table String, abi String) returns output.Outputs throws SyscallsError
-	let rows = try parsedRows(table, constants: constantsOf(abi))
-	var outs = output.Outputs.create(0)
-	outs.push(output.Output.make(outputPath.clone(), code: modelText(rows)))
-	return outs
+function generate(table String, kind CallTable, names abi.CallNames) returns output.Output throws SyscallsError
+	let calls = match kind 'calls'
+		syscalls gives numberedCalls(names.constants)
+		imports gives names.imports.clone()
+	end 'calls'
+	let rows = try parsedRows(table, kind: kind, calls: calls, constants: names.constants) otherwise (error) 'refused'
+		throw SyscallsError.refused(error.message(kind))
+	end 'refused'
+	let body = match kind 'body'
+		syscalls gives modelText(rows)
+		imports gives importsText(rows, otherCases: names.otherCases)
+	end 'body'
+	return output.Output.make(kind.outputPath(), code: "// Code generated by tools/gen/syscalls from {kind.path()}; DO NOT EDIT.\n{body}")
 end 'generate'
-
-// constantsOf are the names of the numbers of the ABI table.
-function constantsOf(abi String) returns StringArray
-	var names = StringArray.create(0)
-	for row in tsv.rows(abi) 'rows'
-		if row.count() >= 2 and row.column(0) == abiConstKind then names.push(row.column(1).clone())
-	end 'rows'
-	return names
-end 'constantsOf'
 
 // numberedCalls are the calls of the ABI table's linuxSys rows, each by its name without the prefix.
 function numberedCalls(constants StringArray) returns StringArray
@@ -176,46 +197,63 @@ function numberedCalls(constants StringArray) returns StringArray
 	return calls
 end 'numberedCalls'
 
-// parsedRows are the rows of the table's text, one for each of the calls that the constants number.
-function parsedRows(table String, constants StringArray) returns CallRows throws SyscallsError
-	let numbered = numberedCalls(constants)
+function nativeExport(call String) returns bool
+	let name = try call.cutPrefix(nativePrefix) otherwise return false
+	if name.isEmpty() or name.byteAt(0) < 'A' or name.byteAt(0) > 'Z' then return false
+	for i in 0 upto name.byteLength() 'bytes'
+		if not output.isNameByte(name.byteAt(i)) then return false
+	end 'bytes'
+	return true
+end 'nativeExport'
+
+function parsedRows(table String, kind CallTable, calls StringArray, constants StringArray) returns CallRows throws RowError
 	var rows = CallRows.create(0)
 	var listed = StringArray.create(0)
 	for row in tsv.rows(table) 'rows'
 		try row.shaped(rowShape) otherwise (error) 'shape'
-			throw SyscallsError.cell(error)
+			throw RowError.cell(error)
 		end 'shape'
 		let call = row.column(callColumn)
-		if listed.contains(call) then throw SyscallsError.twice(row.line, call: call.clone())
-		if not numbered.contains(call) then throw SyscallsError.unnamed(row.line, call: call.clone())
+		if listed.contains(call) then throw RowError.twice(row.line, call: call.clone())
+		if not calls.contains(call) and not (kind == CallTable.imports and nativeExport(call)) then throw RowError.unnamed(row.line, call: call.clone())
 		listed.push(call.clone())
-		rows.push(try parsedRow(row, constants: constants))
+		rows.push(try parsedRow(row, kind: kind, constants: constants))
 	end 'rows'
-	for call in numbered 'numbered'
-		if not listed.contains(call) then throw SyscallsError.unlisted(call.clone())
-	end 'numbered'
+	for call in calls 'required'
+		if not listed.contains(call) then throw RowError.unlisted(call.clone())
+	end 'required'
 	return rows
 end 'parsedRows'
 
-function parsedRow(row tsv.Row, constants StringArray) returns CallRow throws SyscallsError
+function parsedRow(row tsv.Row, kind CallTable, constants StringArray) returns CallRow throws RowError
 	let call = row.column(callColumn)
+	let source = row.column(sourceColumn).trim().clone()
+	let unsourced = source == tsv.noneCell or source == ""
 	let part = try partOf(row) otherwise (error) 'part'
-		throw SyscallsError.cell(error)
+		throw RowError.cell(error)
 	end 'part'
+	if kind == CallTable.imports 'windows'
+		for at in [breaksColumn, itselfColumn, shortColumn, asksColumn] as Array with Count 'columns'
+			if row.column(at) != tsv.noneCell then throw RowError.cell(row.notWord(at, words: [tsv.noneCell]))
+		end 'columns'
+		let rules = ["always", "never"] as StringArray
+		if not rules.contains(row.column(emptiesColumn)) then throw RowError.cell(row.notWord(emptiesColumn, words: rules))
+		if part == Part.answered and unsourced then throw RowError.noSource(row.line, call: call.clone())
+	end 'windows'
 	let breaks = try coded(row, at: breaksColumn, cells: breaksCells, codes: breaksCodes) otherwise (error) 'breaks'
-		throw SyscallsError.cell(error)
+		throw RowError.cell(error)
 	end 'breaks'
 	let itself = try coded(row, at: itselfColumn, cells: itselfCells, codes: itselfCodes) otherwise (error) 'itself'
-		throw SyscallsError.cell(error)
+		throw RowError.cell(error)
 	end 'itself'
 	let short = try coded(row, at: shortColumn, cells: shortCells, codes: shortCodes) otherwise (error) 'short'
-		throw SyscallsError.cell(error)
+		throw RowError.cell(error)
 	end 'short'
 	let emptying = try emptyingOf(row) otherwise (error) 'empties'
-		throw SyscallsError.cell(error)
+		throw RowError.cell(error)
 	end 'empties'
 	let asking = try askingOf(row) otherwise (error) 'asks'
-		throw SyscallsError.cell(error)
+		throw RowError.cell(error)
 	end 'asks'
 	let asks = match asking 'asking'
 		never gives "Asks.never"
@@ -223,12 +261,12 @@ function parsedRow(row tsv.Row, constants StringArray) returns CallRow throws Sy
 		given(place, constant) gives "Asks.given({place}, value: {constant})"
 	end 'asking'
 	let constant = asking.constantAsked()
-	if constant.isSome() and not constants.contains(constant.clone().unwrap()) then throw SyscallsError.unknownConstant(row.line, name: constant.unwrap())
-	if (row.column(itselfColumn) != tsv.noneCell or row.column(shortColumn) != tsv.noneCell) and row.column(sourceColumn) == tsv.noneCell then throw SyscallsError.unsourced(row.line, call: call.clone())
-	if row.column(itselfColumn) != tsv.noneCell and row.column(breaksColumn) == tsv.noneCell then throw SyscallsError.unwaited(row.line, call: call.clone())
+	if constant.isSome() and not constants.contains(constant.clone().unwrap()) then throw RowError.unknownConstant(row.line, name: constant.unwrap())
+	if (row.column(itselfColumn) != tsv.noneCell or row.column(shortColumn) != tsv.noneCell) and unsourced then throw RowError.unsourced(row.line, call: call.clone())
+	if row.column(itselfColumn) != tsv.noneCell and row.column(breaksColumn) == tsv.noneCell then throw RowError.unwaited(row.line, call: call.clone())
 	let held = row.optional(heldColumn)
-	if part == Part.answered and not held.isSome() then throw SyscallsError.unheld(row.line, call: call.clone())
-	if part != Part.answered and held.isSome() then throw SyscallsError.heldGap(row.line, call: call.clone())
+	if part == Part.answered and (not held.isSome() or row.column(heldColumn).trim() == "") then throw RowError.unheld(row.line, call: call.clone())
+	if part != Part.answered and held.isSome() then throw RowError.heldGap(row.line, call: call.clone())
 	return CallRow.make(call.clone(), part: part, breaks: breaks, itself: itself, short: short, emptying: emptying, asks: asks, held: held)
 end 'parsedRow'
 
@@ -307,9 +345,63 @@ function arms(names StringArray, values StringArray) returns String
 end 'arms'
 
 // columnFunction is the function that gives the value of a column of a call's row.
-function columnFunction(column String, name String, result String, names StringArray, values StringArray) returns String
-	return "\n// {name} is the column `{column}` of a call's row.\nfunction {name}(call SystemCall) returns {result}\n\treturn match call 'call'\n{arms(names, values: values)}\tend 'call'\nend '{name}'\n"
+function columnFunction(column String, name String, result String, names StringArray, values StringArray, subject String = "SystemCall") returns String
+	return "\n// {name} is the column `{column}` of a call's row.\nfunction {name}(call {subject}) returns {result}\n\treturn match call 'call'\n{arms(names, values: values)}\tend 'call'\nend '{name}'\n"
 end 'columnFunction'
+
+function caseOf(row CallRow) returns String
+	return match row.held 'held'
+		some(stem) gives "Option.some({output.literal(stem)})"
+		none gives "Option.none"
+	end 'held'
+end 'caseOf'
+
+function importsText(rows CallRows, otherCases StringArray) returns String
+	let imports = windowsDispatch(rows, otherCases: otherCases, dynamic: false)
+	let exports = windowsDispatch(rows, otherCases: StringArray.create(0), dynamic: true)
+	return "{imports}{exports}"
+end 'importsText'
+
+function windowsDispatch(rows CallRows, otherCases StringArray, dynamic bool) returns String
+	var names = StringArray.create(0)
+	var dispatched = StringArray.create(0)
+	var held = StringArray.create(0)
+	var drain = StringArray.create(0)
+	var exported = StringArray.create(0)
+	let subject = "WindowsExport" if dynamic else "ast.HostImport"
+	for row in rows 'rows'
+		if row.call.startsWith(nativePrefix) != dynamic then continue 'rows'
+		let name = try row.call.cutPrefix(nativePrefix) otherwise row.call
+		let member = abi.importCaseName(name)
+		names.push(member.clone())
+		exported.push(output.literal(name))
+		if row.part == Part.answered 'answered'
+			dispatched.push("self.win{name}(args)")
+			if row.emptying == "Emptying.always" then drain.push("call == {subject}.{member}")
+		end 'answered' else 'gap'
+			let text = "windowsExportName(call)" if dynamic else "name"
+			dispatched.push("self.importGap({text}, kind: GapKind.{row.part.gapKind()})")
+		end 'gap'
+		held.push(caseOf(row))
+	end 'rows'
+	for member in otherCases 'others'
+		names.push(member.clone())
+		dispatched.push("panic(\"model: a foreign import in the Windows table\")")
+		held.push("Option.none")
+	end 'others'
+	if names.isEmpty() then return ""
+	var barrier = ""
+	if not drain.isEmpty() then barrier = "\t\tif {output.joined(drain, separator: " or ")} 'drain'\n\t\t\tmemory.drains(current as Count)\n\t\tend 'drain'\n"
+	let body = "{barrier}\t\treturn match call 'call'\n{indented(arms(names, values: dispatched))}\t\tend 'call'\n"
+	if dynamic 'exports'
+		let cases = "\nenum {subject}\n\t{output.joined(names, separator: "\n\t")}\nend '{subject}'\n"
+		let labels = columnFunction("call", name: "windowsExportName", result: "String", names: names, values: exported, subject: subject)
+		let invoke = "\nextension Machine\n\tfunction windowsExport(mutates self, call {subject}, args Words) returns Count\n{body}\tend 'windowsExport'\nend 'Machine'\n"
+		return "{cases}{labels}{invoke}{columnFunction("held", name: "exportHeldBy", result: "Option with String", names: names, values: held, subject: subject)}"
+	end 'exports'
+	let dispatch = "\nextension Machine\n\tfunction windowsImport(mutates self, name String, args Words) returns Count\n\t\tlet found = ast.hostImportNamed(ast.TargetSystem.windows, name: name)\n\t\tif not found.isSome() then return self.importGap(name, kind: GapKind.unmodelled)\n\t\tlet call = found.unwrap()\n{body}\tend 'windowsImport'\n\n\tfunction importGap(mutates self, name String, kind GapKind) returns Count\n\t\tself.gap(kind, what: \"the Windows import \{name\}\")\n\t\treturn 0\n\tend 'importGap'\nend 'Machine'\n"
+	return "{dispatch}{columnFunction("held", name: "importHeldBy", result: "Option with String", names: names, values: held, subject: subject)}"
+end 'windowsDispatch'
 
 function modelText(rows CallRows) returns String
 	var cases = ""
@@ -335,16 +427,12 @@ function modelText(rows CallRows) returns String
 		shorts.push(row.short.clone())
 		emptyings.push(row.emptying.clone())
 		asks.push(row.asks.clone())
-		match row.held 'held'
-			some(stem) then held.push("Option.some({output.literal(stem)})")
-			none then held.push("Option.none")
-		end 'held'
+		held.push(caseOf(row))
 	end 'rows'
-	let header = "// Code generated by tools/gen/syscalls from {tablePath}; DO NOT EDIT.\n"
 	let calls = "\n// SystemCall is a system call of x86-64 Linux that the runtime names, each with its number: a row of the table.\nenum SystemCall\n{cases}end 'SystemCall'\n"
 	let dispatch = "\nextension Machine\n\t// outcomeOfCall is how a system call of the running thread ends, by its number and arguments: what its call's function\n\t// answers, or the gap of a call that no function answers.\n\tfunction outcomeOfCall(mutates self, number Count, args Words) returns SyscallOutcome\n\t\tlet call = try SystemCall.fromRawValue(number) otherwise return gapOf(GapKind.unmodelled, what: callName(number))\n\t\treturn match call 'call'\n{indented(arms(names, values: dispatched))}\t\tend 'call'\n\tend 'outcomeOfCall'\nend 'Machine'\n"
 	let columns = "{columnFunction("breaks", name: "breaksOf", result: "Breaks", names: names, values: breaks)}{columnFunction("itself", name: "itselfOf", result: "Option with Count", names: names, values: answers)}{columnFunction("short", name: "shortOf", result: "Option with Direction", names: names, values: shorts)}{columnFunction("empties", name: "emptiesOf", result: "Emptying", names: names, values: emptyings)}{columnFunction("asks", name: "asksOf", result: "Asks", names: names, values: asks)}{columnFunction("held", name: "heldBy", result: "Option with String", names: names, values: held)}"
-	return "{header}{calls}{dispatch}{columns}"
+	return "{calls}{dispatch}{columns}"
 end 'modelText'
 
 // indented is the arms of a match at its file's top level moved into a member's.

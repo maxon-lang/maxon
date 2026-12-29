@@ -203,14 +203,12 @@ function interruptHandler(mutates m Machine, step Count)
 	m.returnFrom()
 end 'interruptHandler'
 
-// asyncPreempt is rt.asyncPreempt, entered with the stack pointer of the stopped code, the word below which holds the address it
-// was stopped at: its frame record above the flags, every general register but the stack pointer and rbp, and every xmm
-// register, a switch to the scheduler of the thread with intentAsked, which judges the ask, and once the green thread is switched back
-// to, every register loaded back, the frame left and a return through that word.
+// The return slot of rt.asyncPreempt lies a word below the stopped stack pointer. On Windows the monitor has moved the
+// stack pointer there already, so the kernel can deliver an APC below it without overwriting the return.
 function asyncPreempt(mutates m Machine, step Count, start Count)
 	let record = ir.wrapSub(asyncPreemptX64FrameBytes, b: wordsPast(0, words: 2))
 	if step == stubStart 'start'
-		let frame = ir.wrapSub(m.thread.regs.sp(), b: ir.wrapSub(asyncPreemptX64FrameBytes, b: target.preemptResumeMoved(ast.TargetSystem.linux)))
+		let frame = ir.wrapSub(m.thread.regs.sp(), b: ir.wrapSub(asyncPreemptX64FrameBytes, b: target.preemptResumeMoved(m.imageSystem())))
 		m.lowerSp(frame)
 		if m.halted() then return
 		m.storeWord(ir.wrapAdd(frame, b: record), value: m.thread.regs.fp())
@@ -261,7 +259,7 @@ function returnPreempt(mutates m Machine, step Count)
 	m.thread.regs.set(target.X64Register.rcx, value: rcx)
 	let rax = m.loadWord(wordsPast(frame, words: returnPreemptSavedRax))
 	m.thread.regs.set(target.X64Register.rax, value: rax)
-	m.thread.regs.setSp(ir.wrapSub(returned, b: target.preemptResumeMoved(ast.TargetSystem.linux)))
+	m.thread.regs.setSp(ir.wrapSub(returned, b: target.preemptResumeMoved(m.imageSystem())))
 	m.jumpToSymbol(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
 end 'returnPreempt'
 

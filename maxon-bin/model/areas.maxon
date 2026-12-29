@@ -7,6 +7,22 @@
 // rt.areaLess, which keep every register, make it.
 
 extension Machine
+	// FrameHomes may make the address in the argument register at a later call, past a branch that takes no area.
+	// Only forming the address can precede the take. Reading or writing the object still requires its base.
+	function makeObjectAddress(mutates self, dst ir.Reg, disp backend.Imm32)
+		if not thread.frames.area().isSome() 'early'
+			let offset = backend.areaPlaceOf(self.runningLayout().take.objects, disp: disp as backend.FrameOffset)
+			if offset.isSome() 'relative'
+				self.setWord(dst, value: offset.unwrap())
+				thread.frames.mark(ir.regIndex(dst), value: areaMark)
+				return
+			end 'relative'
+		end 'early'
+		let address = self.objectAddress(disp)
+		self.setWord(dst, value: address)
+		thread.frames.mark(ir.regIndex(dst), value: stackMark if self.liesInFrame(address) else 0)
+	end 'makeObjectAddress'
+
 	// objectAddress is where the byte is that the back end put at disp from the frame pointer of the running function: there, or, for an
 	// object of its area, in the room that it has taken of the stack's. Every access to an object of a frame asks for its place here.
 	function objectAddress(disp backend.Imm32) returns Count
@@ -24,9 +40,19 @@ extension Machine
 	function areaBase(disp backend.Imm32) returns Count
 		return match consumes thread.frames.area() 'area'
 			some(base) gives base
-			none gives panic("model: {program.symbolOf(self.runningCode())} reaches its object at {disp}, which lies in its area, where it has taken none")
+			none gives panic("model: {program.symbolOf(self.runningCode())} reaches its object at {disp}, which lies in its area, where it has taken none (block {thread.frames.inBlock}, next instruction {thread.frames.atInstr}, take {self.takeDescription()})")
 		end 'area'
 	end 'areaBase'
+
+	function takeDescription() returns String
+		return match self.runningLayout().take.place 'place'
+			prologue gives "in prologue"
+			before(block, at) gives "in block {block} before {at}"
+			inlineArm(at) gives "in the inline arm at {at}"
+			compared(block, tests) gives "in block {block} past {tests} tests"
+			unnamed gives "unnamed"
+		end 'place'
+	end 'takeDescription'
 
 	// awaitsArea has the area of f, which its frame starts without, due at the instruction that its native code takes it before. One that is
 	// taken in the middle of an instruction or a terminator is taken as that runs (takesInArm, takesPastTests).
@@ -128,8 +154,27 @@ extension Machine
 			self.storeWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset), value: ir.wrapAdd(base, b: self.runningLayout().areaBytes))
 		end 'own'
 		thread.frames.setArea(base)
+		if thread.frames.tagsAt != tagsNone and not self.takesAtEntry() 'relative'
+			for i in 0 upto f.regs.count() 'registers'
+				if thread.frames.addressMark(i) != areaMark then continue 'registers'
+				let at = heldSum(headerWords, b: i)
+				let address = ir.wrapAdd(base, b: thread.frames.word(at))
+				thread.frames.setWord(at, value: address)
+				thread.frames.mark(i, value: 0)
+			end 'registers'
+		end 'relative'
 		self.emptySlots(f, inArea: true)
 	end 'areaStarts'
+
+	function takesAtEntry() returns bool
+		return match self.runningLayout().take.place 'place'
+			prologue gives true
+			before or
+			compared or
+			inlineArm or
+			unnamed gives false
+		end 'place'
+	end 'takesAtEntry'
 
 	// crossedUp takes bytes at the start of the block that the record keeps for the next need, and gives where, or none where it keeps none
 	// or one that is too short.

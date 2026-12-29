@@ -1,0 +1,128 @@
+let winReserve = 0x2000 as Count
+
+let winCommit = 0x1000 as Count
+
+let winDecommit = 0x4000 as Count
+
+let winTopDown = 0x100000 as Count
+
+let winRelease = 0x8000 as Count
+
+let winReadWrite = 4 as Count
+
+let winInvalidAddress = 487 as Count
+
+let winInvalidParameter = 87 as Count
+
+let winNotEnoughMemory = 8 as Count
+
+let winArchitectureAmd64 = 9 as Count
+
+let winProcessorAmd64 = 8664 as Count
+
+let winProcessorLevel = 6 as Count
+
+let winProcessorRevision = 0x9e0a as Count
+
+let winDwordShift = 32 as Count
+
+let winRevisionShift = 48 as Count
+
+function windowsProcessorMask(processors ProcessorCount) returns Count
+	return ((1 as Count) shl (processors as Count)) - 1
+end 'windowsProcessorMask'
+
+extension Machine
+	function winGetSystemInfo(mutates self, args Words) returns Count
+		let base = argumentAt(args, at: 0)
+		let processors = system.scheduler.processors()
+		let arch = winArchitectureAmd64 or (windowsPageBytes shl winDwordShift)
+		let cpu = (processors as Count) or (winProcessorAmd64 shl winDwordShift)
+		let revision = windowsAllocationGranularity or (winProcessorLevel shl winDwordShift) or (winProcessorRevision shl winRevisionShift)
+		let words = [arch, windowsAllocationGranularity, windowsStackTop - 1, windowsProcessorMask(processors), cpu, revision] as Words
+		for i in 0 upto words.count() 'fields'
+			self.storeWord(wordsPast(base, words: i), value: words.get(i))
+		end 'fields'
+		return 0
+	end 'winGetSystemInfo'
+
+	function winFailure(mutates self, error Count, result Count = 0) returns Count
+		thread.lastError = error
+		return result
+	end 'winFailure'
+
+	function winVirtualAlloc(mutates self, args Words) returns Count
+		let address = argumentAt(args, at: 0)
+		let length = argumentAt(args, at: 1)
+		let flags = argumentAt(args, at: 2) and cIntMask
+		let protection = argumentAt(args, at: 3) and cIntMask
+		if length == 0 then return self.winFailure(winInvalidParameter)
+		if protection != winReadWrite or not pageAligned(address) 'unsupported'
+			self.gap(GapKind.unmodelled, what: "VirtualAlloc at {address} with protection {protection}")
+			return 0
+		end 'unsupported'
+		let rounded = pagesRoundedUp(length)
+		if not rounded.isSome() then return self.winFailure(winNotEnoughMemory)
+		let bytes = rounded.unwrap()
+		if address == 0 and (flags == winReserve or flags == (winReserve or winTopDown) or flags == (winReserve or winCommit)) 'reserve'
+			let place = process.windows.reservations.reserve(memory, bytes: bytes, alignment: windowsAllocationGranularity, committed: (flags and winCommit) != 0)
+			if not place.isSome() then return self.winFailure(winNotEnoughMemory)
+			return place.unwrap()
+		end 'reserve'
+		if flags == winCommit and address != 0 'commit'
+			if not process.windows.reservations.covers(address, bytes: bytes) then return self.winFailure(winInvalidAddress)
+			memory.protect(address, length: bytes, protection: linuxProtReadWrite)
+			return address
+		end 'commit'
+		self.gap(GapKind.unmodelled, what: "VirtualAlloc at {address} with flags {flags}")
+		return 0
+	end 'winVirtualAlloc'
+
+	function winVirtualFree(mutates self, args Words) returns Count
+		let address = argumentAt(args, at: 0)
+		let length = argumentAt(args, at: 1)
+		let flags = argumentAt(args, at: 2) and cIntMask
+		if flags == winRelease 'release'
+			if length != 0 then return self.winFailure(winInvalidParameter)
+			if not process.windows.reservations.releaseRange(memory, address: address) then return self.winFailure(winInvalidAddress)
+			return 1
+		end 'release'
+		if flags == winDecommit and pageAligned(address) and length != 0 'decommit'
+			let rounded = pagesRoundedUp(length)
+			if not rounded.isSome() then return self.winFailure(winInvalidAddress)
+			let bytes = rounded.unwrap()
+			if not process.windows.reservations.covers(address, bytes: bytes) then return self.winFailure(winInvalidAddress)
+			memory.map(address, length: bytes, protection: linuxProtNone)
+			return 1
+		end 'decommit'
+		self.gap(GapKind.unmodelled, what: "VirtualFree at {address} with length {length} and flags {flags}")
+		return 0
+	end 'winVirtualFree'
+end 'Machine'
+
+extension Spans
+	function reserve(mutates self, mutates memory Memory, bytes Count, alignment Count, committed bool) returns Option with Count
+		let place = memory.findAlignedFree(bytes, alignment: alignment)
+		if not place.isSome() then return Option.none
+		let start = place.unwrap()
+		memory.map(start, length: bytes, protection: linuxProtReadWrite if committed else linuxProtNone)
+		self.set(start, limit: ir.wrapAdd(start, b: bytes), value: Option.some(start), extra: 0)
+		return Option.some(start)
+	end 'reserve'
+
+	function releaseRange(mutates self, mutates memory Memory, address Count) returns bool
+		let found = self.find(address)
+		if not found.isSome() then return false
+		let index = found.unwrap()
+		if self.lowerAt(index) != address then return false
+		let past = self.upperAt(index)
+		memory.unmap(address, length: ir.wrapSub(past, b: address))
+		self.set(address, limit: past, value: Option.none, extra: 0)
+		return true
+	end 'releaseRange'
+
+	function covers(address Count, bytes Count) returns bool
+		let found = self.find(address)
+		return found.isSome() and bytes <= ir.wrapSub(self.upperAt(found.unwrap()), b: address)
+	end 'covers'
+end 'Spans'

@@ -30,8 +30,16 @@ let headerWords = 8 as Count
 // tagsNone is no place of a frame past its header, so it says that a frame marks no register.
 let tagsNone = 0 as Count
 
-// tagsPerWord is how many registers a word of marks is for, a bit each.
-let tagsPerWord = 64 as Count
+// An address can follow a moving frame or still be relative to the area's base until the native take.
+let stackMark = 1 as Count
+
+let areaMark = 2 as Count
+
+let markMask = stackMark or areaMark
+
+let bitsPerTag = 2 as Count
+
+let tagsPerWord = bytesPerWord * bitsPerByte / bitsPerTag
 
 // What the word of a frame's area holds: the address of the area, which is even, once it is taken; the instruction before which it is to be
 // taken, shifted by areaDueShift, with areaDueBit; or areaNone, where the frame has none now and none is due.
@@ -266,10 +274,13 @@ function tagWords(registers Count) returns Count
 	return target.alignUp(registers, alignment: tagsPerWord) / tagsPerWord
 end 'tagWords'
 
-// tagBit is the bit of a register's mark in its word.
-function tagBit(index Count) returns Count
-	return (1 as Count) shl (index mod tagsPerWord)
-end 'tagBit'
+function tagShift(index Count) returns Count
+	return (index mod tagsPerWord) * bitsPerTag
+end 'tagShift'
+
+function markIn(word Count, index Count) returns Count
+	return (word shr tagShift(index)) and markMask
+end 'markIn'
 
 // StackMove is a move of a green thread's stack: what lay from lowest up to high lies distance further now, modulo the word.
 type StackMove
@@ -325,7 +336,7 @@ function moveFrame(mutates words Words, start Count, layouts FrameLayouts, move 
 	for at in headerWords upto layouts.at(place).unmarkedWords() 'words'
 		let held = table.itemAt(words, at: heldSum(start, b: at))
 		let index = at - headerWords
-		let marked = tagsAt != tagsNone and index < registers and (table.itemAt(words, at: heldSum(start, b: heldSum(tagsAt, b: index / tagsPerWord))) and tagBit(index)) != 0
+		let marked = tagsAt != tagsNone and index < registers and markIn(table.itemAt(words, at: heldSum(start, b: heldSum(tagsAt, b: index / tagsPerWord))), index: index) == stackMark
 		// An address right past the last byte of the stack is one of the stack's too.
 		if marked != move.moves(held) and not (marked and held == move.high) then doubts.push(MoveDoubt.of(words, start: start, at: at, marked: marked))
 		if marked then table.setItemAt(words, at: heldSum(start, b: at), value: move.moved(held))
@@ -583,18 +594,20 @@ type FrameChain
 		tagsAt = self.word(tagsWord)
 	end 'takePlace'
 
-	// isMarked is whether the running frame's register of an index is marked as an address into the stack, and mark marks it or takes its
-	// mark away, in a frame that has marks.
-	function isMarked(index Count) returns bool
-		if tagsAt == tagsNone then return false
-		return (self.word(heldSum(tagsAt, b: index / tagsPerWord)) and tagBit(index)) != 0
-	end 'isMarked'
+	function addressMark(index Count) returns Count
+		if tagsAt == tagsNone then return 0
+		return markIn(self.word(heldSum(tagsAt, b: index / tagsPerWord)), index: index)
+	end 'addressMark'
 
-	function mark(mutates self, index Count, isAddress bool)
+	function mark(mutates self, index Count, value Count)
 		if tagsAt == tagsNone then panic("model: a mark in a frame that has none")
+		if value > areaMark then panic("model: register {index} combines a stack address with an untaken area's offset")
 		let at = heldSum(tagsAt, b: index / tagsPerWord)
 		let marks = self.word(at)
-		self.setWord(at, value: marks or tagBit(index) if isAddress else marks and not tagBit(index))
+		let shift = tagShift(index)
+		let mask = try markMask shl shift otherwise panic("model: mark past its word")
+		let bits = try value shl shift otherwise panic("model: value past its mark")
+		self.setWord(at, value: (marks and not mask) or bits)
 	end 'mark'
 
 	// moveWith has every frame of the chain that lies in what moved go with it (moveFrame), and gives the doubts of all of them.

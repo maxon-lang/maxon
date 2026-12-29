@@ -1,0 +1,23 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+//> QueryFullProcessImageNameW, CreateFileW: the trace sidecar is absent or belongs to this image
+
+function main() returns ExitCode
+	#if os(Windows)
+		let names = pagesReserve(namesRoomBytes)
+		if names == 0 then panic("no room for the trace")
+		let line = __Raw.wrappingAdd(names, right: namesLineOffset)
+		if processImageName(line, units: namesPathBytes / wideUnitBytes) == 0 then panic("no program name")
+		if sidecarOpened(names, path: line) 'debug'
+			__Raw.storeWord(names, offset: namesDeadlineOffset, value: u64.max as Count)
+			let header = __Raw.wrappingAdd(names, right: namesHeaderOffset)
+			if not nameRead(names, at: 0, into: header, count: namesHeaderBytes) then panic("cannot read the trace sidecar")
+			if __Raw.loadWord(header, offset: 0) != mxdbgMagicWord or __Raw.loadWord(header, offset: mxdbgOffBuildId) != __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset) then panic("wrong trace sidecar")
+			closeHandle(__Raw.loadWord(names, offset: namesFileOffset))
+		end 'debug' else 'absent'
+			if dword(__Raw.callImport0("GetLastError")) != win32FileNotFound then panic("wrong error for a missing sidecar")
+		end 'absent'
+		print("QueryFullProcessImageNameW, CreateFileW: the trace sidecar is absent or belongs to this image\n")
+	#endif
+	return 0
+end 'main'

@@ -159,13 +159,14 @@ function workflow(lanes Lanes, template String) returns String throws FuzzLanesE
 			let perNight = "{lane.name.toUpper()}_SEEDS_PER_NIGHT"
 			let variable = "{lane.name}_count"
 			let name = "{lane.name}-count"
+			let choice = "--{lane.laneName()} ({lane.gateHosts.rawValue})" if lane.name != lane.laneName() else "--{lane.name}"
 			seedsEnv.push("  {perNight}: \"{count}\"")
 			countOutputs.push(outputLine(name, value: name))
 			assignments.push("{envIndent}{variable}=$\{COUNT:-${perNight}\}")
 			outputs.push("{envIndent}echo \"{name}=${variable}\" >> \"$GITHUB_OUTPUT\"")
-			logCounts = "{logCounts}, ${variable} of --{lane.name}"
-			summaryCounts = "{summaryCounts}, ${variable} of \\`--{lane.name}\\`"
-			defaults.push("{count} of --{lane.name}")
+			logCounts = "{logCounts}, ${variable} of {choice}"
+			summaryCounts = "{summaryCounts}, ${variable} of \\`{choice}\\`"
+			defaults.push("{count} of {choice}")
 		end 'fewer'
 		if lane.night.isSome() 'night'
 			jobs.append(try job(parsed, lane: lane, night: lane.night.clone().unwrap(), stride: stride))
@@ -208,7 +209,8 @@ end 'budgetValue'
 function job(template Template, lane Lane, night Night, stride Count) returns StringArray throws FuzzLanesError
 	var flags = ""
 	for word in lane.runFlags(night.flags) 'words'
-		flags = "{flags} {word}"
+		let argument = "--model=$\{\{ matrix.target \}\}" if night.hosts == NightlyHosts.modelWindows and word.startsWith("--model=") else word.clone()
+		flags = "{flags} {argument}"
 	end 'words'
 	var shardsEnv = StringArray.create(0)
 	var runFills = Fills.create(0)
@@ -235,6 +237,9 @@ function job(template Template, lane Lane, night Night, stride Count) returns St
 	let run = try filled(template.shape(runShape), fills: runFills, inside: "the shape {runShape.rawValue}")
 	let shape = shapeOf(night.hosts)
 	var fills = Fills.create(0)
+	if shape == ShapeName.matrix 'matrix'
+		fills.push(Fill.line("matrix", text: "lanes" if night.hosts == NightlyHosts.nightlyFuzz else night.hosts.rawValue))
+	end 'matrix'
 	fills.push(Fill.line("job", text: lane.job()))
 	fills.push(Fill.line("job-minutes", text: "{night.minutes}"))
 	fills.push(Fill.line("step-minutes", text: "{stepMinutes(night)}"))
@@ -247,7 +252,8 @@ end 'job'
 // shapeOf is the shape that writes a night's job on the hosts.
 function shapeOf(hosts NightlyHosts) returns ShapeName
 	return match hosts 'hosts'
-		nightlyFuzz gives ShapeName.matrix
+		nightlyFuzz or
+		modelWindows gives ShapeName.matrix
 		services gives ShapeName.services
 	end 'hosts'
 end 'shapeOf'
@@ -281,7 +287,10 @@ end 'gateRuns'
 function shardsList(lanes Lanes) returns String
 	var flags = StringArray.create(0)
 	for lane in lanes 'lanes'
-		if not lane.counts then flags.append(lane.flags())
+		if lane.counts then continue 'lanes'
+		for flag in lane.flags() 'flags'
+			if not flags.contains(flag) then flags.push(flag.clone())
+		end 'flags'
 	end 'lanes'
 	var b = "// {generatedNote}\n\n"
 	b = "{b}// lanesWithoutCounts are the flags of the lanes whose runs print no line of counts.\n"
@@ -302,7 +311,7 @@ function lanesTest(lanes Lanes) returns String
 			if night.count().isSome() then words.append([nightSeed.clone(), "--count={night.count().unwrap()}"])
 			nightly = "Option.some({list(words)})"
 		end 'night'
-		rows = "{rows}\trows.push(FuzzLaneRow.make(FuzzLane.{lane.name}, counts: {lane.counts}, gate: {list(gate)}, nightly: {nightly}))\n"
+		rows = "{rows}\trows.push(FuzzLaneRow.make(FuzzLane.{lane.laneName()}, counts: {lane.counts}, gate: {list(gate)}, nightly: {nightly}))\n"
 	end 'lanes'
 	var b = "// {generatedNote}\n\n"
 	b = "{b}// fuzzLaneRows are the rows of the table of fuzz lanes, each naming its lane, with the words of its gate step and night.\n"
@@ -340,7 +349,8 @@ function document(lanes Lanes) returns String
 		var hosts = "every host whose gate runs the part `fuzz`"
 		match lane.gateHosts 'hosts'
 			every then break
-			services then hosts = "the host of the role `services`"
+			services or
+			modelWindows then hosts = "the host of the role `{lane.gateHosts.rawValue}`"
 		end 'hosts'
 		gate = "{gate}| {lane.name} | {code(lane.step())} | {command(words)} | {processes} | {hosts} |\n"
 		match lane.night 'night'
@@ -377,11 +387,13 @@ function nightRow(lane Lane, night Night) returns String
 		seedless gives oneProcess
 	end 'processes'
 	let hosts = match night.hosts 'hosts'
-		nightlyFuzz gives "each of the role `nightly-fuzz`"
+		nightlyFuzz or
+		modelWindows gives "each of the role `{night.hosts.rawValue}`"
 		services gives "the services runner"
 	end 'hosts'
 	let artifact = match night.hosts 'named'
-		nightlyFuzz gives "{lane.job()}-failures-<target>"
+		nightlyFuzz or
+		modelWindows gives "{lane.job()}-failures-<target>"
 		services gives "{lane.job()}-failures"
 	end 'named'
 	return "| {lane.name} | {code(lane.job())} | {command(words)} | {seeds} | {processes} | {hosts} | {night.minutes}, {stepMinutes(night)} | {code(artifact)} |\n"

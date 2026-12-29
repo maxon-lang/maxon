@@ -1,4 +1,4 @@
-// run runs a program for x64 Linux on the machine model: its image as the link made it in process and its functions as the
+// run runs an x64 program on the machine model: its image as the link made it in process and its functions as the
 // build lowered them, with their index, input as its standard input, args and env as its arguments and environment, seed for the
 // random bytes the kernel gives it and every draw of a search, and schedule deciding which thread runs. It ends as a livelock once it
 // has taken steps steps (stepBound is the usual), and races says whether it ends at a race of the raw memory. A searched run stands for as
@@ -8,12 +8,12 @@ export function run(consumes program frozen with ProgramIndex, consumes linked b
 	let short = program.irCodeWithin(interruptOffset)
 	if short.isSome() then return startGap("{short.unwrap()}, whose code holds no address of a thread stopped in it")
 	var memory = Memory.new()
-	let sp = try loadProcess(memory, linked: linked, args: args, env: env, seed: seed) otherwise panic("model: the loader wrote outside the pages it mapped")
+	let (sp, entry) = try loadProcess(memory, linked: linked, args: args, env: env, seed: seed) otherwise panic("model: the loader wrote outside the pages it mapped")
 	memory.mapProbeStack()
-	let entry = linked.start().entry
 	let imageBytes = linked.imageBytes()
 	var m = Machine.make(memory, system: System.new(input, seed: seed, scheduler: schedule.scheduler(seed)), program: program, linked: linked, pc: entry, limit: steps)
 	m.thread.regs.setSp(sp)
+	if m.linked.windows() then m.process.windows.environment = env.clone()
 	m.system.tree.programSized(imageBytes)
 	m.memory.races.ask(races)
 	m.holding = schedule.holds(holding, seed: seed)
@@ -42,6 +42,11 @@ function executeOn(mutates m Machine, lowered opt.LoweredLists)
 		rescheduled(m, lowered: lowered)
 		return
 	end 'waits'
+	if m.process.windows.detaching.isSome() 'detach'
+		m.exited(m.process.windows.detaching.clone().unwrap())
+		return
+	end 'detach'
+	if m.thread.suspendCount != 0 and m.suspensionTaken() then return
 	if m.thread.waits() 'woken'
 		m.looksAgain()
 		return
@@ -52,6 +57,10 @@ function executeOn(mutates m Machine, lowered opt.LoweredLists)
 	end 'raised'
 	if m.retired >= m.holding.due and holdDue(m) then return
 	runCode(m, lowered: lowered)
+	if m.process.windows.yieldedTo.isSome() 'yield'
+		let next = exchange(m.process.windows.yieldedTo, value: Option.none as Option with ThreadIndex).unwrap()
+		m.switchTo(next)
+	end 'yield'
 end 'executeOn'
 
 // runCode runs the code that the running thread stands at, up to where the thread stops or goes to other code.
@@ -131,6 +140,7 @@ function stepInstr(mutates m Machine, f ir.IrFunction)
 		m.signalBoundary(f)
 		return
 	end 'signal'
+	if m.thread.suspendCount != 0 and m.suspensionTaken() then return
 	if m.ticked() then return
 	let block = m.thread.frames.inBlock
 	let at = m.thread.frames.atInstr
@@ -138,13 +148,21 @@ function stepInstr(mutates m Machine, f ir.IrFunction)
 		let x = f.instrAt(at)
 		if ir.synchronises(x) and m.switchesAt(SwitchPoint.syncOp(x.op)) then return
 		if x.op == ir.Opcode.opSyscall and m.switchesAt(SwitchPoint.syscall(m.syscallNumberOf(f, x: x))) then return
-		if x.op == ir.Opcode.opExitProcess and m.switchesAt(SwitchPoint.syscall(linuxSysExitGroup)) then return
+		if m.linked.windows() 'windows'
+			if (x.op == ir.Opcode.opExitProcess or x.op == ir.Opcode.opCallImport or x.op == ir.Opcode.opCallHost) and m.switchesAt(SwitchPoint.windowsCall) then return
+		end 'windows' else 'linux'
+			if x.op == ir.Opcode.opExitProcess and m.switchesAt(SwitchPoint.syscall(linuxSysExitGroup)) then return
+		end 'linux'
 		m.stepped()
 		let marks = m.thread.frames.tagsAt != tagsNone
 		if marks and m.addressLeaves(f, x: x) then return
 		m.thread.frames.atInstr = table.successor(at)
 		ir.visitInstr(m, f: f, x: x)
 		if marks then m.marksResult(f, x: x, block: block, next: table.successor(at))
+		if m.process.windows.threadReady 'ready'
+			m.process.windows.threadReady = false
+			if not m.halted() and m.gaveWayAt(SwitchPoint.threadStart, resume: Resume.ask) then return
+		end 'ready'
 		if m.thread.raised.isSome() and m.thread.inFrame then m.restoreFrame(block, at: at)
 		return
 	end 'instr'

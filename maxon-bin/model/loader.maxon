@@ -1,8 +1,3 @@
-// The process as x86-64 Linux starts it: the image's segments mapped at their addresses with their access, and the stack
-// create_elf_tables lays out, from its pointer up: the argument count, the arguments, 0, the environment, 0 and the
-// auxiliary vector as a static executable of x86-64 Linux has it, in the order of create_elf_tables, and above them the random
-// bytes AT_RANDOM names and the strings, the executable's file name first.
-
 typealias Texts = Array with String
 
 // stackTop is the top of the stack Linux gives a process of 47-bit addresses, and initialStackBytes how much of it is
@@ -11,20 +6,34 @@ let stackTop = 0x7ffffffff000 as Count
 
 let initialStackBytes = 0x800000 as Count
 
+let windowsAllocationGranularity = 65536 as Count
+
+let windowsStackTop = userSpaceEnd - windowsAllocationGranularity
+
 // auxRandomStream is the second word of the state of the generator the bytes of AT_RANDOM come from, apart from getrandom's.
 let auxRandomStream = 0x5851f42d4c957f2d as Count
 
 // stackAlignment is the alignment of the stack pointer the process starts with.
 let stackAlignment = 16 as Count
 
-// loadProcess maps the image and lays out the initial stack, whose pointer it gives: the arguments, the environment and the
-// random bytes as a run of the program with seed has them.
-function loadProcess(mutates memory Memory, linked backend.Linked, args Texts, env Texts, seed ir.Word) returns Count throws Fault
+function loadProcess(mutates memory Memory, linked backend.Linked, args Texts, env Texts, seed ir.Word) returns (Count, Count) throws Fault
 	for segment in linked.segments() 'segments'
 		try mapSegment(memory, segment: segment)
 	end 'segments'
-	return try initialStack(memory, start: linked.start(), args: args, env: env, seed: seed)
+	if linked.windows() then memory.map(windowsSharedData, length: windowsPageBytes, protection: linuxProtRead)
+	match consumes linked.start() 'start'
+		elf(start) then return (try initialStack(memory, start: start, args: args, env: env, seed: seed), start.entry)
+		pe(entry) then return (windowsStack(memory, top: windowsStackTop, reserve: stackReserveBytes), entry)
+	end 'start'
 end 'loadProcess'
+
+// Stack pages are backed on first use. Windows keeps the lowest page for overflow and calls the entry with home space.
+function windowsStack(mutates memory Memory, top Count, reserve Count) returns Count
+	let guard = try top - reserve otherwise panic("model: a Windows stack below the address space")
+	memory.map(guard, length: reserve, protection: linuxProtReadWrite)
+	memory.protect(guard, length: windowsPageBytes, protection: linuxProtNone)
+	return try top - backend.windowsEntryStackBytes otherwise panic("model: a Windows stack with no entry frame")
+end 'windowsStack'
 
 // mapSegment maps the pages of a segment, writes its bytes and gives the pages its access; the rest of its size is zero.
 function mapSegment(mutates memory Memory, segment backend.LoadSegment) throws Fault
@@ -49,6 +58,7 @@ function protectionOf(access backend.SegmentAccess) returns Count
 	return protection
 end 'protectionOf'
 
+// Linux's create_elf_tables puts the auxiliary vector above the arguments and environment, below AT_RANDOM and the strings.
 function initialStack(mutates memory Memory, start target.ElfStart, args Texts, env Texts, seed ir.Word) returns Count throws Fault
 	let base = stackTop - initialStackBytes
 	memory.map(base, length: initialStackBytes, protection: linuxProtReadWrite)

@@ -1,0 +1,23 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+//> GetSystemInfo: page size agrees with the ABI
+//> VirtualAlloc: the committed page starts clear
+//> VirtualFree: decommit clears the page at its next commit
+
+function main() returns ExitCode
+	#if os(Windows)
+		if physPageSize() != windowsPageBytes then panic("page size")
+		print("GetSystemInfo: page size agrees with the ABI\n")
+		let bytes = windowsPageBytes
+		let block = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve or memCommit, arg4: pageReadWrite)
+		if block == 0 or __Raw.loadWord(block, offset: 0) != 0 then panic("new page")
+		print("VirtualAlloc: the committed page starts clear\n")
+		__Raw.storeWord(block, offset: 0, value: 1)
+		if dword(__Raw.callImport3("VirtualFree", arg1: block, arg2: bytes, arg3: memDecommit)) == 0 then panic("decommit")
+		if __Raw.callImport4("VirtualAlloc", arg1: block, arg2: bytes, arg3: memCommit, arg4: pageReadWrite) != block then panic("recommit")
+		if __Raw.loadWord(block, offset: 0) != 0 then panic("recommitted page")
+		if dword(__Raw.callImport3("VirtualFree", arg1: block, arg2: releaseWholeReserve, arg3: memRelease)) == 0 then panic("release")
+		print("VirtualFree: decommit clears the page at its next commit\n")
+	#endif
+	return 0
+end 'main'

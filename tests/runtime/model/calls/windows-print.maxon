@@ -1,0 +1,78 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+// expect-scheduler: none
+// expect-exit: 7
+//> WriteFile: hello
+//> GetConsoleMode: redirected UTF-8 λ
+//> TlsAlloc, AddVectoredExceptionHandler, AddVectoredContinueHandler, SetUnhandledExceptionFilter: main runs with a thread context
+//> GetProcessHeap, GetStdHandle: the process has a heap and the output slot holds its redirected handle
+//> GetErrorMode, SetErrorMode: setting the current mode returns it
+//> WerGetFlags, WerSetFlags: reporting has no window
+//> SetThreadStackGuarantee: the fault handler has its stack
+//> GetEnvironmentVariableW, GetEnvironmentStringsW, CompareStringOrdinal, FreeEnvironmentStringsW: the pin was found ignoring case
+//> SetLastError: a thread keeps its error
+//> GetLastError: 123
+//> ExitProcess: returning 7
+
+let testError = 123 as Count
+
+let testExit = 7 as ExitCode
+
+function main() returns ExitCode
+	print("WriteFile: hello\n")
+	print("GetConsoleMode: redirected UTF-8 λ\n")
+	#if os(Windows)
+		if __Raw.threadContext() == 0 then panic("no thread context")
+		print("TlsAlloc, AddVectoredExceptionHandler, AddVectoredContinueHandler, SetUnhandledExceptionFilter: main runs with a thread context\n")
+		testStreams()
+		testFailurePolicy()
+		testPin()
+		_ = __Raw.callImport1("SetLastError", arg1: testError)
+		let error = dword(__Raw.callImport0("GetLastError"))
+		if error != testError then panic("the error was lost")
+		print("SetLastError: a thread keeps its error\n")
+		print("GetLastError: {error}\n")
+	#endif
+	print("ExitProcess: returning 7\n")
+	return testExit
+end 'main'
+
+#if os(Windows)
+	let testNoDialogs = 0x8003 as Count
+
+	let testWerNoUi = 0x20 as Count
+
+	function testStreams()
+		if __Raw.callImport0("GetProcessHeap") == 0 then panic("no process heap")
+		let handle = inheritedHandle(outputStream)
+		if handle == 0 or handle == invalidHandle or handle != slotHandle(__Raw.stdoutAddress()) then panic("wrong output handle")
+		var mode = 0 as Count
+		if dword(__Raw.callImport2("GetConsoleMode", arg1: handle, arg2: __Raw.addressOf(mode))) != 0 then panic("the runner did not redirect output")
+		print("GetProcessHeap, GetStdHandle: the process has a heap and the output slot holds its redirected handle\n")
+	end 'testStreams'
+
+	function testFailurePolicy()
+		let mode = dword(__Raw.callImport0("GetErrorMode"))
+		if (mode and testNoDialogs) != testNoDialogs then panic("the entry left error dialogs enabled")
+		if dword(__Raw.callImport1("SetErrorMode", arg1: mode)) != mode then panic("wrong previous error mode")
+		print("GetErrorMode, SetErrorMode: setting the current mode returns it\n")
+		var flags = 0 as Count
+		let result = dword(__Raw.callImport2("WerGetFlags", arg1: currentProcess, arg2: __Raw.addressOf(flags)))
+		if result != 0 or (flags and testWerNoUi) == 0 then panic("reporting flags")
+		print("WerGetFlags, WerSetFlags: reporting has no window\n")
+		var bytes = 0 as Count
+		let queried = dword(__Raw.callImport1("SetThreadStackGuarantee", arg1: __Raw.addressOf(bytes)))
+		if queried == 0 or bytes < faultStackGuarantee then panic("fault stack")
+		print("SetThreadStackGuarantee: the fault handler has its stack\n")
+	end 'testFailurePolicy'
+
+	function testPin()
+		var value as Count
+		var units as Count
+		let copy = try environmentValueInCopy("maxon_hash_seed", value: value, units: units) otherwise panic("no pin")
+		let valid = units == hashSecretDigits and unitAt(value, index: units) == 0
+		if dword(__Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)) == 0 then panic("freeing the environment")
+		if not valid then panic("the pin has the wrong length")
+		print("GetEnvironmentVariableW, GetEnvironmentStringsW, CompareStringOrdinal, FreeEnvironmentStringsW: the pin was found ignoring case\n")
+	end 'testPin'
+#endif

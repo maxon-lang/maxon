@@ -3,27 +3,27 @@
 // and exits with what main returns. It also has the code a thread the runtime makes starts at. The rest of the runtime is Maxon source that is compiled with every program; the
 // symbols it defines are the linker's to resolve.
 
-let stdInputHandle = -10
+export let stdInputHandle = -10
 
-let stdOutputHandle = -11
+export let stdOutputHandle = -11
 
-let stdErrorHandle = -12
+export let stdErrorHandle = -12
 
 // windowsShadowSize is the stack the entry and a thread's start keep below their saved registers for the DLL functions
 // they call: the shadow space, and the word above it that a function's output or input goes to.
 let windowsShadowSize = 40
 
-let tebTlsSlots = 64
+export let tebTlsSlots = 64
 
 // dwordSlot is the word above the entry's shadow space where a DWORD that a DLL function returned is zero-extended, since
 // Win64 leaves the upper half of rax undefined.
 let dwordSlot = 32
 
 // tlsSlotPastTheTeb is the entry's panic when TlsAlloc gives a slot that is not inline in the TEB, or none.
-let tlsSlotPastTheTeb = "the runtime's thread-local slot is not one of the TEB's 64 inline slots"
+export let tlsSlotPastTheTeb = "the runtime's thread-local slot is not one of the TEB's 64 inline slots"
 
 // threadExitCode is what a thread the runtime makes returns to Windows when its worker is done.
-let threadExitCode = 0
+export let threadExitCode = 0
 
 // RuntimeOptions say how the entry stub is built, what the link reports and how the image is signed.
 export type RuntimeOptions
@@ -465,17 +465,16 @@ function threadSaves() returns RegMask
 	return (changed or regMaskOf(threadContextRegister())) and classMask(x64Arch, class: RegClass.gpr) and not reservedMask(x64Arch)
 end 'threadSaves'
 
-// emitThreadSaves pushes threadSaves, and is how many it pushed. The xmm registers Win64 keeps, the internal convention
+export function windowsThreadPushes() returns Count
+	return target.sum(x64FrameRecordPushes, b: maskCount(threadSaves()))
+end 'windowsThreadPushes'
+
+// emitThreadSaves pushes threadSaves. The xmm registers Win64 keeps, the internal convention
 // keeps too.
-function emitThreadSaves(mutates u CodeUnit) returns Count
-	var pushed = 0 as Count
+function emitThreadSaves(mutates u CodeUnit)
 	for r in 0 upto target.x64FirstVector 'saved'
-		if maskHas(threadSaves(), number: regNumOfCount(r)) 'save'
-			u.asm.push(target.x64RegisterOf(regNumOfCount(r)))
-			pushed = table.successor(pushed)
-		end 'save'
+		if maskHas(threadSaves(), number: regNumOfCount(r)) then u.asm.push(target.x64RegisterOf(regNumOfCount(r)))
 	end 'saved'
-	return pushed
 end 'emitThreadSaves'
 
 function emitThreadRestores(mutates u CodeUnit)
@@ -488,7 +487,7 @@ end 'emitThreadRestores'
 
 // windowsStubFrameBytes is the frame below the words a Windows stub has pushed under its return address, its frame record's
 // among them: windowsShadowSize, and a word more when they leave rsp off the alignment a DLL function's call needs.
-function windowsStubFrameBytes(pushed Count) returns Count
+export function windowsStubFrameBytes(pushed Count) returns Count
 	let above = try (pushed + 1) * wordBytes otherwise panic("backend: a stub's frame past memory")
 	let below = try target.alignUp(above + windowsShadowSize, alignment: x64StackAlignment) - above otherwise panic("backend: a stub's frame past memory")
 	return below
@@ -502,7 +501,8 @@ function emitThreadStart(mutates u CodeUnit)
 	let context = threadContextRegister()
 	let start = u.asm.pos()
 	x64PushFrameRecord(u)
-	let pushed = try x64FrameRecordPushes + emitThreadSaves(u) otherwise panic("backend: a stub's frame past memory")
+	emitThreadSaves(u)
+	let pushed = windowsThreadPushes()
 	let below = windowsStubFrameBytes(pushed)
 	let frame = imm32Of(below)
 	u.asm.subImm(rsp, imm: frame)
@@ -527,19 +527,19 @@ end 'emitThreadStart'
 export let faultSymbol = ir.faultSymbol
 
 // vectoredHandlerFirst has AddVectoredExceptionHandler call the handler before any other.
-let vectoredHandlerFirst = 1
+export let vectoredHandlerFirst = 1
 
 // continueSearch is the handler's answer for an exception it does not convert, which leaves it to the system.
 let continueSearch = 0
 
 // lastFaultSymbol is the vectored continue handler the system calls after every other, Go's lastcontinuehandler.
-let lastFaultSymbol = "rt.lastFault"
+export let lastFaultSymbol = "rt.lastFault"
 
 // continueHandlerLast has AddVectoredContinueHandler call the handler after every other.
-let continueHandlerLast = 0
+export let continueHandlerLast = 0
 
 // currentProcess is GetCurrentProcess's pseudo-handle.
-let currentProcess = -1
+export let currentProcess = -1
 
 // exceptionCodeDigits is how many hexadecimal digits a fatal error line gives a Windows exception code, a 32-bit word.
 let exceptionCodeDigits = 8
@@ -752,7 +752,7 @@ export let hexDigits = "0123456789abcdef"
 
 // guaranteeSlot is the word above the entry's shadow space, where SetThreadStackGuarantee reads the size from and WerGetFlags
 // writes the flags.
-let guaranteeSlot = 32
+export let guaranteeSlot = 32
 
 // emitFaultHandlerSetup keeps stack for the fault handler and registers it and the
 // last handler, before main runs and after the thread's context is in its slot (callHostImport). The last handler is the

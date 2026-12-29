@@ -1,0 +1,46 @@
+test 'opening the running image trace sidecar fails with file not found'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let path = "\\\\?\\{windowsProgramPath}.mxdbg"
+	for i in 0 upto path.byteLength() 'units'
+		m.store(wideAt(scratch, index: i), value: path.byteAt(i) as Count, width: ir.RawWidth.width16)
+	end 'units'
+	let open = [scratch, winGenericRead, winShareAll, 0, winOpenExisting, winFileAttributeNormal, 0] as Words
+	Expect.equal(m.windowsImport("CreateFileW", args: open), expected: highestAddress)
+	Expect.equal(m.thread.lastError, expected: winFileNotFound)
+end 'opening the running image trace sidecar fails with file not found'
+
+test 'the TEB keeps the context, stack and limit in independently allocated slots'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let slots = scratch + target.tebTlsSlotsOffset
+	let context = scratch
+	let record = scratch + windowsPageBytes
+	let limit = record + stackRecordBytes
+	m.thread.locals = ThreadLocals.atGs(scratch, context: bytesPerWord, stack: target.tebTlsSlotsOffset + 5 * bytesPerWord, limit: target.tebTlsSlotsOffset + 3 * bytesPerWord)
+	m.storeWord(slots + bytesPerWord, value: context)
+	m.storeWord(record + stackRecordLimitOffset, value: limit)
+	setStackWord(m, record: record)
+	Expect.equal(m.threadContext(), expected: context)
+	Expect.equal(m.stackWord(), expected: record)
+	Expect.equal(limitWord(m), expected: limit)
+	Expect.equal(storedWord(m, address: slots + 5 * bytesPerWord), expected: record)
+	Expect.equal(storedWord(m, address: slots + 3 * bytesPerWord), expected: limit)
+	Expect.equal(storedWord(m, address: slots + 6 * bytesPerWord), expected: 0)
+	Expect.equal(StoppedThread.of(m.thread, pc: 0).threadPointer, expected: scratch)
+end 'the TEB keeps the context, stack and limit in independently allocated slots'
+
+function expectWindowsDword(mutates m Machine, call String, args Words, result Count, value Count) throws TestFailure
+	try Expect.equal(m.windowsImport(call, args: args), expected: result)
+	try Expect.equal(storedWord(m, address: scratch), expected: cIntExtension or value)
+end 'expectWindowsDword'
+
+test 'the entry reads the WER flags and the previous stack guarantee as DWORDs'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let query = [ir.bitsOfWord(backend.currentProcess), scratch] as Words
+	m.storeWord(scratch, value: cIntExtension)
+	Expect.equal(m.windowsImport("WerGetFlags", args: query), expected: werNotFound)
+	Expect.equal(m.windowsImport("WerSetFlags", args: [windowsWerNoUi] as Words), expected: 0)
+	try expectWindowsDword(m, call: "WerGetFlags", args: query, result: 0, value: windowsWerNoUi)
+	m.storeWord(scratch, value: cIntExtension or faultStackGuarantee)
+	try expectWindowsDword(m, call: "SetThreadStackGuarantee", args: [scratch] as Words, result: 1, value: 0)
+	try expectWindowsDword(m, call: "SetThreadStackGuarantee", args: [scratch] as Words, result: 1, value: faultStackGuarantee)
+end 'the entry reads the WER flags and the previous stack guarantee as DWORDs'

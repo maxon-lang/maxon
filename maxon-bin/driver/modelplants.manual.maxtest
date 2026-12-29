@@ -79,14 +79,14 @@ end 'stageCompiler'
 // searchedRed runs the lane of the stage's one harness from seed 1 until a batch holds a seed that is red with the row's text
 // or meets a gap of the model, or seeds are run. It is that batch's answer, and unfound where none has one. A run of the lane
 // runs a whole batch, so the seeds come in batches that double.
-function searchedRed(compiler String, stage String, seeds Count, mutates met LaneReds) returns BatchRed
+function searchedRed(compiler String, stage String, image CorpusImage, seeds Count, mutates met LaneReds) returns BatchRed
 	var done = 0 as Count
 	while done < seeds 'batches'
 		var size = done if done > firstBatchSeeds else firstBatchSeeds
 		let left = seeds - done
 		if size > left then size = left
 		let first = done + 1
-		let out = stageRun(compiler, stage: stage, arguments: [commandline.fuzzCommandName.clone(), commandline.fuzzSchedulerFlag.clone(), "{commandline.fuzzSeedFlag}{first}", "{commandline.fuzzCountFlag}{size}"])
+		let out = stageRun(compiler, stage: stage, arguments: [commandline.fuzzCommandName.clone(), commandline.fuzzSchedulerFlag.clone(), "{commandline.modelFlagPrefix}{image.modelTarget()}", "{commandline.fuzzSeedFlag}{first}", "{commandline.fuzzCountFlag}{size}"])
 		if not out.status.isSuccess() 'red'
 			if not out.status.exitCode().holds(diagnosticsExitCode as ExitInt) then panic("modelplants: the lane cannot run the harness:\n{out.stdout}{out.stderr}")
 			match consumes met.take(out.stdout) 'batch'
@@ -103,10 +103,10 @@ end 'searchedRed'
 
 // unfoundFault is why the row, planted in stage, did not turn its harness red as it says, or none. It says the seed that found
 // it, how many reds of other texts came before it, and the time.
-function unfoundFault(row PlantRow, stage String, plants String) returns Option with String
+function unfoundFault(row PlantRow, stage String, plants String, image CorpusImage) returns Option with String
 	let started = Clock.nowMs()
 	var met = LaneReds.make(row.red.clone())
-	let answer = searchedRed(stageCompiler(stage, row: row), stage: stage, seeds: row.seeds, met: met)
+	let answer = searchedRed(stageCompiler(stage, row: row), stage: stage, image: image, seeds: row.seeds, met: met)
 	let elapsed = Clock.elapsedMs(started)
 	let named = "{plants}: row `{row.name}` ({row.file})"
 	match consumes answer 'answer'
@@ -127,7 +127,12 @@ function plantedRowFault(harness String, row PlantRow, number Count, plants Stri
 	var fault = rowFault(row, plants: plants, text: text)
 	if not fault.isSome() 'applies'
 		try File.writeText(FilePath.init(changed), content: planted(row, text: text)) otherwise panic("modelplants: {changed} cannot be written")
-		fault = unfoundFault(row, stage: stage, plants: plants)
+		var errs = diag.ErrorList.create(0)
+		let expect = readExpectation(runtimeTestFile("{harness}{sourceExtension}"), errs: errs)
+		if errs.count() > 0 then panic("modelplants: {joinErrors(errs)}")
+		let image = CorpusImage.linux if CorpusImage.linux.runs(expect) else CorpusImage.windows
+		if not image.runs(expect) then panic("modelplants: no model image runs {harness}")
+		fault = unfoundFault(row, stage: stage, plants: plants, image: image)
 	end 'applies'
 	let left = Directory.removeTree(FilePath.init(stage))
 	if not left.isEmpty() then panic("modelplants: the stage {stage} cannot be removed")
@@ -147,6 +152,18 @@ function requirePlantTurnsRed(harness String, name String)
 	end 'rows'
 	panic("modelplants: {plants} has no row `{name}`")
 end 'requirePlantTurnsRed'
+
+test 'plant row exit-before-suspensions-end of model/windows-exit-during-a-profile-tick turns it red'
+	requirePlantTurnsRed("model/windows-exit-during-a-profile-tick", name: "exit-before-suspensions-end")
+end 'plant row exit-before-suspensions-end of model/windows-exit-during-a-profile-tick turns it red'
+
+test 'plant row monitor-leaves-the-tickers-thread-suspended of model/windows-exit-during-a-profile-tick turns it red'
+	requirePlantTurnsRed("model/windows-exit-during-a-profile-tick", name: "monitor-leaves-the-tickers-thread-suspended")
+end 'plant row monitor-leaves-the-tickers-thread-suspended of model/windows-exit-during-a-profile-tick turns it red'
+
+test 'plant row suspension-stops-the-thread-at-once of model/windows-suspension-in-flight turns it red'
+	requirePlantTurnsRed("model/windows-suspension-in-flight", name: "suspension-stops-the-thread-at-once")
+end 'plant row suspension-stops-the-thread-at-once of model/windows-suspension-in-flight turns it red'
 
 test 'plant row first-free-of-a-thread-not-counted of a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once turns it red'
 	requirePlantTurnsRed("a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once", name: "first-free-of-a-thread-not-counted")

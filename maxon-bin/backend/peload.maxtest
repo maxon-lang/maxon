@@ -1,0 +1,27 @@
+test 'a PE loads its headers and patched sections at their linked addresses with their own access'
+	let linked = imageOfUnit(codeWordUnit(ast.TargetArch.x64), platform: ast.Target.windowsX64())
+	let entry = match consumes linked.start() 'start'
+		pe(at) gives at
+		elf(start) gives panic("an ELF entry {start.entry:x} for a PE")
+	end 'start'
+	if entry != keptAddress(linked, symbol: ir.rtSymbol(ir.Rt.rtEntry)) then panic("the PE starts outside its entry stub")
+	let segments = linked.segments()
+	let base = linked.image.base
+	let code = target.sum(base, b: linked.image.textRva)
+	let constants = target.sum(base, b: linked.image.constRva)
+	let data = target.sum(base, b: linked.image.dataRva)
+	let required = [base, code, constants, data] as project.CountList
+	var count = 0 as Count
+	for segment in segments 'segments'
+		let address = segment.address
+		if not required.contains(address) then continue 'segments'
+		if not segment.access.readable or segment.access.executable != (address == code) or segment.access.writable != (address == data) then panic("unexpected access at {address:x}")
+		count = table.successor(count)
+	end 'segments'
+	if count != required.count() then panic("missing header, code, constants or data segment")
+	let magic = bytesAt(linked, address: base, count: target.u16FieldBytes as Count)
+	if target.readLittle(magic, at: 0, width: target.u16FieldBytes as Count) != target.peDosMagic then panic("PE header not loaded")
+	let box = keptAddress(linked, symbol: codeWord)
+	let pointer = bytesAt(linked, address: box, count: wordBytes)
+	if target.readLittle(pointer, at: 0, width: wordBytes) != keptAddress(linked, symbol: namedFunction) then panic("a code pointer missed the link's patch")
+end 'a PE loads its headers and patched sections at their linked addresses with their own access'

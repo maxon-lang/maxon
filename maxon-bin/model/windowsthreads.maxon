@@ -1,0 +1,130 @@
+let winEveryContextPart = 0x10005f as Count
+
+let winExtendedContextBytes = 1775 as Count
+
+let winInsufficientBuffer = 122 as Count
+
+let winCreateSuspended = 4 as Count
+
+let winStackReservation = 0x10000 as Count
+
+let winPriorityHighest = 2 as Count
+
+let winStillActive = 259 as Count
+
+function windowsThreadArgument() returns Count
+	return backend.conventionArg(x64, kind: backend.ConventionKind.host, system: ast.TargetSystem.windows, index: 0) as Count
+end 'windowsThreadArgument'
+
+extension Machine
+	function winInitializeContext(mutates self, args Words) returns Count
+		if argumentAt(args, at: 0) != 0 or (argumentAt(args, at: 1) and cIntMask) != winEveryContextPart or argumentAt(args, at: 2) != 0 then return self.importGap("InitializeContext outside an extended context size query", kind: GapKind.unmodelled)
+		self.store(argumentAt(args, at: 3), value: winExtendedContextBytes, width: ir.RawWidth.width32)
+		return self.winFailure(winInsufficientBuffer)
+	end 'winInitializeContext'
+
+	function winCreateThread(mutates self, args Words) returns Count
+		let flags = argumentAt(args, at: 4) and cIntMask
+		let bytes = argumentAt(args, at: 1)
+		if argumentAt(args, at: 0) != 0 or (flags and not (winStackReservation or winCreateSuspended)) != 0 'options'
+			return self.importGap("CreateThread with security attributes or flags {flags:x}", kind: GapKind.unmodelled)
+		end 'options'
+		if bytes != 0 and (flags and winStackReservation) == 0 'commit'
+			return self.importGap("CreateThread with a specified initial stack commitment", kind: GapKind.unmodelled)
+		end 'commit'
+		let start = argumentAt(args, at: 2)
+		let symbol = ir.rtSymbol(ir.Rt.rtThreadStart)
+		if start != self.resolve(symbol) 'entry'
+			return self.importGap("CreateThread with entry {start:x} outside rt.threadStart", kind: GapKind.unmodelled)
+		end 'entry'
+		let padding = windowsAllocationGranularity - 1
+		let padded = try bytes + padding otherwise return self.winFailure(winNotEnoughMemory)
+		let reserve = stackReserveBytes if bytes == 0 else padded and not padding
+		let place = memory.findAlignedFree(reserve, alignment: windowsAllocationGranularity)
+		if not place.isSome() then return self.winFailure(winNotEnoughMemory)
+		let low = place.unwrap()
+		let high = ir.wrapAdd(low, b: reserve)
+		let index = placeOf(system.threads.count())
+		let tid = idOfThread(index, windows: true)
+		var child = ModelThread.make(tid, pc: start, running: Running.intrinsicRunning(symbol))
+		child.windowsReserve = StackSpan.make(low, high: high)
+		child.regs.setSp(windowsStack(memory, top: high, reserve: reserve))
+		child.regs.setWord(windowsThreadArgument(), value: argumentAt(args, at: 3))
+		if (flags and winCreateSuspended) != 0 'suspended'
+			child.suspendCount = 1
+			child.suspended = true
+		end 'suspended'
+		process.windows.threadReady = not child.suspended
+		self.addThread(child, index: index)
+		let destination = argumentAt(args, at: 5)
+		if destination != 0 then self.store(destination, value: tid, width: ir.RawWidth.width32)
+		return process.windows.handles.open(WinObject.worker(index))
+	end 'winCreateThread'
+
+	function winResumeThread(mutates self, args Words) returns Count
+		let found = self.windowsThread(argumentAt(args, at: 0))
+		if not found.isSome() then return self.winFailure(windowsInvalidHandle, result: cIntMask)
+		let index = found.unwrap()
+		var resumed = self.takeThread(index)
+		let before = resumed.suspendCount if resumed.live() else 0
+		if before != 0 'resume'
+			resumed.suspendCount = before - 1
+			if resumed.suspendCount == 0 and resumed.suspended 'ready'
+				memory.races.wakes(index)
+				resumed.suspended = false
+				process.windows.threadReady = resumed.runnable()
+			end 'ready'
+		end 'resume'
+		self.putThread(index, given: resumed)
+		return before
+	end 'winResumeThread'
+
+	function winSetThreadPriority(mutates self, args Words) returns Count
+		let found = self.windowsThread(argumentAt(args, at: 0))
+		if not found.isSome() then return self.winFailure(windowsInvalidHandle)
+		let priority = argumentAt(args, at: 1) and cIntMask
+		if priority != 0 and priority != winPriorityHighest 'level'
+			return self.importGap("SetThreadPriority with priority {priority:x}", kind: GapKind.unmodelled)
+		end 'level'
+		let index = found.unwrap()
+		var selected = self.takeThread(index)
+		selected.raisedPriority = priority == winPriorityHighest
+		self.putThread(index, given: selected)
+		return 1
+	end 'winSetThreadPriority'
+
+	function winGetExitCodeThread(mutates self, args Words) returns Count
+		let found = self.windowsThread(argumentAt(args, at: 0))
+		if not found.isSome() then return self.winFailure(windowsInvalidHandle)
+		let live = threadAt(thread, slots: system.threads, current: current, index: found.unwrap()).live()
+		let code = winStillActive if live else backend.threadExitCode as Count
+		self.store(argumentAt(args, at: 1), value: code, width: ir.RawWidth.width32)
+		return 1
+	end 'winGetExitCodeThread'
+end 'Machine'
+
+function windowsThreadStart(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		let context = m.thread.regs.word(windowsThreadArgument())
+		let frame = windowsStubFrame(m, pushed: backend.windowsThreadPushes())
+		m.storeWord(ir.wrapAdd(context, b: contextStackRootOffset), value: frame)
+		windowsOwnStack(m, context: context)
+		if m.halted() then return
+		windowsStackGuarantee(m)
+		if m.halted() then return
+		noteOwnStack(m)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtWorkerMain), first: context, second: Option.none, start: start, step: threadWorkerReturned)
+		return
+	end 'start'
+	if step == threadWorkerReturned 'returned'
+		m.memory.drains(m.current as Count)
+		m.memory.races.sets(Point.of(PointKind.windowsThread, id: m.current as Count))
+		let stack = m.thread.windowsReserve.clone()
+		m.memory.unmap(stack.low, length: ir.wrapSub(stack.high, b: stack.low))
+		m.memory.unmap(m.thread.locals.base, length: windowsTebBytes())
+		m.threadEnded()
+		m.windowsWake()
+		return
+	end 'returned'
+	m.gap(GapKind.unmodelled, what: "a jump into the Windows thread entry past its steps")
+end 'windowsThreadStart'

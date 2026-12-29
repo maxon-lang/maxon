@@ -1,0 +1,74 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+// with: runtime/windowsobjects
+// expect-scheduler: none
+//> CreateEventW, OpenEventW, SetEvent, ResetEvent: the opened event stays set until reset
+//> WaitForMultipleObjects, WaitForSingleObject: lowest index first, automatic signals coalesce and wait-all consumes together
+//> Sleep, CreateWaitableTimerExW, SetWaitableTimer: one relative expiration
+
+function main() returns ExitCode
+	#if os(Windows)
+		let (latch, writer) = testEventHandles(manualReset)
+		setTestEvent(writer)
+		let copy = testHandleCopy(writer, process: currentProcess)
+		expectWait(writer, millis: 0, answer: waitFailed)
+		if win32Error() != win32AccessDenied then panic("a writer cannot wait")
+		closeHandle(writer)
+		expectWait(copy, millis: 0, answer: waitFailed)
+		if win32Error() != win32AccessDenied then panic("a duplicate gained wait access")
+		expectWait(latch, millis: 0, answer: 0)
+		expectWait(latch, millis: 0, answer: 0)
+		if dword(__Raw.callImport1("ResetEvent", arg1: latch)) == 0 then panic("cannot reset the named event")
+		expectWait(latch, millis: 1, answer: waitTimeout)
+		print("CreateEventW, OpenEventW, SetEvent, ResetEvent: the opened event stays set until reset\n")
+		let pulse = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: autoReset, arg3: startsUnset, arg4: noEventName)
+		if pulse == 0 then panic("cannot create the automatic event")
+		setTestEvent(pulse)
+		setTestEvent(pulse)
+		setTestEvent(latch)
+		let handles = __Raw.frameBuffer(sleepHandlesBytes)
+		__Raw.storeWord(handles, offset: 0, value: pulse)
+		__Raw.storeWord(handles, offset: wordBytes, value: copy)
+		expectMultiple(handles, mode: waitAny, answer: waitFailed)
+		if win32Error() != win32AccessDenied then panic("the second handle cannot wait")
+		closeHandle(copy)
+		__Raw.storeWord(handles, offset: 0, value: latch)
+		__Raw.storeWord(handles, offset: wordBytes, value: pulse)
+		expectMultiple(handles, mode: waitAny, answer: 0)
+		expectWait(pulse, millis: 0, answer: 0)
+		expectWait(pulse, millis: 0, answer: waitTimeout)
+		if dword(__Raw.callImport1("ResetEvent", arg1: latch)) == 0 then panic("cannot clear the latch")
+		__Raw.storeWord(handles, offset: 0, value: pulse)
+		__Raw.storeWord(handles, offset: wordBytes, value: latch)
+		setTestEvent(pulse)
+		expectMultiple(handles, mode: waitForBoth, answer: waitTimeout)
+		setTestEvent(latch)
+		expectMultiple(handles, mode: waitForBoth, answer: 0)
+		expectWait(pulse, millis: 0, answer: waitTimeout)
+		closeHandle(pulse)
+		closeHandle(latch)
+		print("WaitForMultipleObjects, WaitForSingleObject: lowest index first, automatic signals coalesce and wait-all consumes together\n")
+		_ = __Raw.callImport1("Sleep", arg1: 1)
+		let timer = __Raw.callImport4("CreateWaitableTimerExW", arg1: 0, arg2: 0, arg3: 0, arg4: timerAllAccess)
+		if timer == 0 or not armWaitableTimer(timer, units: hundredNanosPerMicro) then panic("cannot arm the timer")
+		expectWait(timer, millis: waitForever, answer: 0)
+		expectWait(timer, millis: 0, answer: waitTimeout)
+		closeHandle(timer)
+		print("Sleep, CreateWaitableTimerExW, SetWaitableTimer: one relative expiration\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	let waitFailed = dwordMask as Count
+
+	let waitForBoth = 1 as Count
+
+	function expectMultiple(handles Count, mode Count, answer Count)
+		if dword(__Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: mode, arg4: 0)) != answer then panic("wrong multiple wait result")
+	end 'expectMultiple'
+
+	function expectWait(handle Count, millis Count, answer Count)
+		if dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: millis)) != answer then panic("wrong wait result")
+	end 'expectWait'
+#endif

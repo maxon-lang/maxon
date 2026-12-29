@@ -1,0 +1,115 @@
+let windowsInheritedErrorMode = 0x8001 as Count
+
+type WindowsProcess
+	var tlsUsed as Count
+	var errorMode as Count
+	var werFlags as Option with Count
+	var exceptionHandler as Count
+	var continueHandler as Count
+	var exceptionFilter as Count
+	var environment as Texts
+	var reservations as Spans
+	var copies as Spans
+	var handles as WindowsHandles
+	var detaching as Option with Count
+	var threadReady as bool
+	var yieldedTo as Option with ThreadIndex
+	var waitables as WindowsWaitables
+	var ports as WinPorts
+	var packets as WinPackets
+
+	static function new() returns WindowsProcess
+		return WindowsProcess{tlsUsed: 0, errorMode: windowsInheritedErrorMode, werFlags: Option.none, exceptionHandler: 0, continueHandler: 0, exceptionFilter: 0, environment: Texts.create(0), reservations: Spans.new(), copies: Spans.new(), handles: WindowsHandles.new(), detaching: Option.none, threadReady: false, yieldedTo: Option.none, waitables: WindowsWaitables.create(0), ports: WinPorts.create(0), packets: WinPackets.create(0)}
+	end 'new'
+end 'WindowsProcess'
+
+let windowsInvalidHandle = 6 as Count
+
+let windowsHandleBase = 0x100 as Count
+
+let windowsHandleStride = 4 as Count
+
+function windowsHandleAt(index Count) returns Count
+	return try windowsHandleBase + index * windowsHandleStride otherwise panic("model: a Windows handle past a word")
+end 'windowsHandleAt'
+
+extension Machine
+	function winSetLastError(mutates self, args Words) returns Count
+		thread.lastError = argumentAt(args, at: 0) and cIntMask
+		return 0
+	end 'winSetLastError'
+
+	function winGetLastError(args Words) returns Count
+		return thread.lastError
+	end 'winGetLastError'
+
+	function winGetStdHandle(mutates self, args Words) returns Count
+		let which = argumentAt(args, at: 0) and cIntMask
+		if which == (ir.bitsOfWord(backend.stdInputHandle) and cIntMask) then return windowsHandleAt(0)
+		if which == (ir.bitsOfWord(backend.stdOutputHandle) and cIntMask) then return windowsHandleAt(backend.linuxStdoutFd)
+		if which == (ir.bitsOfWord(backend.stdErrorHandle) and cIntMask) then return windowsHandleAt(backend.linuxStderrFd)
+		self.gap(GapKind.unmodelled, what: "GetStdHandle selector {which}")
+		return 0
+	end 'winGetStdHandle'
+
+	function winGetConsoleMode(mutates self, args Words) returns Count
+		let handle = argumentAt(args, at: 0)
+		for stream in 0 upto standardStreams 'streams'
+			if handle == windowsHandleAt(stream) 'redirected'
+				thread.lastError = windowsInvalidHandle
+				return 0
+			end 'redirected'
+		end 'streams'
+		self.gap(GapKind.unmodelled, what: "GetConsoleMode handle {handle}")
+		return 0
+	end 'winGetConsoleMode'
+
+	function winWriteFile(mutates self, args Words) returns Count
+		let handle = argumentAt(args, at: 0)
+		let written = argumentAt(args, at: 3)
+		if argumentAt(args, at: 4) != 0 or written == 0 'unsupported'
+			self.gap(GapKind.unmodelled, what: "WriteFile with OVERLAPPED or no byte count")
+			return 0
+		end 'unsupported'
+		for stream in backend.linuxStdoutFd upto standardStreams 'outputs'
+			if handle != windowsHandleAt(stream) then continue 'outputs'
+			let length = argumentAt(args, at: 2) and cIntMask
+			let bytes = try memory.readBytes(argumentAt(args, at: 1), count: length) otherwise 'fault'
+				self.gap(GapKind.unmodelled, what: "WriteFile with an unreadable buffer")
+				return 0
+			end 'fault'
+			let at = objectPlace(stream)
+			var output = try system.files.taken(at) as StandardOutput otherwise panic("model: redirected output has no stream")
+			output.bytes.append(bytes)
+			system.files.put(at, object: output)
+			self.store(written, value: length, width: ir.RawWidth.width32)
+			return 1
+		end 'outputs'
+		self.gap(GapKind.files, what: "WriteFile handle {handle}")
+		return 0
+	end 'winWriteFile'
+
+	function winExitProcess(mutates self, args Words) returns Count
+		for at in 0 upto system.threads.count() 'peers'
+			let index = placeOf(at)
+			if threadAt(thread, slots: system.threads, current: current, index: index).process != processAt then continue 'peers'
+			memory.drains(at)
+			if index == current then continue 'peers'
+			var peer = self.takeThread(index)
+			peer.state = ThreadState.exited
+			self.putThread(index, given: peer)
+		end 'peers'
+		// A pending suspension can stop the caller before DLL detach, after its resumer has died.
+		process.windows.detaching = Option.some(argumentAt(args, at: 0) and cIntMask)
+		thread.suspended = thread.suspendCount != 0
+		self.stopRunning()
+		self.dueMoved()
+		return 0
+	end 'winExitProcess'
+
+	function winTerminateProcess(mutates self, args Words) returns Count
+		if argumentAt(args, at: 0) != ir.bitsOfWord(backend.currentProcess) then return self.importGap("TerminateProcess of another process", kind: GapKind.processes)
+		self.exited(argumentAt(args, at: 1) and cIntMask)
+		return 0
+	end 'winTerminateProcess'
+end 'Machine'

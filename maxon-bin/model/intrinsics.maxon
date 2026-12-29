@@ -1,5 +1,5 @@
 // The code the backend writes in x64 outside the routines' vocabulary, each written once here as the model runs it: the
-// Linux entry stub, rt.stackWipe, rt.vectorRegistersStore, rt.runningStackRecord, the switch of stacks, the start of a green thread's stack and the
+// entry stub, rt.stackWipe, rt.vectorRegistersStore, rt.runningStackRecord, the switch of stacks, the start of a green thread's stack and the
 // start of a thread. A call such code makes returns to an address past its start by the step it goes on from, which the code
 // of the image never holds an instruction at. Such code keeps nothing in the machine across a call it makes: what it needs
 // after the call is in the model's memory and registers, as the native code keeps it.
@@ -101,22 +101,35 @@ function runIntrinsic(mutates m Machine, lowered opt.LoweredLists, symbol String
 	m.gap(GapKind.unmodelled, what: "{symbol}, code the model has no meaning for")
 end 'runIntrinsic'
 
+// A debugger sees the base of fs or gs. Only on Linux does it also address the context word.
+type ThreadLocals
+	var base as Count
+	var context as Count
+	var stack as Count
+	var limit as Count
+
+	static function atFs(pointer Count) returns ThreadLocals
+		let stack = ir.wrapSub(pointer, b: threadPointerOffset)
+		return ThreadLocals{base: pointer, context: pointer, stack: stack, limit: ir.wrapAdd(stack, b: ir.wordBytes)}
+	end 'atFs'
+
+	static function atGs(teb Count, context Count, stack Count, limit Count) returns ThreadLocals
+		let slots = ir.wrapAdd(teb, b: target.tebTlsSlotsOffset)
+		return ThreadLocals{base: teb, context: ir.wrapAdd(slots, b: context), stack: ir.wrapAdd(teb, b: stack), limit: ir.wrapAdd(teb, b: limit)}
+	end 'atGs'
+end 'ThreadLocals'
+
 // stackWord is the running thread's word for the running stack, and limitWord the one of its limit. setStackWord writes both, the second
 // from the record, and giveWordsBack as a handler found them (backend's stackrecord.maxon).
 extension Machine
 	function stackWord(mutates self) returns Count
-		return self.loadWord(ir.wrapSub(thread.threadPointer, b: threadPointerOffset))
+		return self.loadWord(thread.locals.stack)
 	end 'stackWord'
 end 'Machine'
 
 function limitWord(mutates m Machine) returns Count
-	return m.loadWord(ir.wrapAdd(stackWordPlace(m), b: ir.wordBytes))
+	return m.loadWord(m.thread.locals.limit)
 end 'limitWord'
-
-// stackWordPlace is the address of the first of the two, which lie right below the thread pointer.
-function stackWordPlace(m Machine) returns Count
-	return ir.wrapSub(m.thread.threadPointer, b: threadPointerOffset)
-end 'stackWordPlace'
 
 function setStackWord(mutates m Machine, record Count)
 	let limit = m.loadWord(ir.wrapAdd(record, b: stackRecordLimitOffset))
@@ -124,8 +137,8 @@ function setStackWord(mutates m Machine, record Count)
 end 'setStackWord'
 
 function giveWordsBack(mutates m Machine, record Count, limit Count)
-	m.storeWord(stackWordPlace(m), value: record)
-	m.storeWord(ir.wrapAdd(stackWordPlace(m), b: ir.wordBytes), value: limit)
+	m.storeWord(m.thread.locals.stack, value: record)
+	m.storeWord(m.thread.locals.limit, value: limit)
 	let span = m.peekWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
 	let stack = m.stackOf(span, record: record)
 	m.thread.stack = stack
@@ -247,11 +260,13 @@ let threadWorkerReturned = 2 as Count
 
 export let threadGone = 3 as Count
 
-// threadStart is rt.threadStart: given the top of a stack and above it the thread's context, it starts the thread's areas below the top and
-// makes a thread with clone, the worker's flags, the stack below the areas and the context's word as the thread pointer, and returns its id,
-// or -errno. The thread gives
-// itself a signal stack and calls rt.workerMain with its context, and when that returns stores threadEndGone by release and ends.
+// On Linux the creator enters rt.threadStart and the child continues there after clone.
+// On Windows CreateThread calls this entry only on the child.
 function threadStart(mutates m Machine, step Count, start Count)
+	if m.linked.windows() 'windows'
+		windowsThreadStart(m, step: step, start: start)
+		return
+	end 'windows'
 	if step == stubStart 'start'
 		let top = m.thread.regs.word(argNumber(0))
 		let stack = ir.wrapSub(top, b: backend.ownAreasBytes())
@@ -322,7 +337,7 @@ function moveStack(mutates m Machine, lowered opt.LoweredLists, step Count, star
 		doorOut(m)
 		if m.halted() then return
 		m.thread.going = StackGoing.staying
-		let context = m.peekWord(m.thread.threadPointer)
+		let context = m.peekWord(m.thread.locals.context)
 		m.thread.goingAt = ir.wrapAdd(context, b: contextSystemRecordOffset + systemRecordSpOffset)
 		doorCallsWithWord(m, second: lowestInUse(m.thread.regs.of(backend.doorFrame)), start: start)
 		return
@@ -462,7 +477,7 @@ extension Machine
 
 	// runningGreen is the record of the green thread that the running thread's context names.
 	function runningGreen(mutates self) returns Count
-		let context = self.peekWord(thread.threadPointer)
+		let context = self.peekWord(thread.locals.context)
 		return self.peekWord(ir.wrapAdd(context, b: contextGreenOffset))
 	end 'runningGreen'
 
@@ -685,16 +700,32 @@ let deepestFrame = 0 as Count
 // stubExitStep is past the stub's steps: rt.stubExit ends the process, and a return from it is the stub's trap.
 let stubExitStep = 3 as Count
 
-// stubSetUp is the stub up to its call of rt.runMain: the process's start, the standard handles, fs at the main thread's
-// slot, the main thread's stack, its guard and its areas, the signal stack, the fault handler's actions, the handlers' addresses in
-// the main context, and the deepest frame's pointer.
 function stubSetUp(mutates m Machine, start Count)
+	let context = m.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
+	let system = m.imageSystem()
+	if system == ast.TargetSystem.windows 'windows'
+		windowsEntry(m, context: context)
+	end 'windows' else 'linux'
+		linuxEntry(m, context: context)
+	end 'linux'
+	if m.halted() then return
+	let interrupt = m.resolve(backend.interruptSymbol())
+	m.storeWord(ir.wrapAdd(context, b: contextInterruptHandlerOffset), value: interrupt)
+	if backend.hasSignals(system) 'dump'
+		let dump = m.resolve(backend.dumpSymbol())
+		m.storeWord(ir.wrapAdd(context, b: contextDumpHandlerOffset), value: dump)
+	end 'dump'
+	noteOwnStack(m)
+	m.pushReturn(ir.wrapAdd(start, b: stubMainReturned))
+	m.jumpToSymbol(backend.runMainSymbol)
+end 'stubSetUp'
+
+function linuxEntry(mutates m Machine, context Count)
 	let processStart = m.thread.regs.sp()
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), value: processStart)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdin), value: backend.linuxStdinFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdout), value: backend.linuxStdoutFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStderr), value: backend.linuxStderrFd as Count)
-	let context = m.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
 	let slot = m.resolve(ir.rtSymbol(ir.Rt.rtTlsSlot))
 	let pointer = ir.wrapAdd(slot, b: threadPointerOffset)
 	m.storeWord(pointer, value: context)
@@ -708,17 +739,8 @@ function stubSetUp(mutates m Machine, start Count)
 	if m.halted() then return
 	faultActions(m)
 	if m.halted() then return
-	let interrupt = m.resolve(backend.interruptSymbol())
-	m.storeWord(ir.wrapAdd(context, b: contextInterruptHandlerOffset), value: interrupt)
-	if backend.hasSignals(ast.TargetSystem.linux) 'dump'
-		let dump = m.resolve(backend.dumpSymbol())
-		m.storeWord(ir.wrapAdd(context, b: contextDumpHandlerOffset), value: dump)
-	end 'dump'
 	m.thread.regs.setFp(deepestFrame)
-	noteOwnStack(m)
-	m.pushReturn(ir.wrapAdd(start, b: stubMainReturned))
-	m.jumpToSymbol(backend.runMainSymbol)
-end 'stubSetUp'
+end 'linuxEntry'
 
 function stubCall(mutates m Machine, symbol String, first Count, consumes second Option with Count, start Count, step Count)
 	m.thread.regs.setWord(backend.internalArg(x64, index: 0) as Count, value: first)
@@ -846,8 +868,10 @@ function stackWipe(mutates m Machine)
 		let handlersTop = m.loadWord(ir.wrapAdd(handlers, b: stackRecordAreaTopOffset))
 		let handlersEnd = m.loadWord(ir.wrapAdd(handlers, b: stackRecordAreaEndOffset))
 		wipeSpan(m, low: handlersTop, top: handlersEnd)
-		let stack = m.loadWord(ir.wrapAdd(context, b: contextSignalStackOffset))
-		wipeSpan(m, low: stack, top: ir.wrapAdd(stack, b: faultStackGuarantee))
+		if not m.linked.windows() 'signals'
+			let stack = m.loadWord(ir.wrapAdd(context, b: contextSignalStackOffset))
+			wipeSpan(m, low: stack, top: ir.wrapAdd(stack, b: faultStackGuarantee))
+		end 'signals'
 	end 'signalled'
 	for n in backend.changedGenerals(x64) 'generals'
 		m.thread.regs.setWord(n as Count, value: 0)

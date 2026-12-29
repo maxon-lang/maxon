@@ -25,6 +25,66 @@ test 'a model-gap directive names the kind of gap that the run on the machine mo
 	if judgedModelRun(modelGapOutcome(model.GapKind.memory, out: ""), expect: expectationOfLine("//> one"), file: "p.maxon", excuse: GapExcuse.byDirective).kind != ModelVerdictKind.gapped then panic("modelcorpus: a gap of memory that no directive names passes")
 end 'a model-gap directive names the kind of gap that the run on the machine model ends in'
 
+test 'the Windows model is additional and takes only cases that support it'
+	let directive = "// model-target: x64-windows"
+	var expect = expectationOfLine(directive)
+	expect.runtimeTier = true
+	var process = TestProcess.start()
+	var options = CorpusOptions.new(process.options(project.findHome()))
+	let both = modelImages(expect, options: options)
+	if both.count() != 2 or both.get(0) != CorpusImage.linux or both.get(1) != CorpusImage.windows then panic("modelcorpus: the Windows image displaced Linux")
+	expect.unsupportedTargets = "x64-linux"
+	let one = modelImages(expect, options: options)
+	if one.count() != 1 or one.get(0) != CorpusImage.windows then panic("modelcorpus: the Windows image did not run alone")
+	let job = modelJobOf("tests/runtime/p.maxon", name: "runtime/p.maxon", expect: expect, index: 0, image: one.get(0))
+	let compiled = corpusCompile(job, build: CorpusBuild.judged, given: options.base, corpus: options)
+	if not compiled.isSome() or compiled.unwrap().target.name() != "x64-windows" then panic("modelcorpus: the job did not compile the Windows image")
+	options.skipsModel = true
+	if not modelImages(expect, options: options).isEmpty() then panic("modelcorpus: --no-model kept Windows")
+	process.ended()
+end 'the Windows model is additional and takes only cases that support it'
+
+test 'a model target must be an additional supported image of a runtime test'
+	let directive = "// model-target: x64-windows"
+	var ordinary = expectationOfLine(directive)
+	refuseModelDirectives(ordinary, file: "tests/run/p.maxon")
+	requireRefusal(ordinary, fragments: fragmentsOf("tests/run/p.maxon", second: "directive of the tests of the runtime"), what: "model-target in another tier")
+	requireRefusal(expectationOfLine("// model-target: x64-linux"), fragments: fragmentsOf("model-target", second: "x64-windows"), what: "a non-additional target")
+	requireRefusal(twoLines(directive, second: directive), fragments: fragmentsOf("model-target", second: "remove one"), what: "a repeated target")
+	let conflict = directivesOf(["p.maxon"], texts: ["{directive}\n// unsupported-targets: x64-windows\n"], isProject: false)
+	requireRefusal(conflict, fragments: fragmentsOf("model-target", second: "unsupported-targets"), what: "a model target the case refuses")
+end 'a model target must be an additional supported image of a runtime test'
+
+test 'a harness shared by two images measures each limit on its own image'
+	let line = "// model-harness: processors 1 2, steps 100"
+	let target = "// model-target: x64-windows"
+	let dual = directivesOf(["p.maxon"], texts: ["{target}, steps 250\n{line}\n"], isProject: false)
+	if not dual.refusals.isEmpty() then panic("modelcorpus: the two baselines were refused")
+	Expect.equal(dual.harnessFor(false).stepLimit(), expected: 100 * livelockMultiple)
+	let windows = dual.harnessFor(true)
+	Expect.equal(windows.stepLimit(), expected: 250 * livelockMultiple)
+	let tally = tallyOfSeeds(0, past: baselineSeeds, steps: 501)
+	let advice = tally.outgrown("model/a", directive: windows, seeds: baselineSeeds, image: CorpusImage.windows)
+	if not advice.isSome() or not advice.unwrap().contains("write `steps 501` on the `{target}` line") then panic("modelcorpus: the Windows measurement does not name the target line")
+	Expect.equal(twoLines(line, second: target).harnessFor(true).stepLimit(), expected: model.stepBound)
+	let single = directivesOf(["p.maxon"], texts: ["{line}\n{target}\n// unsupported-targets: x64-linux\n"], isProject: false)
+	Expect.equal(single.harnessFor(true).stepLimit(), expected: 100 * livelockMultiple)
+	Expect.equal(expectationOfLine(line).harnessFor(true).stepLimit(), expected: 100 * livelockMultiple)
+end 'a harness shared by two images measures each limit on its own image'
+
+test 'a target baseline needs one valid count and a harness that runs on both images'
+	let target = "// model-target: x64-windows"
+	let harness = "// model-harness: processors 1"
+	for clause in ["steps", "steps 0", "steps no", "steps 3 4", "steps 3, steps 4", "steps 4611686018427387904", "share 10"] 'clauses'
+		let refused = directivesOf(["p.maxon"], texts: ["{harness}\n{target}, {clause}\n"], isProject: false)
+		requireRefusal(refused, fragments: fragmentsOf("p.maxon", second: "{target}, {clause}"), what: "bad target steps")
+	end 'clauses'
+	for rest in ["", "{harness}\n// unsupported-targets: x64-linux\n"] 'programs'
+		let refused = directivesOf(["p.maxon"], texts: ["{target}, steps 100\n{rest}"], isProject: false)
+		requireRefusal(refused, fragments: fragmentsOf("p.maxon", second: "needs a harness on both images"), what: "target steps without two images")
+	end 'programs'
+end 'a target baseline needs one valid count and a harness that runs on both images'
+
 test 'only a run of the corpus for the host target runs a test of the runtime on the machine model'
 	var expect = expectationOfLine("//> one")
 	expect.runtimeTier = true
@@ -34,7 +94,7 @@ test 'only a run of the corpus for the host target runs a test of the runtime on
 	for i in 0 upto targets.count() 'targets'
 		options.target = targets.get(i).clone()
 		let isHost = options.target.name() == hostTarget().name()
-		if holdsModelRun(expect, options: options) != isHost then panic("modelcorpus: a run for {options.target.name()} on a host of {hostTarget().name()} holds a run on the model: {not isHost}")
+		if modelImages(expect, options: options).isEmpty() == isHost then panic("modelcorpus: a run for {options.target.name()} on a host of {hostTarget().name()} holds a run on the model: {not isHost}")
 	end 'targets'
 	process.ended()
 end 'only a run of the corpus for the host target runs a test of the runtime on the machine model'
@@ -45,7 +105,7 @@ test 'a run of the corpus that is told to make no run on the machine model makes
 	var process = TestProcess.start()
 	var options = CorpusOptions.new(process.options(project.findHome()))
 	options.skipsModel = true
-	if holdsModelRun(expect, options: options) then panic("modelcorpus: a run with {commandline.noModelFlag} holds a run on the model")
+	if not modelImages(expect, options: options).isEmpty() then panic("modelcorpus: a run with {commandline.noModelFlag} holds a run on the model")
 	process.ended()
 end 'a run of the corpus that is told to make no run on the machine model makes none'
 
@@ -126,14 +186,19 @@ test 'the failed job of a run on the machine model names the command that runs i
 	// The pins of the run of the corpus, which its job on the model does not run under.
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName)
 	let derived = HashPins.ofModelRun(0)
-	let note = hashPinNote("tests/runtime/p.maxon", pins: pins, run: failed.failedRun)
+	let note = hashPinNote("tests/runtime/p.maxon", pins: pins, run: failed.failedRun, image: CorpusImage.linux)
 	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, seed: Option.none, races: model.RaceMode.ends)
 	if note != " ({derived.reportLine()}; rerun: {replay})" then panic("modelcorpus: the note of a failed model job is{note}, not the pins and the replay of its run")
 	if replay != "maxon --hash-seed={derived.seed} --hash-env interp --model=x64-linux tests/runtime/p.maxon" then panic("modelcorpus: the replay of a round robin run is {replay}")
 end 'the failed job of a run on the machine model names the command that runs it again on the model'
 
 test 'a job on the machine model whose worker died is noted with the pins and the replay of its run on the model'
-	let job = modelJobOf("tests/runtime/p.maxon", name: "runtime/p.maxon", expect: Expectation.new(), index: 0)
+	requireModelReplay(CorpusImage.linux, target: "x64-linux")
+	requireModelReplay(CorpusImage.windows, target: "x64-windows")
+end 'a job on the machine model whose worker died is noted with the pins and the replay of its run on the model'
+
+function requireModelReplay(image CorpusImage, target String)
+	let job = modelJobOf("tests/runtime/p.maxon", name: "runtime/p.maxon", expect: Expectation.new(), index: 0, image: image)
 	// The job as the run that prints the note reads it from what its first worker lists.
 	var fields = FieldReader.make(corpusCaseFields(job))
 	let listed = try parsedCorpusCase(fields, serial: 0) otherwise panic("modelcorpus: a case that a worker lists is not read back")
@@ -143,10 +208,11 @@ test 'a job on the machine model whose worker died is noted with the pins and th
 		spec(_) then panic("modelcorpus: a case of the corpus is read back as a spec test")
 	end 'listed'
 	let derived = HashPins.ofModelRun(0)
-	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, seed: Option.none, races: model.RaceMode.ends)
+	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, seed: Option.none, races: model.RaceMode.ends, target: target)
+	if not replay.contains("--model={target}") then panic("modelcorpus: replay of {target} is {replay}")
 	let noted = tally.failures.joined(separator: newlineText)
 	if noted != "{job.name} ({derived.reportLine()}; rerun: {replay}): died" then panic("modelcorpus: a model job whose worker died is noted as {noted}")
-end 'a job on the machine model whose worker died is noted with the pins and the replay of its run on the model'
+end 'requireModelReplay'
 
 test 'the replay of a searched run on the machine model carries the pins and the seed of its search'
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName).modelled(7)

@@ -1,0 +1,178 @@
+// A kernel32-only entry on Windows 11 gets indices from one. TlsAlloc promises neither that
+// starting point nor consecutive slots, so the stub saves each offset independently.
+let windowsFirstTlsIndex = 1 as Count
+
+let windowsHeapHandle = 0x10000 as Count
+
+let werNotFound = 0x80070490 as Count
+
+extension Machine
+	function winTlsAlloc(mutates self, args Words) returns Count
+		let index = ir.wrapAdd(windowsFirstTlsIndex, b: process.windows.tlsUsed)
+		if index >= backend.tebTlsSlots 'expanded'
+			self.gap(GapKind.unmodelled, what: "TlsAlloc in the expansion slots of the TEB")
+			return 0
+		end 'expanded'
+		process.windows.tlsUsed = ir.wrapAdd(process.windows.tlsUsed, b: 1)
+		return index
+	end 'winTlsAlloc'
+
+	function winGetProcessHeap(args Words) returns Count
+		return windowsHeapHandle
+	end 'winGetProcessHeap'
+
+	function winGetErrorMode(args Words) returns Count
+		return process.windows.errorMode
+	end 'winGetErrorMode'
+
+	function winSetErrorMode(mutates self, args Words) returns Count
+		let flags = argumentAt(args, at: 0) and cIntMask
+		if (flags and not windowsErrorModeNoDialogs) != 0 'unsupported'
+			self.gap(GapKind.unmodelled, what: "SetErrorMode flags {flags:x}")
+			return 0
+		end 'unsupported'
+		return exchange(process.windows.errorMode, value: flags)
+	end 'winSetErrorMode'
+
+	function winWerGetFlags(mutates self, args Words) returns Count
+		let handle = argumentAt(args, at: 0)
+		if handle != ir.bitsOfWord(backend.currentProcess) 'other'
+			self.gap(GapKind.processes, what: "WerGetFlags handle {handle:x}")
+			return 0
+		end 'other'
+		if not process.windows.werFlags.isSome() then return werNotFound
+		let flags = process.windows.werFlags.clone().unwrap()
+		self.store(argumentAt(args, at: 1), value: flags, width: ir.RawWidth.width32)
+		return 0
+	end 'winWerGetFlags'
+
+	function winWerSetFlags(mutates self, args Words) returns Count
+		let flags = argumentAt(args, at: 0) and cIntMask
+		if (flags and not windowsWerNoUi) != 0 'unsupported'
+			self.gap(GapKind.unmodelled, what: "WerSetFlags flags {flags:x}")
+			return 0
+		end 'unsupported'
+		process.windows.werFlags = Option.some(flags)
+		return 0
+	end 'winWerSetFlags'
+
+	function winSetThreadStackGuarantee(mutates self, args Words) returns Count
+		let address = argumentAt(args, at: 0)
+		let bytes = self.load(address, width: ir.RawWidth.width32)
+		if bytes != 0 and bytes != faultStackGuarantee 'unsupported'
+			self.gap(GapKind.unmodelled, what: "SetThreadStackGuarantee for {bytes} bytes")
+			return 0
+		end 'unsupported'
+		self.store(address, value: thread.stackGuarantee, width: ir.RawWidth.width32)
+		if bytes > thread.stackGuarantee then thread.stackGuarantee = bytes
+		return 1
+	end 'winSetThreadStackGuarantee'
+
+	function winAddVectoredExceptionHandler(mutates self, args Words) returns Count
+		let handler = argumentAt(args, at: 1)
+		if process.windows.exceptionHandler != 0 or handler == 0 'unsupported'
+			self.gap(GapKind.unmodelled, what: "AddVectoredExceptionHandler without a unique handler")
+			return 0
+		end 'unsupported'
+		process.windows.exceptionHandler = handler
+		return handler
+	end 'winAddVectoredExceptionHandler'
+
+	function winAddVectoredContinueHandler(mutates self, args Words) returns Count
+		let handler = argumentAt(args, at: 1)
+		if process.windows.continueHandler != 0 or handler == 0 'unsupported'
+			self.gap(GapKind.unmodelled, what: "AddVectoredContinueHandler without a unique handler")
+			return 0
+		end 'unsupported'
+		process.windows.continueHandler = handler
+		return handler
+	end 'winAddVectoredContinueHandler'
+
+	function winSetUnhandledExceptionFilter(mutates self, args Words) returns Count
+		return exchange(process.windows.exceptionFilter, value: argumentAt(args, at: 0))
+	end 'winSetUnhandledExceptionFilter'
+
+	function windowsThreadLocals(mutates self) returns ThreadLocals
+		let bytes = windowsTebBytes()
+		let teb = match consumes memory.findFree(bytes) 'space'
+			some(address) gives address
+			none gives panic("model: no memory for the TEB")
+		end 'space'
+		memory.map(teb, length: bytes, protection: linuxProtReadWrite)
+		let context = self.windowsTlsOffset(ir.Rt.rtTlsOffset)
+		let stack = self.windowsTlsOffset(ir.Rt.rtTlsStackOffset)
+		let bound = self.windowsTlsOffset(ir.Rt.rtTlsLimitOffset)
+		return ThreadLocals.atGs(teb, context: context, stack: stack, limit: bound)
+	end 'windowsThreadLocals'
+
+	function windowsTlsOffset(mutates self, offset ir.Rt) returns Count
+		let address = self.resolve(ir.rtSymbol(offset))
+		return self.loadWord(address)
+	end 'windowsTlsOffset'
+end 'Machine'
+
+function windowsTebBytes() returns Count
+	return pagesRoundedUp(target.tebTlsSlotsOffset + backend.tebTlsSlots * bytesPerWord).unwrap()
+end 'windowsTebBytes'
+
+function windowsStubFrame(mutates m Machine, pushed Count) returns Count
+	m.push(deepestFrame)
+	let frame = m.thread.regs.sp()
+	m.thread.regs.setFp(frame)
+	let saved = ir.wrapSub(pushed, b: backend.x64FrameRecordPushes)
+	let below = wordsPast(backend.windowsStubFrameBytes(pushed), words: saved)
+	m.lowerSp(ir.wrapSub(frame, b: below))
+	return frame
+end 'windowsStubFrame'
+
+function windowsEntry(mutates m Machine, context Count)
+	let frame = windowsStubFrame(m, pushed: backend.x64FrameRecordPushes)
+	for offset in [ir.Rt.rtTlsOffset, ir.Rt.rtTlsStackOffset, ir.Rt.rtTlsLimitOffset] as ir.RtList 'slots'
+		let index = m.windowsImport("TlsAlloc", args: Words.create(0))
+		if m.halted() then return
+		if index >= backend.tebTlsSlots 'past'
+			m.gap(GapKind.unmodelled, what: backend.tlsSlotPastTheTeb)
+			return
+		end 'past'
+		let from = 0 as Count if offset == ir.Rt.rtTlsOffset else target.tebTlsSlotsOffset
+		m.storeAtSymbol(ir.rtSymbol(offset), value: wordsPast(from, words: index))
+	end 'slots'
+	windowsOwnStack(m, context: context)
+	if m.halted() then return
+	let heap = m.windowsImport("GetProcessHeap", args: Words.create(0))
+	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtHeap), value: heap)
+	for (slot, selector) in [(ir.Rt.rtStdin, backend.stdInputHandle), (ir.Rt.rtStdout, backend.stdOutputHandle), (ir.Rt.rtStderr, backend.stdErrorHandle)] 'handles'
+		let handle = m.windowsImport("GetStdHandle", args: [ir.bitsOfWord(selector as ir.Word)] as Words)
+		m.storeAtSymbol(ir.rtSymbol(slot), value: handle)
+	end 'handles'
+	let mode = m.windowsImport("GetErrorMode", args: Words.create(0))
+	_ = m.windowsImport("SetErrorMode", args: [mode or windowsErrorModeNoDialogs] as Words)
+	let slot = ir.wrapAdd(m.thread.regs.sp(), b: backend.guaranteeSlot)
+	m.storeWord(slot, value: 0)
+	_ = m.windowsImport("WerGetFlags", args: [ir.bitsOfWord(backend.currentProcess), slot] as Words)
+	let flags = m.loadWord(slot)
+	_ = m.windowsImport("WerSetFlags", args: [flags or windowsWerNoUi] as Words)
+	windowsStackGuarantee(m)
+	let fault = m.resolve(backend.faultSymbol)
+	let last = m.resolve(backend.lastFaultSymbol)
+	_ = m.windowsImport("AddVectoredExceptionHandler", args: [backend.vectoredHandlerFirst as Count, fault] as Words)
+	_ = m.windowsImport("AddVectoredContinueHandler", args: [backend.continueHandlerLast as Count, last] as Words)
+	_ = m.windowsImport("SetUnhandledExceptionFilter", args: [last] as Words)
+	m.storeWord(ir.wrapAdd(context, b: contextStackRootOffset), value: frame)
+end 'windowsEntry'
+
+function windowsOwnStack(mutates m Machine, context Count)
+	let locals = m.windowsThreadLocals()
+	m.thread.locals = locals
+	m.storeWord(m.thread.locals.context, value: context)
+	ownStack(m, context: context)
+	let low = ir.wrapSub(m.thread.regs.sp(), b: backend.ownAreasBytes())
+	m.lowerSp(low)
+	ownAreas(m, context: context, low: low)
+end 'windowsOwnStack'
+
+function windowsStackGuarantee(mutates m Machine)
+	let slot = ir.wrapAdd(m.thread.regs.sp(), b: backend.guaranteeSlot)
+	m.storeWord(slot, value: faultStackGuarantee)
+	_ = m.windowsImport("SetThreadStackGuarantee", args: [slot] as Words)
+end 'windowsStackGuarantee'

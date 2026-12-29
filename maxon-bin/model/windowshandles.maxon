@@ -1,0 +1,188 @@
+union WinObject
+	worker(index ThreadIndex)
+	event(id Count)
+	timer(id Count)
+	port(id Count)
+	packet(id Count)
+end 'WinObject'
+
+enum WinObjectKind
+	worker
+	event
+	timer
+	port
+	packet
+end 'WinObjectKind'
+
+extension WinObject
+	function identity() returns (WinObjectKind, Count)
+		return match self 'object'
+			worker(index) gives (WinObjectKind.worker, index as Count)
+			event(id) gives (WinObjectKind.event, id)
+			timer(id) gives (WinObjectKind.timer, id)
+			port(id) gives (WinObjectKind.port, id)
+			packet(id) gives (WinObjectKind.packet, id)
+		end 'object'
+	end 'identity'
+
+	function equals(other WinObject) returns bool
+		let (kind, id) = self.identity()
+		let (otherKind, otherId) = other.identity()
+		return kind == otherKind and id == otherId
+	end 'equals'
+
+	function waitableId() returns Option with Count
+		let (kind, id) = self.identity()
+		return Option.some(id) if kind == WinObjectKind.event or kind == WinObjectKind.timer else Option.none
+	end 'waitableId'
+end 'WinObject'
+
+type WinHandle
+	var object as WinObject
+	var canWait as bool
+
+	static function make(consumes object WinObject, canWait bool) returns WinHandle
+		return WinHandle{object: object, canWait: canWait}
+	end 'make'
+end 'WinHandle'
+
+typealias WinSlot = Option with WinHandle
+
+typealias WinSlots = Array with WinSlot
+
+let firstWinHandle = windowsHandleBase + standardStreams * windowsHandleStride
+
+let winCurrentThread = 0xfffffffffffffffe as Count
+
+let winSameAccess = 2 as Count
+
+let winAccessDenied = 5 as Count
+
+// A handle names an object in the process. Closing it leaves every duplicate attached to that same object.
+type WindowsHandles
+	var slots as WinSlots
+	var free as Words
+
+	function idOfKind(handle Count, kind WinObjectKind) returns Option with Count
+		let found = self.lookup(handle)
+		if not found.isSome() then return Option.none
+		let (actual, id) = found.unwrap().object.identity()
+		return Option.some(id) if actual == kind else Option.none
+	end 'idOfKind'
+
+	static function new() returns WindowsHandles
+		return WindowsHandles{slots: WinSlots.create(0), free: Words.create(0)}
+	end 'new'
+
+	function open(mutates self, consumes object WinObject, canWait bool = true) returns Count
+		let slot = WinSlot.some(WinHandle.make(object, canWait: canWait))
+		var at = slots.count()
+		if free.isEmpty() 'append'
+			slots.push(slot)
+		end 'append' else 'reuse'
+			at = free.pop()
+			table.setItemAt(slots, at: at, value: slot)
+		end 'reuse'
+		return windowsHandleAt(ir.wrapAdd(standardStreams, b: at))
+	end 'open'
+
+	function slotOf(handle Count) returns Option with Count
+		let offset = try handle - firstWinHandle otherwise return Option.none
+		if offset mod windowsHandleStride != 0 then return Option.none
+		let at = offset / windowsHandleStride
+		if at >= slots.count() or not table.itemAt(slots, at: at).isSome() then return Option.none
+		return Option.some(at)
+	end 'slotOf'
+
+	function lookup(handle Count) returns WinSlot
+		return match consumes self.slotOf(handle) 'place'
+			none gives WinSlot.none
+			some(at) gives table.itemAt(slots, at: at).clone()
+		end 'place'
+	end 'lookup'
+
+	function holds(object WinObject) returns bool
+		for slot in slots 'slots'
+			let same = match slot 'slot'
+				some(held) gives held.object.equals(object)
+				none gives false
+			end 'slot'
+			if same then return true
+		end 'slots'
+		return false
+	end 'holds'
+
+	function close(mutates self, handle Count) returns bool
+		let found = self.slotOf(handle)
+		if not found.isSome() then return false
+		let at = found.unwrap()
+		table.setItemAt(slots, at: at, value: WinSlot.none)
+		free.push(at)
+		return true
+	end 'close'
+end 'WindowsHandles'
+
+extension Machine
+	function winGetCurrentProcess(args Words) returns Count
+		return ir.bitsOfWord(backend.currentProcess)
+	end 'winGetCurrentProcess'
+
+	function winGetCurrentThread(args Words) returns Count
+		return winCurrentThread
+	end 'winGetCurrentThread'
+
+	function winGetCurrentProcessId(args Words) returns Count
+		return process.id
+	end 'winGetCurrentProcessId'
+
+	function winGetCurrentThreadId(args Words) returns Count
+		return thread.tid
+	end 'winGetCurrentThreadId'
+
+	function windowsThread(handle Count) returns Option with ThreadIndex
+		if handle == winCurrentThread then return Option.some(current)
+		return match consumes process.windows.handles.idOfKind(handle, kind: WinObjectKind.worker) 'handle'
+			none gives Option.none
+			some(index) gives Option.some(placeOf(index))
+		end 'handle'
+	end 'windowsThread'
+
+	function windowsHandle(handle Count) returns WinSlot
+		if handle == winCurrentThread then return WinSlot.some(WinHandle.make(WinObject.worker(current), canWait: true))
+		return process.windows.handles.lookup(handle)
+	end 'windowsHandle'
+
+	function winGetThreadId(mutates self, args Words) returns Count
+		let index = self.windowsThread(argumentAt(args, at: 0))
+		if not index.isSome() then return self.winFailure(windowsInvalidHandle)
+		return threadAt(thread, slots: system.threads, current: current, index: index.unwrap()).tid
+	end 'winGetThreadId'
+
+	function winCloseHandle(mutates self, args Words) returns Count
+		let handle = argumentAt(args, at: 0)
+		if process.windows.handles.close(handle) then return 1
+		if handle == winCurrentThread or handle == ir.bitsOfWord(backend.currentProcess) 'pseudo'
+			return self.importGap("CloseHandle on a pseudo handle", kind: GapKind.unmodelled)
+		end 'pseudo'
+		return self.winFailure(windowsInvalidHandle)
+	end 'winCloseHandle'
+
+	function winDuplicateHandle(mutates self, args Words) returns Count
+		let own = ir.bitsOfWord(backend.currentProcess)
+		if argumentAt(args, at: 0) != own or argumentAt(args, at: 2) != own 'foreign'
+			return self.importGap("DuplicateHandle across processes", kind: GapKind.processes)
+		end 'foreign'
+		let flags = argumentAt(args, at: 6) and cIntMask
+		if flags != winSameAccess or argumentAt(args, at: 5) != 0 or argumentAt(args, at: 3) == 0 'options'
+			return self.importGap("DuplicateHandle with inheritance, no destination or flags {flags:x}", kind: GapKind.unmodelled)
+		end 'options'
+		let source = argumentAt(args, at: 1)
+		if source == own then return self.importGap("DuplicateHandle of a process", kind: GapKind.processes)
+		let held = self.windowsHandle(source)
+		if not held.isSome() then return self.winFailure(windowsInvalidHandle)
+		let original = held.unwrap()
+		let made = process.windows.handles.open(original.object.clone(), canWait: original.canWait)
+		self.storeWord(argumentAt(args, at: 3), value: made)
+		return 1
+	end 'winDuplicateHandle'
+end 'Machine'

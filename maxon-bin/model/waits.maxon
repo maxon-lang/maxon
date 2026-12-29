@@ -111,16 +111,25 @@ type Watched
 	end 'expiry'
 end 'Watched'
 
-// WaitOn is what a thread's wait in a system call waits for: the futex word at an address, the end of a sleep, or an open file to be
-// ready for the call, which is made again to find whether it is (Machine.retried).
 union WaitOn
 	futex(address Count)
 	sleep
 	remade(watched Watched)
+	windows(wait WindowsWait)
+
+	function isWindowsPort() returns bool
+		return match self 'on'
+			windows(wait) gives wait.isPort()
+			futex or
+			sleep or
+			remade gives false
+		end 'on'
+	end 'isWindowsPort'
 
 	// timedOut is what the call answers when its deadline comes first: ETIMEDOUT of a futex's wait, and 0 of a sleep, which is whole.
 	function timedOut() returns Count
 		return match self 'on'
+			windows(wait) gives 0 if wait.isPort() else winWaitTimeout
 			futex gives errnoWord(linuxEtimedout)
 			sleep gives 0
 			remade(watched) gives watched.timedOut.clone().unwrap()
@@ -129,6 +138,7 @@ union WaitOn
 
 	function text() returns String
 		return match self 'on'
+			windows(wait) gives "a completion port" if wait.isPort() else "Windows handles"
 			futex(address) gives "the futex at {address:x}"
 			sleep gives "a sleep"
 			remade(watched) gives watched.text.clone()
@@ -138,6 +148,7 @@ union WaitOn
 	function isFutexAt(address Count) returns bool
 		return match self 'on'
 			futex(at) gives at == address
+			windows or
 			remade or
 			sleep gives false
 		end 'on'
@@ -146,6 +157,7 @@ union WaitOn
 	function isRemade() returns bool
 		return match self 'on'
 			remade gives true
+			windows or
 			futex or
 			sleep gives false
 		end 'on'
@@ -153,6 +165,7 @@ union WaitOn
 
 	function isEventQueue() returns bool
 		return match self 'on'
+			windows(wait) gives wait.isPort()
 			remade(watched) gives watched.call == SystemCall.epollWait
 			futex or
 			sleep gives false
@@ -162,6 +175,7 @@ union WaitOn
 	function sleeps() returns bool
 		return match self 'on'
 			sleep gives true
+			windows or
 			futex or
 			remade gives false
 		end 'on'
@@ -171,6 +185,7 @@ union WaitOn
 	function files() returns NumberedFiles
 		return match self 'on'
 			remade(watched) gives watched.files.clone()
+			windows or
 			futex or
 			sleep gives NumberedFiles.create(0)
 		end 'on'
@@ -179,6 +194,7 @@ union WaitOn
 	function file(fd Count) returns Option with OpenFileIndex
 		return match self 'on'
 			remade(watched) gives watched.file(fd)
+			windows or
 			futex or
 			sleep gives Option.none
 		end 'on'
@@ -187,6 +203,7 @@ union WaitOn
 	function midway() returns Midway
 		return match self 'on'
 			remade(watched) gives watched.midway.clone()
+			windows or
 			futex or
 			sleep gives Midway.start
 		end 'on'
@@ -195,6 +212,7 @@ union WaitOn
 	function turn() returns Turn
 		return match self 'on'
 			remade(watched) gives watched.turn.clone()
+			windows or
 			futex or
 			sleep gives Turn.everyone
 		end 'on'
@@ -204,6 +222,7 @@ union WaitOn
 	function expiry(open OpenFiles) returns Deadline
 		return match self 'on'
 			remade(watched) gives watched.expiry(open)
+			windows or
 			futex or
 			sleep gives Option.none
 		end 'on'

@@ -1,0 +1,54 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+// model-harness: processors 2 3 4, steps 120501, judges progress
+//> the thread stood still after its context was read
+
+function main() returns ExitCode
+	#if os(Windows)
+		let caller = greenSpawn(__Raw.codeAddress("testRequest"))
+		greenReady(caller)
+		_ = greenAwait(caller)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testRequest(g Count) returns Count
+		let context = newRuntimeThread(schedulerOfThread(), code: __Raw.codeAddress("testResponder"))
+		let handle = createThread(context, bytes: stackReserveBytes, flags: stackSizeIsReservation)
+		semasleep(threadBlock(context))
+		let buffer = __Raw.frameBuffer(windowsContextBytes + windowsContextAlignment)
+		let registers = alignedUp(buffer, unit: windowsContextAlignment)
+		__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl or windowsContextInteger or windowsContextExceptionRequest)
+		if dword(__Raw.callImport1("SuspendThread", arg1: handle)) != 0 then panic("suspend failed")
+		// Publishing after SuspendThread returns rules out an answer already on its way when the call began.
+		storeSequential(context, offset: contextTestArgumentOffset, value: testAsked)
+		osyield()
+		let read = dword(__Raw.callImport2("GetThreadContext", arg1: handle, arg2: registers))
+		let stopped = __Raw.atomicExchange(context, offset: contextTestArgumentOffset, value: testAsked)
+		osyield()
+		let still = __Raw.atomicExchange(context, offset: contextTestArgumentOffset, value: testDone)
+		if dword(__Raw.callImport1("ResumeThread", arg1: handle)) != 1 then panic("resume failed")
+		if dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: waitForever)) != 0 then panic("wait failed")
+		closeHandle(handle)
+		if read == 0 then panic("context read failed")
+		if still != testAsked then panic("the thread ran after its context was read")
+		if stopped == testAnswered then writeText(standardError(), text: "judged progress\n")
+		print("the thread stood still after its context was read\n")
+		return 0
+	end 'testRequest'
+
+	let testAsked = 2 as Count
+
+	let testAnswered = 3 as Count
+
+	let testDone = 4 as Count
+
+	function testResponder(context Count) returns Count
+		semawakeup(threadBlock(context))
+		while __Raw.compareExchange(context, offset: contextTestArgumentOffset, expected: testAsked, desired: testAnswered) != testDone 'answer'
+			osyield()
+		end 'answer'
+		return 0
+	end 'testResponder'
+#endif

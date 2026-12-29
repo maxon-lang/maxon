@@ -1,0 +1,27 @@
+function armedTimer(mutates m Machine, millis Count) returns Count throws TestFailure
+	let handle = m.windowsImport("CreateWaitableTimerExW", args: [0, 0, 0, winTimerAllAccess] as Words)
+	let units = ir.wrapMul(millis, b: nanosPerMilli / winTimerUnitNanos)
+	m.storeWord(scratch, value: ir.wrapSub(0, b: units))
+	try Expect.equal(m.windowsImport("SetWaitableTimer", args: [handle, scratch, 0, 0, 0, 0] as Words), expected: 1)
+	return handle
+end 'armedTimer'
+
+function waitAcrossJump(mutates m Machine, timers Words, millis Count, expected Count, remaining Count) throws TestFailure
+	_ = m.windowsWait(timers, all: false, millis: millis)
+	m.clockMoved(10 * nanosPerMilli)
+	try Expect.equal(m.thread.regs.word(syscallResult()), expected: expected)
+	try Expect.equal(m.windowsWait([remaining] as Words, all: false, millis: 0), expected: 0)
+end 'waitAcrossJump'
+
+test 'a jump past a timeout leaves the later timer signalled'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let timer = try armedTimer(m, millis: 5)
+	try waitAcrossJump(m, timers: [timer] as Words, millis: 1, expected: winWaitTimeout, remaining: timer)
+end 'a jump past a timeout leaves the later timer signalled'
+
+test 'the first timer reached wins even when a clock jump passes both'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let later = try armedTimer(m, millis: 5)
+	let first = try armedTimer(m, millis: 1)
+	try waitAcrossJump(m, timers: [later, first] as Words, millis: 10, expected: 1, remaining: later)
+end 'the first timer reached wins even when a clock jump passes both'

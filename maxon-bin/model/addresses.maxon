@@ -1,6 +1,6 @@
 // The registers of the IR that hold an address into the stack of the thread. Where the stack moves, exactly those move with it, and no word
 // moves for lying in a range (FrameChain.moveWith). A register is marked as such by the instruction that made the address, and the mark goes on
-// by what ir/ops.tsv says of each operation (ir.instrAddress). It is set here alone, for every operation: no visitor of one does.
+// by what ir/ops.tsv says of each operation (ir.instrAddress). A pure address of an object may still be relative until the area is taken.
 //
 // Native code gives the address of an object of a frame to nobody (backend's checkStackAddresses): an object whose address leaves its function
 // lies in the stack's area, which never moves, and an address into it is not marked. So a marked word that leaves the registers of its
@@ -33,7 +33,9 @@ extension Machine
 	// markedLeaving is the first register of leaving that holds an address into the stack.
 	function markedLeaving() returns Option with ir.Reg
 		for r in leaving 'registers'
-			if r != ir.noReg and thread.frames.isMarked(ir.regIndex(r)) then return Option.some(r)
+			let mark = self.addressMarkOf(r)
+			if mark == areaMark then panic("model: an address leaves before its area is taken")
+			if mark == stackMark then return Option.some(r)
 		end 'registers'
 		return Option.none
 	end 'markedLeaving'
@@ -49,21 +51,23 @@ extension Machine
 			return
 		end 'called'
 		if thread.frames.inBlock != block or thread.frames.atInstr != next then return
-		var isAddress as bool
+		if x.op == ir.Opcode.opFrameArea or x.op == ir.Opcode.opSlotAddr then return
+		var mark as Count
 		match ir.instrAddress(x) 'flow'
 			drops then return
-			makes then isAddress = self.liesInFrame(self.word(x.dst))
-			makesOrKeeps(from) then isAddress = self.isAddress(from) or self.liesInFrame(self.word(x.dst))
-			keeps(from) then isAddress = self.isAddress(from)
-			offsets(from, other) then isAddress = self.isAddress(from) != self.isAddress(other)
-			differs(from, other) then isAddress = self.isAddress(from) and not self.isAddress(other)
+			makes then mark = stackMark if self.liesInFrame(self.word(x.dst)) else 0
+			makesOrKeeps(from) then mark = stackMark if self.liesInFrame(self.word(x.dst)) else self.addressMarkOf(from)
+			keeps(from) then mark = self.addressMarkOf(from)
+			offsets(from, other) then mark = self.addressMarkOf(from) xor self.addressMarkOf(other)
+			differs(from, other) then mark = self.addressMarkOf(from) if self.addressMarkOf(other) == 0 else 0
 		end 'flow'
-		thread.frames.mark(ir.regIndex(x.dst), isAddress: isAddress)
+		thread.frames.mark(ir.regIndex(x.dst), value: mark)
 	end 'marksResult'
 
-	function isAddress(r ir.Reg) returns bool
-		return r != ir.noReg and thread.frames.isMarked(ir.regIndex(r))
-	end 'isAddress'
+	function addressMarkOf(r ir.Reg) returns Count
+		if r == ir.noReg then return 0
+		return thread.frames.addressMark(ir.regIndex(r))
+	end 'addressMarkOf'
 
 	// liesInFrame is whether an address that the running function made is one of its frame, and not of its area.
 	function liesInFrame(address Count) returns bool

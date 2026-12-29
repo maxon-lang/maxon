@@ -1,6 +1,3 @@
-// The table of system calls (syscalls.tsv), by what is generated of it, held to the calls that the ABI table numbers and to the
-// cases that hold its rows (tests/runtime/model/calls/).
-
 // casesDirectory is where the cases are from the directory that a test of the model runs in.
 let casesDirectory = "../../tests/runtime/model/calls/"
 
@@ -22,39 +19,59 @@ test 'every answered call has a case that makes it and has a line of output of i
 	var problems = ast.StringList.create(0)
 	for call in SystemCall.allCases 'calls'
 		match heldBy(call) 'held'
-			some(stem) then addCaseProblems(problems, call: call, stem: stem)
+			some(stem) then addCaseProblems(problems, name: callName(call.rawValue), stem: stem, constant: programConstant(call))
 			none then continue 'calls'
 		end 'held'
 	end 'calls'
 	Expect.equal(problems.joined(separator: "\n"), expected: "")
 end 'every answered call has a case that makes it and has a line of output of its own'
 
-// addCaseProblems adds to problems what the case of a call's row lacks: a line of its output that begins with the call's name,
-// and the call's constant in its code, where a program can make the call.
-function addCaseProblems(mutates problems ast.StringList, call SystemCall, stem String)
-	let name = callName(call.rawValue)
+test 'each answered Windows import has a case whose output holds it'
+	var problems = ast.StringList.create(0)
+	for call in ast.HostImport.allCases 'calls'
+		match importHeldBy(call) 'held'
+			some(stem) then addCaseProblems(problems, name: ast.hostImportName(call), stem: stem, constant: Option.none, grouped: true)
+			none then continue 'calls'
+		end 'held'
+	end 'calls'
+	for call in WindowsExport.allCases 'exports'
+		match exportHeldBy(call) 'held'
+			some(stem) then addCaseProblems(problems, name: windowsExportName(call), stem: stem, constant: Option.none, grouped: true)
+			none then continue 'exports'
+		end 'held'
+	end 'exports'
+	Expect.equal(problems.joined(separator: "\n"), expected: "")
+end 'each answered Windows import has a case whose output holds it'
+
+// The Windows entry calls several imports before a program can write its first line.
+function holdsCall(line String, name String, grouped bool) returns bool
+	let output = try line.cutPrefix("//> ") otherwise return false
+	if not grouped then return output.startsWith("{name}:")
+	let parts = output.split(":")
+	return parts.count() > 1 and parts.get(0).split(", ").contains(name)
+end 'holdsCall'
+
+function addCaseProblems(mutates problems ast.StringList, name String, stem String, constant Option with String, grouped bool = false)
 	let path = "{casesDirectory}{stem}.maxon"
-	let source = try File.readText(FilePath.init(path)) otherwise ""
-	if source == "" 'unread'
-		problems.push("{name}: its case {path} is not there")
+	let source = try File.readText(FilePath.init(path)) otherwise (error) 'unread'
+		problems.push("{name}: cannot read its case {path}: {error}")
 		return
 	end 'unread'
-	let constant = "linuxSys{call.name.sliceBytes(0, endPos: 1).toUpper()}{call.name.sliceBytes(1, endPos: call.name.byteLength())}"
 	var said = false
-	var made = not programMakes(call)
+	var made = not constant.isSome()
 	for line in source.lines() 'lines'
-		if line.startsWith("//> {name}:") then said = true
-		if namesWhole(try line.split("//").first() otherwise panic("a split with no part"), word: constant) then made = true
+		if holdsCall(line, name: name, grouped: grouped) then said = true
+		if not made and namesWhole(try line.split("//").first() otherwise panic("a split with no part"), word: constant.clone().unwrap()) then made = true
 	end 'lines'
-	if not said then problems.push("{name}: {path} has no line of output that begins `{name}:`")
-	if not made then problems.push("{name}: {path} does not make the call: its code has no {constant}")
+	if not said then problems.push("{name}: {path} has no line of output for {name}")
+	if not made then problems.push("{name}: {path} does not make the call: its code has no {constant.clone().unwrap()}")
 end 'addCaseProblems'
 
-// programMakes is whether code of a program can make the call for itself. The model runs a clone that intrinsic code makes, a
-// thread's start, and no other, and rt_sigreturn is made by the restorer of a handler: one made by hand ends the process.
-function programMakes(call SystemCall) returns bool
-	return call != SystemCall.clone and call != SystemCall.rtSigreturn
-end 'programMakes'
+// Only a thread's start may clone and only a handler's restorer may return from a signal.
+function programConstant(call SystemCall) returns Option with String
+	if call == SystemCall.clone or call == SystemCall.rtSigreturn then return Option.none
+	return Option.some("linuxSys{call.name.sliceBytes(0, endPos: 1).toUpper()}{call.name.sliceBytes(1, endPos: call.name.byteLength())}")
+end 'programConstant'
 
 // namesWhole is whether the code holds the word, and not only as the start of a longer one, as linuxSysExit starts
 // linuxSysExitGroup.

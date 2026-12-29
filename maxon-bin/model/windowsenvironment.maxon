@@ -1,0 +1,95 @@
+let winMissingVariable = 203 as Count
+
+let winWideBytes = 2 as Count
+
+let winEqual = 2 as Count
+
+let winLess = 1 as Count
+
+let winGreater = 3 as Count
+
+let asciiLast = 127 as Count
+
+function wideAt(address Count, index Count) returns Count
+	return ir.wrapAdd(address, b: ir.wrapMul(index, b: winWideBytes))
+end 'wideAt'
+
+function windowsUpper(unit Count) returns Count
+	if unit >= 'a' and unit <= 'z' then return unit - 'a' + 'A'
+	return unit
+end 'windowsUpper'
+
+extension Machine
+	function winCompareStringOrdinal(mutates self, args Words) returns Count
+		let left = argumentAt(args, at: 0)
+		let right = argumentAt(args, at: 2)
+		let count = argumentAt(args, at: 1)
+		if count != argumentAt(args, at: 3) or count >= cIntMask or argumentAt(args, at: 4) != 1 'unsupported'
+			self.gap(GapKind.unmodelled, what: "CompareStringOrdinal outside equal-length case-insensitive names")
+			return 0
+		end 'unsupported'
+		for i in 0 upto count 'units'
+			let a = self.load(wideAt(left, index: i), width: ir.RawWidth.width16)
+			let b = self.load(wideAt(right, index: i), width: ir.RawWidth.width16)
+			if a > asciiLast or b > asciiLast 'unicode'
+				self.gap(GapKind.unmodelled, what: "CompareStringOrdinal of a non-ASCII name")
+				return 0
+			end 'unicode'
+			if windowsUpper(a) < windowsUpper(b) then return winLess
+			if windowsUpper(a) > windowsUpper(b) then return winGreater
+		end 'units'
+		return winEqual
+	end 'winCompareStringOrdinal'
+
+	function winGetEnvironmentVariableW(mutates self, args Words) returns Count
+		let name = argumentAt(args, at: 0)
+		if argumentAt(args, at: 2) != 0 'buffer'
+			self.gap(GapKind.unmodelled, what: "GetEnvironmentVariableW into a caller buffer")
+			return 0
+		end 'buffer'
+		for entry in process.windows.environment.clone() 'names'
+			for i in 0 upto entry.byteLength() 'units'
+				let byte = entry.byteAt(i) as Count
+				let unit = self.load(wideAt(name, index: i), width: ir.RawWidth.width16)
+				if byte > asciiLast or unit > asciiLast 'unicode'
+					self.gap(GapKind.unmodelled, what: "GetEnvironmentVariableW of a non-ASCII name")
+					return 0
+				end 'unicode'
+				if byte == '=' and unit == 0 then return entry.byteLength() - i
+				if windowsUpper(byte) != windowsUpper(unit) then break 'units'
+			end 'units'
+		end 'names'
+		return self.winFailure(winMissingVariable)
+	end 'winGetEnvironmentVariableW'
+
+	function winGetEnvironmentStringsW(mutates self, args Words) returns Count
+		var block = ByteArray.create(0)
+		for entry in process.windows.environment.clone() 'entries'
+			for i in 0 upto entry.byteLength() 'units'
+				let byte = entry.byteAt(i)
+				if byte as Count > asciiLast 'unicode'
+					self.gap(GapKind.unmodelled, what: "GetEnvironmentStringsW with non-ASCII entries")
+					return 0
+				end 'unicode'
+				block.push(byte)
+				block.push(0 as Byte)
+			end 'units'
+			block.push(0 as Byte)
+			block.push(0 as Byte)
+		end 'entries'
+		block.push(0 as Byte)
+		block.push(0 as Byte)
+		let bytes = pagesRoundedUp(block.count()).unwrap()
+		let place = process.windows.copies.reserve(memory, bytes: bytes, alignment: windowsPageBytes, committed: true)
+		if not place.isSome() then return self.winFailure(winNotEnoughMemory)
+		let base = place.unwrap()
+		try memory.writeBytes(base, bytes: block) otherwise panic("model: an environment block outside its own mapping")
+		return base
+	end 'winGetEnvironmentStringsW'
+
+	function winFreeEnvironmentStringsW(mutates self, args Words) returns Count
+		let address = argumentAt(args, at: 0)
+		if not process.windows.copies.releaseRange(memory, address: address) then return self.winFailure(winInvalidParameter)
+		return 1
+	end 'winFreeEnvironmentStringsW'
+end 'Machine'

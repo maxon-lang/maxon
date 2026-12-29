@@ -8,7 +8,7 @@ let modelSearchPath = "PATH=/usr/bin:/bin"
 
 // ModelPlan is the inputs of the runs of one test of the runtime on the machine model: its arguments, its environment of the search path,
 // the hash pins that it holds and the `moves` variable of its harness, its standard input, the schedule that decides which of its
-// threads runs and the steps a run may take before it ends as a livelock: those of the test's model-harness directive (ModelHarness),
+// threads runs and the steps a run may take before it ends as a livelock: those of its image (Expectation.harnessFor),
 // so that a seed of the scheduler lane and its replay end at the same step. The run's seed is the one input a plan leaves to each run,
 // which a search draws its change points from, so a run is a function of the program, the seed and the plan. The corpus's plan takes
 // nothing of its host (ofCorpus); that of `interp --model` and the scheduler lane takes of it only the hash pins that are named
@@ -37,7 +37,7 @@ type ModelPlan
 		var steps = model.stepBound
 		var processors = model.ProcessorChoices.every()
 		if expect.modelHarness.isSome() 'harness'
-			let harness = expect.modelHarness.clone().unwrap()
+			let harness = expect.harnessFor(program.image.linked.windows())
 			steps = harness.stepLimit()
 			processors = harness.processors.clone()
 		end 'harness'
@@ -76,13 +76,15 @@ type ModelTest
 	var expect as Expectation
 
 	// load is the test at file compiled for the model with its directives read.
-	static function load(file String, given Options, mutates errs diag.ErrorList) returns ModelTestRead
+	static function load(file String, given Options, mutates errs diag.ErrorList, target String = commandline.modelTargetName) returns ModelTestRead
 		let expect = readExpectation(file, errs: errs)
 		if errs.count() > 0 then return ModelTestRead.broken
-		let reader = ModelReader.holds if modelHolds(expect).isSome() and heldHere() else ModelReader.runs
-		let compiled = compileForModel(file, options: modelOptions(given, expect: expect), reader: reader, errs: errs)
-		if not compiled.isSome() or errs.count() > 0 then return ModelTestRead.broken
 		if expect.refusals.count() > 0 then return ModelTestRead.refused(expect.refusals.joined(separator: newlineText))
+		let options = modelOptions(given, expect: expect, target: target)
+		if not corpusRunsOn(expect, target: options.target) then return ModelTestRead.refused("{file}: {unsupportedTargetsPrefix} lists {target}. Choose a model target the test supports")
+		let reader = ModelReader.holds if modelHolds(expect).isSome() and heldHere() else ModelReader.runs
+		let compiled = compileForModel(file, options: options, reader: reader, errs: errs)
+		if not compiled.isSome() or errs.count() > 0 then return ModelTestRead.broken
 		if modelHolds(expect).isSome() and not heldHere() then return ModelTestRead.refused("{file}: its harness says `{harnessHoldsWord}`, which asks the debugger and the profiler of what they say, and a compiler on Wasi has neither: run it with a compiler for another system")
 		return ModelTestRead.loaded(ModelTest{file: file.clone(), program: compiled.unwrap(), expect: expect})
 	end 'load'
@@ -131,6 +133,7 @@ typealias HoldsPerRun = int(1 to 1000)
 type ModelHarness
 	var processors as model.ProcessorChoices
 	var largestSteps as Option with Count
+	var stepsOnTarget as bool
 	var share as Option with PercentShare
 	var stackMoves as Option with ChecksPerMove
 	var holds as Option with HoldsPerRun
@@ -138,7 +141,7 @@ type ModelHarness
 	var judgesStops as bool
 
 	static function make(consumes processors model.ProcessorChoices, largestSteps Option with Count, share Option with PercentShare, stackMoves Option with ChecksPerMove, holds Option with HoldsPerRun, consumes checks ast.StringList, judgesStops bool) returns ModelHarness
-		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), share: share.clone(), stackMoves: stackMoves.clone(), holds: holds.clone(), checks: checks, judgesStops: judgesStops}
+		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), stepsOnTarget: false, share: share.clone(), stackMoves: stackMoves.clone(), holds: holds.clone(), checks: checks, judgesStops: judgesStops}
 	end 'make'
 
 	// stepLimit is the steps a run of the test may take before it ends as a livelock.
@@ -154,6 +157,17 @@ type ModelHarness
 		return self.stepLimit() / 2
 	end 'halfLimit'
 end 'ModelHarness'
+
+extension Expectation
+	function harnessFor(windows bool) returns ModelHarness
+		var harness = modelHarness.clone().unwrap()
+		if windows and modelsWindows and CorpusImage.linux.runs(self) 'dual'
+			harness.largestSteps = windowsSteps.clone()
+			harness.stepsOnTarget = true
+		end 'dual'
+		return harness
+	end 'harnessFor'
+end 'Expectation'
 
 // modelStackMoves is the checks between two moves of a stack of the runs of a test on the machine model, none where they move none:
 // what both its compile (compileForModel) and its plan (ModelPlan.of) ask.
@@ -250,7 +264,7 @@ function readModelHarness(value String) returns ModelHarnessRead
 		let name = words.get(0)
 		let number = parseCount(words.get(1))
 		if name == harnessStepsWord and not largestSteps.isSome() and not share.isSome() and not stackMoves.isSome() and not holds.isSome() 'steps'
-			if not number.isSome() or not isBaseline(number.clone().unwrap()) then return ModelHarnessRead.refused("`{harnessStepsWord}` takes a number of steps from 1, of which {livelockMultiple} times is a number a word holds")
+			if not isBaseline(number) then return ModelHarnessRead.refused("`{harnessStepsWord}` takes a number of steps from 1, of which {livelockMultiple} times is a number a word holds")
 			largestSteps = number
 		end 'steps' else if name == harnessShareWord and not share.isSome() and not stackMoves.isSome() and not holds.isSome() 'share'
 			if not number.isSome() or number.clone().unwrap() < 1 or number.clone().unwrap() > wholePercent then return ModelHarnessRead.refused("`{harnessShareWord}` takes a percent from 1 to {wholePercent}")
@@ -289,11 +303,33 @@ function clauseWords(clause String) returns ast.StringList
 	return words
 end 'clauseWords'
 
-// isBaseline is whether steps may be the most steps of a harness's baseline: at least one, with a limit that a word holds.
-function isBaseline(steps Count) returns bool
-	let limit = try steps * livelockMultiple otherwise return false
+// The baseline and its fourfold limit each fit a word.
+function isBaseline(steps Option with Count) returns bool
+	if not steps.isSome() then return false
+	let limit = try steps.clone().unwrap() * livelockMultiple otherwise return false
 	return limit >= livelockMultiple
 end 'isBaseline'
+
+function applyModelTarget(mutates expect Expectation, line String, file String)
+	if expect.modelsWindows 'duplicate'
+		expect.refusals.push("{file}: a program has one {modelTargetPrefix} line: remove one")
+		return
+	end 'duplicate'
+	let clauses = afterPrefix(line, prefix: modelTargetPrefix).split(commaText)
+	if clauses.isEmpty() or trimSpace(clauses.get(0)) != commandline.windowsModelTarget or clauses.count() > 2 'invalid'
+		expect.refusals.push("{file}: malformed `{line}`: write `{modelTargetPrefix} {commandline.windowsModelTarget}[, {harnessStepsWord} <n>]` for the additional image")
+		return
+	end 'invalid'
+	if clauses.count() == 2 'steps'
+		let words = clauseWords(clauses.get(1))
+		if words.count() == 2 and words.get(0) == harnessStepsWord then expect.windowsSteps = parseCount(words.get(1))
+		if not isBaseline(expect.windowsSteps) 'invalid'
+			expect.refusals.push("{file}: malformed `{line}`: give `{harnessStepsWord}` once with a positive count whose limit fits a word")
+			return
+		end 'invalid'
+	end 'steps'
+	expect.modelsWindows = true
+end 'applyModelTarget'
 
 // applyModelHarness adds what a line of the model-harness directive says to the expectation, or the refusal of it, which fails
 // the program's test.
@@ -310,8 +346,8 @@ end 'applyModelHarness'
 
 // modelCommand is the command words that run a test of the runtime on the machine model, under the search of seed where there is
 // one, which `interp` reads as the run of a plan that searched.
-function modelCommand(seed Option with Count) returns StringArray
-	var words = [commandline.hashEnvironmentFlag, commandline.interpCommandName, "{commandline.modelFlagPrefix}{commandline.modelTargetName}"]
+function modelCommand(seed Option with Count, target String) returns StringArray
+	var words = [commandline.hashEnvironmentFlag, commandline.interpCommandName, "{commandline.modelFlagPrefix}{target}"]
 	match seed 'seed'
 		some(number) then words.push("{commandline.seedFlagPrefix}{number}")
 		none then break
@@ -323,8 +359,8 @@ end 'modelCommand'
 // by seed where it searched, and going past its races where races does. It names a tier only where one was named: a run that
 // names none has the aes tier (HashPins.modelled), which a --hash-tier= would also ask of the compiler on the replay's host, and
 // a compiler on a host with no AES rounds refuses it.
-function modelReplayCommand(file String, pins HashPins, seed Option with Count, races model.RaceMode) returns String
-	var words = modelCommand(seed)
+function modelReplayCommand(file String, pins HashPins, seed Option with Count, races model.RaceMode, target String = commandline.modelTargetName) returns String
+	var words = modelCommand(seed, target: target)
 	if races == model.RaceMode.lists then words.push(commandline.listRacesFlag.clone())
 	words.push(file.clone())
 	return pins.rerunAutoTier(words)

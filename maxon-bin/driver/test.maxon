@@ -77,6 +77,8 @@ let networkPrefix = "// network:"
 // kind of gap, one of model.directiveKindNames. The corpus holds the program's model run to ending in exactly that.
 let modelGapPrefix = "// model-gap:"
 
+let modelTargetPrefix = "// model-target:"
+
 // A program whose verdict the move mode (commandline.moveStacksFlag) cannot give says so: a kind of reason, one of
 // MoveGapKind, then what in the program meets the mode. A run of the mode runs it with a move at every check, whatever the
 // run's own n is, so that each run of the mode sees a mark whose reason no longer holds: the case passes, and fails the run.
@@ -235,8 +237,9 @@ type Expectation
 	var modelGap as Option with model.GapKind
 	// moveGap is what the program's move-gap directive says (moveGapPrefix), none where it has none.
 	var moveGap as Option with String
-	// modelled is whether the job runs the program on the machine model, as the job of its own name runs it natively.
-	var modelled as bool
+	var modelsWindows as bool
+	var windowsSteps as Option with Count
+	var image as CorpusImage
 	// modelHarness is what the program's model-harness directive says (modelHarnessPrefix), none where it is no harness.
 	var modelHarness as Option with ModelHarness
 	// hosts are the capabilities of the host that the program needs (hostPrefix), without which it is skipped for the host.
@@ -257,7 +260,7 @@ type Expectation
 	var texts as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, stagedModule: "", irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, moveGap: Option.none, modelled: false, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, stagedModule: "", irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, moveGap: Option.none, modelsWindows: false, windowsSteps: Option.none, image: CorpusImage.native, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -685,7 +688,9 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 			some(reason) then expect.refusals.push("{file}: {reason}")
 			none then expect.reachesNetwork = true
 		end 'fault'
-	end 'network' else if line.startsWith(modelGapPrefix) 'modelGap'
+	end 'network' else if line.startsWith(modelTargetPrefix) 'modelTarget'
+		applyModelTarget(expect, line: line, file: file)
+	end 'modelTarget' else if line.startsWith(modelGapPrefix) 'modelGap'
 		let value = trimSpace(afterPrefix(line, prefix: modelGapPrefix))
 		match consumes model.directiveKindNamed(value) 'kind'
 			some(kind) then expect.modelGap = Option.some(kind)
@@ -780,6 +785,14 @@ function directivesOf(consumes files ast.StringList, texts ast.StringList, isPro
 		let text = try texts.get(i) otherwise panic("test: a program's file has no text")
 		applyDirectives(expect, stdout: stdout, stdin: stdin, text: text, file: files.get(i))
 	end 'files'
+	if expect.modelsWindows 'target'
+		let file = try files.first() otherwise panic("test: a model target in a program without a file")
+		if not CorpusImage.windows.runs(expect) 'unsupported'
+			expect.refusals.push("{file}: {modelTargetPrefix} {commandline.windowsModelTarget} conflicts with {unsupportedTargetsPrefix}: remove the target from one of them")
+		end 'unsupported' else if expect.windowsSteps.isSome() and (not expect.modelHarness.isSome() or not CorpusImage.linux.runs(expect)) 'steps'
+			expect.refusals.push("{file}: `{harnessStepsWord}` on {modelTargetPrefix} needs a harness on both images. Give a single image its steps on {modelHarnessPrefix}")
+		end 'steps'
+	end 'target'
 	expect.stdout = String.from(stdout)
 	expect.stdin = String.from(stdin)
 	expect.files = files
@@ -1576,7 +1589,11 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 			let copyName = "{entry.name}#{copy}" if copies > 1 else entry.name.clone()
 			jobs.push(Job.corpus(CorpusJob.make(file.clone(), name: copyName, expect: expect.clone(), leftOut: leftOut, byHand: byHand, copying: Copies.of(copy, copies: copies, first: first))))
 		end 'copies'
-		if holdsModelRun(expect, options: options) and not (leftOut or byHand) then jobs.push(Job.corpus(modelJobOf(file, name: entry.name, expect: expect, index: jobs.count())))
+		if not (leftOut or byHand) 'models'
+			for image in modelImages(expect, options: options) 'images'
+				jobs.push(Job.corpus(modelJobOf(file, name: entry.name, expect: expect, index: jobs.count(), image: image)))
+			end 'images'
+		end 'models'
 	end 'tests'
 	return try runSelected(jobs, options: options, width: width)
 end 'runTests'
@@ -1847,7 +1864,7 @@ function corpusCompile(job CorpusJob, build CorpusBuild, given Options, corpus C
 		skippedForRunOrHost(_) gives Option.none
 		fixCase or
 		command gives Option.none
-		modelled gives Option.some(modelOptions(modelGiven(corpus), expect: job.expect)) if build == CorpusBuild.judged else Option.none
+		modelled gives Option.some(modelOptions(modelGiven(corpus), expect: job.expect, target: job.expect.image.modelTarget())) if build == CorpusBuild.judged else Option.none
 		compiles gives compiledProgramOptions(job.expect, build: build, given: given, corpus: corpus)
 	end 'staging'
 end 'corpusCompile'
@@ -1935,7 +1952,7 @@ end 'Staging'
 // stagingOf is what the run does with the program of job, one that it does not leave out.
 function stagingOf(job CorpusJob, options CorpusOptions) returns Staging
 	if job.expect.refusals.count() > 0 then return Staging.refused(job.expect.refusals.joined(separator: newlineText))
-	if job.expect.modelled then return Staging.modelled
+	if job.expect.image != CorpusImage.native then return Staging.modelled
 	// Before the target's skip: a program that lacks a capability is named as skipped for the host whatever its targets are.
 	let lacked = options.honours.hostSkipOf(job.expect.hosts)
 	if lacked.isSome() then return Staging.skippedForRunOrHost(lacked.unwrap())

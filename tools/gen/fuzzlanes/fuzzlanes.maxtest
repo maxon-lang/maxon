@@ -11,7 +11,7 @@ let standardRow = "standard\tyes\tno\t-\t1\t3\tevery\tnightly-fuzz\t--native\t20
 function templateOf(top StringArray) returns String
 	var lines = top.clone()
 	lines.append(["jobs:", "@@jobs@@", "needs: [@@needs@@]"])
-	lines.append(["@@shape matrix@@", "m @@job@@ @@job-minutes@@/@@step-minutes@@", "@@shards-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
+	lines.append(["@@shape matrix@@", "m @@matrix@@ @@job@@ @@job-minutes@@/@@step-minutes@@", "@@shards-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
 	lines.append(["@@shape services@@", "s @@job@@ @@job-minutes@@/@@step-minutes@@", "@@shards-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
 	lines.append(["@@shape shards-run@@", "shards@@flags@@", "@@end@@"])
 	lines.append(["@@shape alone-run@@", "alone@@flags@@ @@lane@@", "@@end@@", ""])
@@ -39,7 +39,7 @@ function expectFile(outs output.Outputs, at Count, path String, lines StringArra
 	try Expect.equal(file.code, expected: lines.joined(separator: "\n"))
 end 'expectFile'
 
-let wantWorkflow = ["# {generatedNote}", "top 200 (200 and 50 of --splits)", "  SEEDS_PER_NIGHT: \"200\"", "  SPLITS_SEEDS_PER_NIGHT: \"50\"", "      splits-count: $\{\{ steps.range.outputs.splits-count \}\}", "          splits_count=$\{COUNT:-$SPLITS_SEEDS_PER_NIGHT\}", "log, $splits_count of --splits", "          echo \"splits-count=$splits_count\" >> \"$GITHUB_OUTPUT\"", "summary, $splits_count of \\`--splits\\`", "jobs:", "m fuzz 60/45", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.count \}\}", "          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 2700 && inputs.budget-seconds || 2700 \}\}", "shards --native", "", "s fuzz-services 30/15", "alone --services services", "", "m fuzz-splits 40/25", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.splits-count \}\}", "          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 1500 && inputs.budget-seconds || 1500 \}\}", "          MAXON_MAX_PROCS: \"1\"", "shards --splits --x --y", "", "needs: [fuzz, fuzz-services, fuzz-splits]", ""]
+let wantWorkflow = ["# {generatedNote}", "top 200 (200 and 50 of --splits)", "  SEEDS_PER_NIGHT: \"200\"", "  SPLITS_SEEDS_PER_NIGHT: \"50\"", "      splits-count: $\{\{ steps.range.outputs.splits-count \}\}", "          splits_count=$\{COUNT:-$SPLITS_SEEDS_PER_NIGHT\}", "log, $splits_count of --splits", "          echo \"splits-count=$splits_count\" >> \"$GITHUB_OUTPUT\"", "summary, $splits_count of \\`--splits\\`", "jobs:", "m lanes fuzz 60/45", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.count \}\}", "          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 2700 && inputs.budget-seconds || 2700 \}\}", "shards --native", "", "s fuzz-services 30/15", "alone --services services", "", "m lanes fuzz-splits 40/25", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.splits-count \}\}", "          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 1500 && inputs.budget-seconds || 1500 \}\}", "          MAXON_MAX_PROCS: \"1\"", "shards --splits --x --y", "", "needs: [fuzz, fuzz-services, fuzz-splits]", ""]
 
 let wantGate = ["// {generatedNote}", "", "// fuzzRuns are the fuzz steps of the gate, in the order of the table of fuzz lanes.", "function fuzzRuns() returns FuzzRuns", "\tvar runs = FuzzRuns.create(0)", "\truns.push(FuzzRun.make(\"fuzz\", flags: StringArray.create(0), form: FuzzForm.shards(\"1\"), count: \"3\", hosts: FuzzHosts.every))", "\truns.push(FuzzRun.make(\"fuzz services\", flags: [\"--services\"], form: FuzzForm.seedless, count: \"2\", hosts: FuzzHosts.every))", "\truns.push(FuzzRun.make(\"fuzz splits\", flags: [\"--splits\"], form: FuzzForm.alone(\"9\"), count: \"8\", hosts: FuzzHosts.services))", "\truns.push(FuzzRun.make(\"fuzz proofs\", flags: [\"--proofs\", \"--native\"], form: FuzzForm.shards(\"1\"), count: \"4\", hosts: FuzzHosts.every))", "\treturn runs", "end 'fuzzRuns'", ""]
 
@@ -76,11 +76,19 @@ test 'a seedless, an own-procs and an ordinary lane have their forms of run in t
 	try expectForms(tableOf([standardRow]), gate: GateForm.shards, night: NightForm.shards)
 end 'a seedless, an own-procs and an ordinary lane have their forms of run in the gate and in a night'
 
+test 'the Windows scheduler job keeps its image and runs one shard'
+	let lane = "scheduler_windows\tno\tyes\t--model=x64-windows\t1\t100\tmodel-windows\tmodel-windows\t--model=x64-windows\t5000\tone\t120"
+	let outs = made(tableOf([standardRow, lane]), template: templateOf(topLines))
+	let workflow = try outs.get(0) otherwise panic("no workflow")
+	Expect.contains(workflow.code, needle: "m model-windows fuzz-scheduler-windows 120/105", message: "the job")
+	Expect.contains(workflow.code, needle: "FUZZ_SHARDS: \"1\"\nshards --scheduler --model=$\{\{ matrix.target \}\}", message: "the shard")
+end 'the Windows scheduler job keeps its image and runs one shard'
+
 test 'a cell the column does not take is refused at its line naming the column\'s words'
 	let template = templateOf(topLines)
 	Expect.equal(refusal(tableOf([standardRow.replace("standard\tyes", with: "standard\tmaybe")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"maybe\" is none of its column's words: write yes or no")
-	Expect.equal(refusal(tableOf([standardRow.replace("\tevery\t", with: "\tmine\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"mine\" is none of its column's words: write every or services")
-	Expect.equal(refusal(tableOf([standardRow.replace("\tnightly-fuzz\t", with: "\tweekly\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"weekly\" is none of its column's words: write -, nightly-fuzz or services")
+	Expect.equal(refusal(tableOf([standardRow.replace("\tevery\t", with: "\tmine\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"mine\" is none of its column's words: write every, services or model-windows")
+	Expect.equal(refusal(tableOf([standardRow.replace("\tnightly-fuzz\t", with: "\tweekly\t")]), template: template), expected: "tools/fuzzshards/lanes.tsv:2: \"weekly\" is none of its column's words: write -, nightly-fuzz, services or model-windows")
 	Expect.contains(refusal(tableOf([standardRow.replace("\t3\t", with: "\tfew\t")]), template: template), needle: "tools/fuzzshards/lanes.tsv:2: \"few\" is no number", message: "count")
 	Expect.contains(refusal(tableOf([standardRow.replace("\t60", with: "")]), template: template), needle: "has 12 tab-separated columns, found 11", message: "columns")
 end 'a cell the column does not take is refused at its line naming the column\'s words'
@@ -121,7 +129,7 @@ end 'a placeholder of the template that no column fills is refused'
 test 'the step\'s bound is the job\'s less the build\'s 15 minutes'
 	let outs = made(tableOf([standardRow.replace("\t60", with: "\t16")]), template: templateOf(topLines))
 	let workflow = try outs.get(0) otherwise panic("no workflow")
-	Expect.contains(workflow.code, needle: "\nm fuzz 16/1\n", message: "a bound of 16")
+	Expect.contains(workflow.code, needle: "\nm lanes fuzz 16/1\n", message: "a bound of 16")
 	Expect.equal(refusal(tableOf([standardRow.replace("\t60", with: "\t15")]), template: templateOf(topLines)), expected: "tools/fuzzshards/lanes.tsv:2: nightly-minutes is 15, and the fuzz step has 15 less than its job: write more than 15")
 end 'the step\'s bound is the job\'s less the build\'s 15 minutes'
 

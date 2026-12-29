@@ -35,7 +35,7 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 	var seeded = false
 	var races = false
 	var listsRaces = false
-	var models = false
+	var image = Option.none as Option with CorpusImage
 	var path = ""
 	var named = false
 	for i in 1 upto args.count() 'args'
@@ -49,11 +49,8 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 			seeded = true
 		end 'seed' else if args.get(i).startsWith(commandline.modelFlagPrefix) 'model'
 			let target = try args.get(i).cutPrefix(commandline.modelFlagPrefix) otherwise panic("interp: a model flag begins with its prefix")
-			if target != commandline.modelTargetName 'invalid'
-				printError("--model takes {commandline.modelTargetName}\n")
-				return commandline.refusedExitCodeOf(commandline.interpCommandName)
-			end 'invalid'
-			models = true
+			image = CorpusImage.namedModel(target)
+			if not image.isSome() then return commandline.refusedExitCodeOf(commandline.interpCommandName)
 		end 'model' else if args.get(i) == commandline.listRacesFlag 'listsRaces'
 			listsRaces = true
 		end 'listsRaces' else if args.get(i) == commandline.raceFlag 'race'
@@ -67,8 +64,8 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 		printError(commandline.usageBlock(commandline.interpCommandName))
 		return commandline.refusedExitCodeOf(commandline.interpCommandName)
 	end 'unnamed'
-	if models then return interpOnModel(path, seedBits: seedBits, searched: seeded, races: raceModeOf(listsRaces), given: given)
-	if listsRaces then return printedRefusal("{commandline.interpCommandName}: {commandline.listRacesFlag} lists the races of the machine model: give {commandline.modelFlagPrefix}{commandline.modelTargetName} too", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+	if image.isSome() then return interpOnModel(path, target: image.unwrap().modelTarget(), seedBits: seedBits, searched: seeded, races: raceModeOf(listsRaces), given: given)
+	if listsRaces then return printedRefusal("{commandline.interpCommandName}: {commandline.listRacesFlag} needs a machine model. Give {commandline.modelFlagPrefix}{commandline.modelTargetName} or {commandline.modelFlagPrefix}{commandline.windowsModelTarget}", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 	match consumes programPathOf(path, home: given.home) 'path'
 		inTier(held) then return printedRefusal(tierRefusal(commandline.interpCommandName, path: path, held: held), code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 		program or
@@ -81,22 +78,22 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 	end 'placed'
 end 'interpCommand'
 
-// interpOnModel runs the test of the runtime at path on the machine model, built and linked in memory for x64 Linux, as the plan
+// interpOnModel runs the test of the runtime at path on the machine model, built and linked in memory for the selected target, as the plan
 // of ModelPlan gives, which is how the corpus and the scheduler lane run it. With no --seed (searched is false) its threads run
 // in turn; with one, under the search the seed draws over the switch points of the program's calibration run, so that the
-// replay command of a run (modelReplayCommand) replays it, with the step limit and the processors of the test's model-harness
-// directive where it has one. Its output and exit code are the program's own, and a run that ends otherwise (a signal's
+// replay command of a run (modelReplayCommand) replays it, with the step limit of the selected image and the processors of the
+// harness where it has one. Its output and exit code are the program's own, and a run that ends otherwise (a signal's
 // default action, a gap, an oracle's finding, a livelock among them) says how on standard error, with the runtime/ it compiled
 // where that is not HEAD's (runtimeNoteSuffix), and exits as modelExitCode says. A run whose races says to list them prints the list
 // last, and one with a race in it exits as an oracle's finding.
-function interpOnModel(path String, seedBits Count, searched bool, races model.RaceMode, given Options) returns ExitCode
+function interpOnModel(path String, target String, seedBits Count, searched bool, races model.RaceMode, given Options) returns ExitCode
 	var places = project.Places.new()
 	if not project.tierOf(given.home, path: path, places: places).isRuntimeTest() 'tier'
-		return printedRefusal("{commandline.interpCommandName}: '{path}' is not a test of the runtime, which is what {commandline.modelFlagPrefix}{commandline.modelTargetName} runs", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+		return printedRefusal("{commandline.interpCommandName}: '{path}' is not a test of the runtime, which is what {commandline.modelFlagPrefix}{target} runs", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 	end 'tier'
 	var errs = diag.ErrorList.create(0)
 	var test as ModelTest
-	match consumes ModelTest.load(path, given: given, errs: errs) 'loaded'
+	match consumes ModelTest.load(path, given: given, errs: errs, target: target) 'loaded'
 		loaded(read) then test = read
 		broken then return report(errs)
 		refused(reason) then return printedRefusal("{commandline.interpCommandName}: {reason}", code: commandline.refusedExitCodeOf(commandline.interpCommandName))

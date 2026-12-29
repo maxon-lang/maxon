@@ -776,6 +776,18 @@ test 'the scheduler lane is chosen by its flag, takes its default seeds and is o
 	if not readRefused(["fuzz", commandline.fuzzOwnershipFlag, commandline.listRacesFlag], sanitizes: false) then panic("fuzz: --ownership --list-races is read as a run")
 end 'the scheduler lane is chosen by its flag, takes its default seeds and is one lane of a run'
 
+test 'the scheduler worker inherits the chosen model image'
+	let selection = "{commandline.modelFlagPrefix}{commandline.windowsModelTarget}"
+	if not readRefused(["fuzz", selection.clone()], sanitizes: false) then panic("fuzz: --model without --scheduler is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, "--model=arm64-linux"], sanitizes: false) then panic("fuzz: an unknown model is taken")
+	var process = TestProcess.start()
+	let read = try readFuzzOptions(["fuzz", commandline.fuzzSchedulerFlag, selection.clone()], given: process.options(checkoutHome())) otherwise panic("fuzz: reading the flags writes no output")
+	process.ended()
+	let options = read.unwrap()
+	if options.schedulerImage() != CorpusImage.windows then panic("fuzz: the Windows image is lost")
+	if not seedArguments(options, first: 1, count: 1).contains(selection) then panic("fuzz: the worker lost its image")
+end 'the scheduler worker inherits the chosen model image'
+
 test 'the scheduler lane refuses --native, --sanitize and --dump, each refusal naming what to leave out'
 	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --scheduler --native is read as a run")
 	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag], sanitizes: true) then panic("fuzz: --scheduler --sanitize is read as a run")
@@ -1123,9 +1135,9 @@ end 'writeHarnessCase'
 
 // harnessNamesBelow are the names of the harnesses that the lane finds below tests, separated by spaces, which the lane must
 // not refuse.
-function harnessNamesBelow(tests String) returns String
+function harnessNamesBelow(tests String, image CorpusImage = CorpusImage.linux) returns String
 	var harnesses as SchedulerHarnesses
-	match consumes foundHarnesses(tests) 'found'
+	match consumes foundHarnesses(tests, image: image) 'found'
 		found(read) then harnesses = read
 		refused(reason) then panic("fuzz: the harnesses of {tests} are refused: {reason}")
 	end 'found'
@@ -1143,6 +1155,9 @@ test 'the harnesses of the lane are the programs at and below tests/runtime that
 	writeHarnessCase(tests, below: StringArray.create(0), file: "zed.maxon", text: "//> one\n// model-harness: processors 1, steps 10, share 5\n")
 	writeHarnessCase(tests, below: StringArray.create(0), file: "plain.maxon", text: "//> one\n")
 	writeHarnessCase(tests, below: StringArray.create(0), file: "alpha.maxon", text: "// model-harness: processors 3, steps 10\n")
+	writeHarnessCase(tests, below: ["model"], file: "windows.maxon", text: "// model-harness: processors 1\n// model-target: x64-windows\n// unsupported-targets: x64-linux\n")
+	let windows = harnessNamesBelow(tests, image: CorpusImage.windows)
+	if windows != "model/windows" then panic("fuzz: the Windows harnesses are {windows}")
 	let names = harnessNamesBelow(tests)
 	if names != "alpha model/nested zed" then panic("fuzz: the harnesses are {names}")
 	writeHarnessCase(tests, below: ["model"], file: "broken.maxon", text: "// model-harness: processors 9\n")

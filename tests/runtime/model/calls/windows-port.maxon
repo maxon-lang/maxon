@@ -1,0 +1,83 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+// with: runtime/windowsobjects
+//> CreateIoCompletionPort, GetQueuedCompletionStatusEx: an empty poll times out
+//> PostQueuedCompletionStatus: the first key and value arrive together
+//> GetModuleHandleA, GetProcAddress, NtCreateWaitCompletionPacket: the packet has a handle
+//> NtCancelWaitCompletionPacket: cancellation unties the packet
+//> NtAssociateWaitCompletionPacket: a signal before association queues a completion
+//> NtCancelWaitCompletionPacket: a queued completion can be removed and its packet reused
+
+function main() returns ExitCode
+	#if os(Windows)
+		let port = __Raw.callImport4("CreateIoCompletionPort", arg1: invalidHandle, arg2: 0, arg3: 0, arg4: anyConcurrency)
+		if port == 0 then panic("no port")
+		let entry = __Raw.frameBuffer(windowsEntryBytes)
+		emptyPoll(port, entry: entry)
+		print("CreateIoCompletionPort, GetQueuedCompletionStatusEx: an empty poll times out\n")
+		let key = 12345 as Count
+		let value = 876 as Count
+		if dword(__Raw.callImport4("PostQueuedCompletionStatus", arg1: port, arg2: value, arg3: key, arg4: 0)) == 0 then panic("post")
+		takePosted(port, entry: entry, key: key, value: value)
+		print("PostQueuedCompletionStatus: the first key and value arrive together\n")
+		checkPacket(port, entry: entry, key: key)
+		_ = __Raw.callImport1("CloseHandle", arg1: port)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function emptyPoll(port Count, entry Count)
+		var removed = 0 as Count
+		if dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: port, arg2: entry, arg3: 1, arg4: __Raw.addressOf(removed), arg5: 0, arg6: notAlertable)) != 0 then panic("an empty port gave a completion")
+		if dword(__Raw.callImport0("GetLastError")) != waitTimeout then panic("an empty poll did not time out")
+	end 'emptyPoll'
+
+	function takePosted(port Count, entry Count, key Count, value Count)
+		var removed = 0 as Count
+		let ok = dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: port, arg2: entry, arg3: 1, arg4: __Raw.addressOf(removed), arg5: 0, arg6: notAlertable))
+		if ok == 0 or removed != 1 then panic("no completion")
+		if __Raw.loadWord(entry, offset: windowsEntryKeyOffset) != key then panic("wrong completion key")
+		if dword(__Raw.loadWord32(entry, offset: windowsEntryTransferredOffset)) != value then panic("wrong completion value")
+	end 'takePosted'
+
+	function tie(associate Count, packet Count, port Count, event Count, key Count) returns bool
+		var ready = 0 as Count
+		let status = dword(__Raw.callHost8(associate, arg1: packet, arg2: port, arg3: event, arg4: key, arg5: 0, arg6: statusSuccess, arg7: waitPacketMessage, arg8: __Raw.addressOf(ready)))
+		if status != statusSuccess then panic("association failed")
+		return (ready and signaledByte) != 0
+	end 'tie'
+
+	function checkPacket(port Count, entry Count, key Count)
+		let native = libraryLoaded("ntdll.dll")
+		let create = libraryFunction(native, name: "NtCreateWaitCompletionPacket")
+		let associate = libraryFunction(native, name: "NtAssociateWaitCompletionPacket")
+		let cancel = libraryFunction(native, name: "NtCancelWaitCompletionPacket")
+		if native == 0 or create == 0 or associate == 0 or cancel == 0 then panic("no wait completion packets")
+		var packet = 0 as Count
+		if dword(__Raw.callHost3(create, arg1: __Raw.addressOf(packet), arg2: genericAll, arg3: 0)) != statusSuccess or packet == 0 then panic("no packet")
+		print("GetModuleHandleA, GetProcAddress, NtCreateWaitCompletionPacket: the packet has a handle\n")
+		let (event, writer) = testEventHandles(autoReset)
+		let denied = dword(__Raw.callHost8(associate, arg1: packet, arg2: port, arg3: writer, arg4: key, arg5: 0, arg6: statusSuccess, arg7: waitPacketMessage, arg8: 0))
+		if denied != ntStatusAccessDenied then panic("wait packet on a writer returned {denied:x}")
+		closeHandle(writer)
+		if tie(associate, packet: packet, port: port, event: event, key: key) then panic("unexpected signal")
+		if dword(__Raw.callHost2(cancel, arg1: packet, arg2: removeSignaledPacket)) != statusSuccess then panic("cancel")
+		setTestEvent(event)
+		emptyPoll(port, entry: entry)
+		print("NtCancelWaitCompletionPacket: cancellation unties the packet\n")
+		if not tie(associate, packet: packet, port: port, event: event, key: key) then panic("no signal")
+		takePosted(port, entry: entry, key: key, value: waitPacketMessage)
+		print("NtAssociateWaitCompletionPacket: a signal before association queues a completion\n")
+		setTestEvent(event)
+		if not tie(associate, packet: packet, port: port, event: event, key: key) then panic("no queued packet")
+		if dword(__Raw.callHost2(cancel, arg1: packet, arg2: removeSignaledPacket)) != statusSuccess then panic("cancel queued packet")
+		emptyPoll(port, entry: entry)
+		if tie(associate, packet: packet, port: port, event: event, key: key) then panic("event did not reset")
+		setTestEvent(event)
+		takePosted(port, entry: entry, key: key, value: waitPacketMessage)
+		print("NtCancelWaitCompletionPacket: a queued completion can be removed and its packet reused\n")
+		_ = __Raw.callImport1("CloseHandle", arg1: event)
+		_ = __Raw.callImport1("CloseHandle", arg1: packet)
+	end 'checkPacket'
+#endif

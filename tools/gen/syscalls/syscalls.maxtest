@@ -14,12 +14,20 @@ function smallTable() returns String
 	return "# a small table\n{readRow}\n{futexRow}{killRow}{gapRows}"
 end 'smallTable'
 
+let importRow = "WriteFile\tanswered\t-\t-\t-\tnever\t-\twindows-print\tMicrosoft WriteFile\n"
+
+function smallNames() returns abi.CallNames
+	return try abi.CallNames.of("{smallAbi}import\twindows\tWriteFile\t-\t-\nimport\tmacos\twrite\t-\t-\n", system: windowsSystem) otherwise (error) 'invalid'
+		panic("the small ABI table is refused: {error.text()}")
+	end 'invalid'
+end 'smallNames'
+
 // tableProblem is the refusal of a table's text, which a test expects refused.
-function tableProblem(table String) returns String
-	let taken = try generate(table, abi: smallAbi) otherwise (error) 'refused'
+function tableProblem(table String, kind CallTable = CallTable.syscalls) returns String
+	let taken = try generate(table, kind: kind, names: smallNames()) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	panic("the table was accepted, where a test expects a refusal: it generated {taken.count()} files")
+	panic("the table was accepted, where a test expects a refusal: it generated {taken.path}")
 end 'tableProblem'
 
 // problemWith is the refusal of the small table with one text of it replaced.
@@ -28,10 +36,11 @@ function problemWith(old String, new String) returns String
 end 'problemWith'
 
 function modelCode() returns String
-	let outs = try generate(smallTable(), abi: smallAbi) otherwise (error) 'refused'
+	let out = try generate(smallTable(), kind: CallTable.syscalls, names: smallNames()) otherwise (error) 'refused'
 		panic("the small table is refused: {error.text()}")
 	end 'refused'
-	return fixture.outputCode(outs, path: outputPath)
+	if out.path != "maxon-bin/model/syscalls_gen.maxon" then panic("generated the wrong file: {out.path}")
+	return out.code.clone()
 end 'modelCode'
 
 test 'a small table generates the calls by their numbers, and the dispatch of each to its function or its gap'
@@ -72,6 +81,7 @@ test 'a call that has two rows is refused'
 end 'a call that has two rows is refused'
 
 test 'what a call does by itself, or how short it is, is refused without its source'
+	Expect.equal(problemWith("futex(2)", new: ""), expected: "maxon-bin/model/syscalls.tsv:4: Futex says what it does by itself or how short it is, and names no source of that")
 	Expect.equal(problemWith("futex(2)", new: "-"), expected: "maxon-bin/model/syscalls.tsv:4: Futex says what it does by itself or how short it is, and names no source of that")
 	Expect.equal(problemWith("pipe(7)", new: "-"), expected: "maxon-bin/model/syscalls.tsv:2: Read says what it does by itself or how short it is, and names no source of that")
 end 'what a call does by itself, or how short it is, is refused without its source'
@@ -81,6 +91,7 @@ test 'a call that answers a wait by itself and does not wait is refused'
 end 'a call that answers a wait by itself and does not wait is refused'
 
 test 'an answered call with no case is refused, and a gap with one'
+	Expect.equal(problemWith("of-signals", new: " "), expected: "maxon-bin/model/syscalls.tsv:5: Kill is answered and names no case that holds it")
 	Expect.equal(problemWith("of-signals", new: "-"), expected: "maxon-bin/model/syscalls.tsv:5: Kill is answered and names no case that holds it")
 	Expect.equal(problemWith("never\tnumber\t-", new: "never\tnumber\tof-channels"), expected: "maxon-bin/model/syscalls.tsv:6: Pipe2 is not answered, so no case holds it: write - in held")
 end 'an answered call with no case is refused, and a gap with one'
@@ -90,9 +101,21 @@ test 'a row of a call that the ABI table does not number is refused, and a call 
 	Expect.equal(problemWith(killRow, new: ""), expected: "maxon-bin/model/syscalls.tsv: no row for Kill, whose number maxon-bin/backend/abi.tsv names linuxSysKill")
 end 'a row of a call that the ABI table does not number is refused, and a call it numbers that has no row'
 
+test 'an import has its ABI name and its source unless it is a gap'
+	Expect.equal(tableProblem("", kind: CallTable.imports), expected: "maxon-bin/model/imports.tsv: no row for WriteFile, whose name maxon-bin/backend/abi.tsv names import windows WriteFile")
+	Expect.equal(tableProblem(importRow.replace("WriteFile\t", with: "write\t"), kind: CallTable.imports), expected: "maxon-bin/model/imports.tsv:1: maxon-bin/backend/abi.tsv has no row import windows write")
+	Expect.equal(tableProblem(importRow.replace("Microsoft WriteFile", with: "-"), kind: CallTable.imports), expected: "maxon-bin/model/imports.tsv:1: WriteFile is answered and names no source for its contract")
+	Expect.equal(tableProblem(importRow.replace("windows-print", with: "-"), kind: CallTable.imports), expected: "maxon-bin/model/imports.tsv:1: WriteFile is answered and names no case that holds it")
+end 'an import has its ABI name and its source unless it is a gap'
+
 test 'the repository table generates'
 	let outs = try run("../../..") otherwise (error) 'refused'
 		panic("the table of the repository is refused: {error.text()}")
 	end 'refused'
-	Expect.equal(outs.count(), expected: 1)
+	Expect.equal(outs.count(), expected: 2)
+	let windows = fixture.outputCode(outs, path: "maxon-bin/model/imports_gen.maxon")
+	Expect.contains(windows, needle: "function windowsImport(mutates self, name String, args Words) returns Count", message: "the dispatch of the Windows imports")
+	Expect.contains(windows, needle: "writeFile gives self.winWriteFile(args)", message: "the answer to a write")
+	Expect.contains(windows, needle: "ntCreateWaitCompletionPacket gives self.winNtCreateWaitCompletionPacket(args)", message: "the answer to a named export")
+	Expect.contains(windows, needle: "ntCancelWaitCompletionPacket gives \"NtCancelWaitCompletionPacket\"", message: "the name passed to GetProcAddress")
 end 'the repository table generates'

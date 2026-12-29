@@ -1,0 +1,20 @@
+test 'closing a Windows handle leaves its duplicate bound to the original object when the slot is reused'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let source = m.process.windows.handles.open(WinObject.worker(mainThread))
+	let own = ir.bitsOfWord(backend.currentProcess)
+	let duplicate = [own, source, own, scratch, 0, 0, winSameAccess] as Words
+	Expect.equal(m.windowsImport("DuplicateHandle", args: duplicate), expected: 1)
+	let copy = storedWord(m, address: scratch)
+	Expect.equal(m.windowsImport("CloseHandle", args: [source] as Words), expected: 1)
+	Expect.equal(m.windowsImport("ResumeThread", args: [source] as Words), expected: cIntMask)
+	Expect.equal(m.thread.lastError, expected: windowsInvalidHandle)
+	let event = m.process.windows.handles.open(WinObject.event(mainThread as Count))
+	Expect.equal(event, expected: source)
+	Expect.equal(m.windowsImport("GetThreadId", args: [event] as Words), expected: 0)
+	let tid = m.thread.tid
+	Expect.equal(m.windowsImport("GetThreadId", args: [copy] as Words), expected: tid)
+	m.storeWord(scratch, value: cIntExtension)
+	try expectWindowsDword(m, call: "GetExitCodeThread", args: [copy, scratch] as Words, result: 1, value: winStillActive)
+	Expect.equal(m.windowsImport("CloseHandle", args: [copy] as Words), expected: 1)
+	Expect.isFalse(m.process.windows.handles.holds(WinObject.worker(mainThread)))
+end 'closing a Windows handle leaves its duplicate bound to the original object when the slot is reused'

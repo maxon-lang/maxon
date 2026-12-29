@@ -9,6 +9,8 @@ let peFileAlignment = 512 as Count
 
 let peSectionAlignment = 4096 as Count
 
+export let windowsEntryStackBytes = (x64WindowsHostShadowBytes + wordBytes) as Count
+
 // peImageBase is where the image asks to be loaded. The loader may put it elsewhere, and then moves every address of the
 // base relocations by the difference.
 let peImageBase = 5368709120 as Count
@@ -54,7 +56,7 @@ let peIatDirectory = 12 as Count
 let peRelocDirectory = 5 as Count
 
 // peRelocFlags are a section of initialized data that is read and then discarded.
-let peRelocFlags = 1107296320 as Count
+let peRelocFlags = peConstFlags or peDiscardable
 
 // peRelocPage is the span of addresses that one block of base relocations covers.
 let peRelocPage = 4096 as Count
@@ -70,12 +72,19 @@ let peRelocDir64 = 40960 as Count
 
 let peSectionNameSize = 8 as Count
 
-let peTextFlags = 1610612768 as Count
+let peDiscardable = 0x02000000 as Count
 
-let peDataFlags = 3221225536 as Count
+let peExecute = 0x20000000 as Count
 
-// peConstFlags are a section of initialized data that is only read: IMAGE_SCN_CNT_INITIALIZED_DATA and IMAGE_SCN_MEM_READ.
-let peConstFlags = 0x40000040 as Count
+let peRead = 0x40000000 as Count
+
+let peWrite = 0x80000000 as Count
+
+let peTextFlags = peCodeContent or peRead or peExecute
+
+let peDataFlags = peConstFlags or peWrite
+
+let peConstFlags = peDataContent or peRead
 
 // The places of the sections among the image's, in the order buildPeImage lays them out.
 let peTextSection = 0 as Count
@@ -121,6 +130,31 @@ type Section
 		return Section{name: name, size: size, held: held, rva: rva, flags: flags}
 	end 'partial'
 end 'Section'
+
+// The link patches the file after the writer places the sections. Keep their layout until the loader reads the patched bytes.
+type PeLoad
+	var entryRva as Count
+	var sections as SectionList
+	var offsets as project.CountList
+
+	static function make(entryRva Count, consumes sections SectionList, consumes offsets project.CountList) returns PeLoad
+		return PeLoad{entryRva: entryRva, sections: sections, offsets: offsets}
+	end 'make'
+
+	function segments(file ByteArray, base Count) returns LoadSegments
+		var out = LoadSegments.create(0)
+		let headers = table.itemAt(offsets, at: peTextSection)
+		let readOnly = SegmentAccess.of(peRead, read: peRead, write: peWrite, execute: peExecute)
+		out.push(LoadSegment.fromFile(file, offset: 0, held: headers, address: base, size: headers, access: readOnly))
+		for i in 0 upto sections.count() 'sections'
+			let section = sections.get(i)
+			if section.size == 0 then continue 'sections'
+			let access = SegmentAccess.of(section.flags, read: peRead, write: peWrite, execute: peExecute)
+			out.push(LoadSegment.fromFile(file, offset: table.itemAt(offsets, at: i), held: section.held, address: target.sum(base, b: section.rva), size: section.size, access: access))
+		end 'sections'
+		return out
+	end 'segments'
+end 'PeLoad'
 
 // partSection is the section of the parts' pieces of a segment, at rva, which takes room. One that no part has a byte of still
 // stands, so that the sections of a segment have the same numbers in every image with parts.
@@ -242,7 +276,7 @@ end 'buildRelocations'
 function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp ImageStamp) returns Image
 	let codeSize = layout.codeSize
 	let dataSize = layout.dataSize
-	let entryOffset = layout.entryOffset
+	let entryRva = target.sum(peTextRva, b: layout.entryOffset)
 	let relocated = layout.relocated.clone()
 	let codeSpan = codeSize if codeSize > 0 else 1
 	let dataSpan = dataSize if dataSize > 0 else 1
@@ -315,7 +349,7 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	let programDataSize = target.sum(constFileSize, b: target.sum(target.sum(target.alignUp(dataSize, alignment: peFileAlignment), b: target.alignUp(idataSize, alignment: peFileAlignment)), b: target.sum(target.alignUp(relocSize, alignment: peFileAlignment), b: target.alignUp(rsrcSize, alignment: peFileAlignment))))
 	target.pushU32(w, v: target.sum(programDataSize, b: partDataSize))
 	target.pushU32(w, v: 0)
-	target.pushU32(w, v: target.sum(peTextRva, b: entryOffset))
+	target.pushU32(w, v: entryRva)
 	target.pushU32(w, v: peTextRva)
 	target.pushU64(w, v: peImageBase)
 	target.pushU32(w, v: peSectionAlignment)
@@ -368,6 +402,7 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	for i in firstPartSection upto sections.count() 'partPlaces'
 		image.partSections.push(ImageSection.make(sections.get(i).rva, fileOffset: (try fileOffsets.get(i) otherwise panic("pe: a section with no place")) if sections.get(i).held > 0 else 0, number: target.sum(i, b: 1)))
 	end 'partPlaces'
+	image.peLoad = Option.some(PeLoad.make(entryRva, sections: sections, offsets: fileOffsets))
 	return image
 end 'buildPeImage'
 

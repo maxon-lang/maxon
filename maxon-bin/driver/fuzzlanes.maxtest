@@ -16,11 +16,16 @@ typealias FuzzLaneRows = Array with FuzzLaneRow
 
 function expectOneRowOfEachLane(rows FuzzLaneRows)
 	for lane in FuzzLane.allCases 'lanes'
-		var found = 0 as Count
-		for row in rows 'rows'
-			if row.lane == lane then found = try found + 1 otherwise panic("fuzz: more rows than a Count")
-		end 'rows'
-		if found != 1 then panic("fuzz: the table of fuzz lanes has {found} rows of the lane {lane.name}")
+		for image in CorpusImage.allCases 'images'
+			if (image == CorpusImage.native) == (lane == FuzzLane.scheduler) then continue 'images'
+			var found = 0 as Count
+			for row in rows 'rows'
+				if row.lane != lane then continue 'rows'
+				if lane == FuzzLane.scheduler and expectCommandLine(lane, words: row.gate) != image then continue 'rows'
+				found = table.successor(found)
+			end 'rows'
+			if found != 1 then panic("fuzz: the table has {found} rows of the lane {lane.name} for {image.name}")
+		end 'images'
 	end 'lanes'
 end 'expectOneRowOfEachLane'
 
@@ -42,7 +47,7 @@ function expectCounts(rows FuzzLaneRows)
 end 'expectCounts'
 
 // expectCommandLine panics unless `fuzz` with the words is a command line that maxon takes as a run of the lane.
-function expectCommandLine(lane FuzzLane, words StringArray)
+function expectCommandLine(lane FuzzLane, words StringArray) returns CorpusImage
 	let line = "{commandline.fuzzCommandName} {words.joined(separator: " ")}"
 	if commandline.refusalOfCommandLine(commandline.fuzzCommandName, options: words, words: StringArray.create(0)).isSome() then panic("fuzz: `{line}` is refused")
 	// The driver takes --sanitize into the options before the command reads its own words.
@@ -56,12 +61,16 @@ function expectCommandLine(lane FuzzLane, words StringArray)
 	let read = try readFuzzOptions(args, given: given) otherwise panic("fuzz: reading the flags writes no output")
 	process.ended()
 	if not read.isSome() then panic("fuzz: `{line}` is not read as a run")
-	if read.unwrap().lane != lane then panic("fuzz: `{line}` is not a run of the lane {lane.name}")
+	let options = read.unwrap()
+	if options.lane != lane then panic("fuzz: `{line}` is not a run of the lane {lane.name}")
+	return options.schedulerImage() if lane == FuzzLane.scheduler else CorpusImage.native
 end 'expectCommandLine'
 
 function expectCommandLines(rows FuzzLaneRows)
 	for row in rows 'rows'
-		expectCommandLine(row.lane, words: row.gate)
-		if row.nightly.isSome() then expectCommandLine(row.lane, words: row.nightly.clone().unwrap())
+		let image = expectCommandLine(row.lane, words: row.gate)
+		if row.nightly.isSome() and image != expectCommandLine(row.lane, words: row.nightly.clone().unwrap()) 'different'
+			panic("fuzz: the gate and night of {row.lane.name} select different images")
+		end 'different'
 	end 'rows'
 end 'expectCommandLines'

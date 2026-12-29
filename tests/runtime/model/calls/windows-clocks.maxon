@@ -1,0 +1,34 @@
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+//> GetActiveProcessorCount, GetProcessAffinityMask: the process has a processor
+//> QueryPerformanceCounter, QueryPerformanceFrequency, GetTickCount64: the counters run
+//> GetSystemTimePreciseAsFileTime: the clock has passed the Unix epoch
+//> QueryThreadCycleTime, QueryProcessCycleTime: each counter answered
+//> SwitchToThread: the thread runs again
+
+function main() returns ExitCode
+	#if os(Windows)
+		let process = __Raw.callImport0("GetCurrentProcess")
+		var mask = 0 as Count
+		var available = 0 as Count
+		if dword(__Raw.callImport1("GetActiveProcessorCount", arg1: allProcessorGroups)) == 0 then panic("no processor")
+		if dword(__Raw.callImport3("GetProcessAffinityMask", arg1: process, arg2: __Raw.addressOf(mask), arg3: __Raw.addressOf(available))) == 0 then panic("affinity")
+		if mask == 0 or (available and mask) != mask then panic("affinity mask")
+		print("GetActiveProcessorCount, GetProcessAffinityMask: the process has a processor\n")
+		var value = 0 as Count
+		let address = __Raw.addressOf(value)
+		if dword(__Raw.callImport1("QueryPerformanceFrequency", arg1: address)) == 0 or value == 0 then panic("frequency")
+		if dword(__Raw.callImport1("QueryPerformanceCounter", arg1: address)) == 0 then panic("counter")
+		_ = __Raw.callImport0("GetTickCount64")
+		print("QueryPerformanceCounter, QueryPerformanceFrequency, GetTickCount64: the counters run\n")
+		_ = __Raw.callImport1("GetSystemTimePreciseAsFileTime", arg1: address)
+		if value <= fileTimeAtUnixEpoch then panic("clock before 1970")
+		print("GetSystemTimePreciseAsFileTime: the clock has passed the Unix epoch\n")
+		if dword(__Raw.callImport2("QueryThreadCycleTime", arg1: __Raw.callImport0("GetCurrentThread"), arg2: address)) == 0 then panic("thread cycles")
+		if dword(__Raw.callImport2("QueryProcessCycleTime", arg1: process, arg2: address)) == 0 then panic("process cycles")
+		print("QueryThreadCycleTime, QueryProcessCycleTime: each counter answered\n")
+		_ = __Raw.callImport0("SwitchToThread")
+		print("SwitchToThread: the thread runs again\n")
+	#endif
+	return 0
+end 'main'

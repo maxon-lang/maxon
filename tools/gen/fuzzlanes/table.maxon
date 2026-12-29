@@ -47,17 +47,18 @@ let fuzzJob = "fuzz"
 // buildMinutes is what a nightly job's bound leaves beside its fuzz step, for the build of the compiler and the upload.
 let buildMinutes = 15 as Count
 
-// GateHosts are the hosts whose gate runs a lane: every one, or that of the targets table's row with the role services alone.
+// A gate can select every host or the one with a particular role.
 enum GateHosts
 	every = "every"
 	services = "services"
+	modelWindows = "model-windows"
 end 'GateHosts'
 
-// NightlyHosts are the role of the targets table that a lane's night runs on: a job over every row of nightly-fuzz, or one job
-// on the services runner.
+// A night selects its hosts by role in the targets table.
 enum NightlyHosts
 	nightlyFuzz = "nightly-fuzz"
 	services = "services"
+	modelWindows = "model-windows"
 end 'NightlyHosts'
 
 // NightSeeds are the seeds of a night of a lane that takes one: how many, and whether one shard has them all.
@@ -107,10 +108,14 @@ type Lane
 		return Lane{name: name, counts: counts, ownProcessors: ownProcessors, gateFlags: gateFlags, first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, line: line}
 	end 'make'
 
+	function laneName() returns String
+		return (try name.split("_").first() otherwise panic("fuzzlanes: no lane before the image")).clone()
+	end 'laneName'
+
 	// flags are the words that choose the lane: none for the standard one.
 	function flags() returns StringArray
 		var words = StringArray.create(0)
-		if name != standardLane then words.push("--{name}")
+		if self.laneName() != standardLane then words.push("--{self.laneName()}")
 		return words
 	end 'flags'
 
@@ -140,12 +145,12 @@ type Lane
 
 	function step() returns String
 		if name == standardLane then return "fuzz"
-		return "fuzz {name}"
+		return "fuzz {name.replace("_", with: " ")}"
 	end 'step'
 
 	function job() returns String
 		if name == standardLane then return fuzzJob
-		return "{fuzzJob}-{name}"
+		return "{fuzzJob}-{name.replace("_", with: "-")}"
 	end 'job'
 end 'Lane'
 
@@ -168,7 +173,7 @@ export union FuzzLanesError implements Error
 	shortBound(line Count, minutes Count)
 	noNightSeeds
 	targetTable(error targets.TableError)
-	servicesTargets(runners StringArray)
+	roleTargets(role String, runners StringArray)
 	nightly(problems StringArray)
 	shapeTwice(name String)
 	shapeUnknown(name String)
@@ -197,7 +202,7 @@ export union FuzzLanesError implements Error
 			shortBound(line, minutes) gives "{tablePath}:{line}: nightly-minutes is {minutes}, and the fuzz step has {buildMinutes} less than its job: write more than {buildMinutes}"
 			noNightSeeds gives "{tablePath}: no lane gives a nightly-count, so a night has no range of seeds"
 			targetTable(error) gives error.text()
-			servicesTargets(runners) gives "{targets.tablePath} must give the role services to exactly one native target, but its runners are: {runners.joined(separator: ", ")}: give the role to one row alone"
+			roleTargets(role, runners) gives "{targets.tablePath} must give the role {role} to exactly one native target, but its runners are: {runners.joined(separator: ", ")}: give the role to one row alone"
 			nightly(problems) gives problems.joined(separator: "\n")
 			shapeTwice(name) gives "{templatePath}: the shape {name} is there twice"
 			shapeUnknown(name) gives "{templatePath}: the generator has no shape {name}"

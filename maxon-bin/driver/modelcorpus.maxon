@@ -1,10 +1,9 @@
 // The corpus's run of a test of the runtime on the machine model: a job of its own beside the program's native one, which
-// compiles the program for x64 Linux, links it in memory and runs it on the model, and holds the run to what the program's
+// compiles the program for its image's target, links it in memory and runs it on the model, and holds the run to what the program's
 // directives expect, as its native run is held, or to ending in exactly the gap its model-gap directive names.
 
-// refuseModelDirectives refuses the directives of the machine model (model-gap, model-harness) of a program that is no test of
-// the runtime, which the model never runs.
 function refuseModelDirectives(mutates expect Expectation, file String)
+	if expect.modelsWindows then refuseModelDirective(expect, prefix: modelTargetPrefix, file: file)
 	if expect.modelGap.isSome() then refuseModelDirective(expect, prefix: modelGapPrefix, file: file)
 	if expect.modelHarness.isSome() then refuseModelDirective(expect, prefix: modelHarnessPrefix, file: file)
 end 'refuseModelDirectives'
@@ -13,23 +12,57 @@ function refuseModelDirective(mutates expect Expectation, prefix String, file St
 	expect.refusals.push("{file}: {prefix} is a directive of the tests of the runtime, which the machine model runs")
 end 'refuseModelDirective'
 
-// holdsModelRun is whether a test of the runtime is run on the machine model by a job of its own: one that expects to run, on a
-// target list that has x64 Linux, in a run for the host's target that runs programs and not only their behaviours, and is not
-// told to make no run on the model. The model runs the program for x64 Linux whatever the run's target is, so a run for another
-// target would only repeat the host's run of it.
-function holdsModelRun(expect Expectation, options CorpusOptions) returns bool
-	if not expect.runtimeTier or options.skipsModel or options.compilesOnly or options.behavioursOnly then return false
-	if options.target.name() != hostTarget().name() then return false
-	if expect.errors.count() > 0 or expect.refusals.count() > 0 or expect.buildCase then return false
-	return not listsTarget(expect.unsupportedTargets, target: commandline.modelTargetName)
-end 'holdsModelRun'
+enum CorpusImage
+	native
+	linux
+	windows
+
+	function modelTarget() returns String
+		return match self 'image'
+			native gives panic("test: a native job has no model target")
+			linux gives commandline.modelTargetName.clone()
+			windows gives commandline.windowsModelTarget.clone()
+		end 'image'
+	end 'modelTarget'
+
+	static function namedModel(target String) returns Option with CorpusImage
+		if target == commandline.modelTargetName then return Option.some(CorpusImage.linux)
+		if target == commandline.windowsModelTarget then return Option.some(CorpusImage.windows)
+		printError("--model takes {commandline.modelTargetName} or {commandline.windowsModelTarget}\n")
+		return Option.none
+	end 'namedModel'
+
+	function runs(expect Expectation) returns bool
+		let selected = match self 'image'
+			native gives panic("test: only a model image selects a model run")
+			linux gives true
+			windows gives expect.modelsWindows
+		end 'image'
+		return selected and corpusRunsOn(expect, target: targetOrPanic(self.modelTarget()))
+	end 'runs'
+end 'CorpusImage'
+
+typealias CorpusImages = Array with CorpusImage
+
+// All hosts build the same images. A cross run would repeat the host's model jobs.
+function modelImages(expect Expectation, options CorpusOptions) returns CorpusImages
+	var images = CorpusImages.create(0)
+	if not expect.runtimeTier or options.skipsModel or options.compilesOnly or options.behavioursOnly then return images
+	if options.target.name() != hostTarget().name() then return images
+	if expect.errors.count() > 0 or expect.refusals.count() > 0 or expect.buildCase then return images
+	for image in CorpusImage.allCases 'images'
+		if image != CorpusImage.native and image.runs(expect) then images.push(image)
+	end 'images'
+	return images
+end 'modelImages'
 
 // modelJobOf is the job at index of the run that runs a test of the runtime on the machine model, once however often --repeat runs
 // the program.
-function modelJobOf(file String, name String, expect Expectation, index Count) returns CorpusJob
+function modelJobOf(file String, name String, expect Expectation, index Count, image CorpusImage = CorpusImage.linux) returns CorpusJob
 	var modelled = expect.clone()
-	modelled.modelled = true
-	return CorpusJob.make(file.clone(), name: "{name}{modelJobSuffix}", expect: modelled, leftOut: false, byHand: false, copying: Copies.single(index))
+	modelled.image = image
+	let suffix = modelJobSuffix.clone() if image == CorpusImage.linux else " [model {image.modelTarget()}]"
+	return CorpusJob.make(file.clone(), name: "{name}{suffix}", expect: modelled, leftOut: false, byHand: false, copying: Copies.single(index))
 end 'modelJobOf'
 
 // corpusModelSeed is the seed of every run that the corpus makes on the machine model.
@@ -42,7 +75,7 @@ function corpusModelPins() returns HashPins
 	return HashPins.ofModelRun(corpusModelSeed)
 end 'corpusModelPins'
 
-// stageModelRun compiles the test of the runtime of job for x64 Linux and runs it on the machine model as the plan of ModelPlan
+// stageModelRun compiles the test of the runtime of job and runs it on the machine model as the plan of ModelPlan
 // gives, which the rerun line of its failure replays, from a compile of its own that gives the same image. It is compiled on the runtime
 // that the run made for its images and never on the build cache, whose entries hold a module's unit and not the code it was
 // made of, which the model runs.

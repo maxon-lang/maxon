@@ -1,0 +1,45 @@
+test 'looking up a known export succeeds even when calling it ends at a named gap'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let address = m.ntdllExport("NtCreateFile")
+	Expect.isFalse(m.ended())
+	Expect.isTrue(address != 0)
+	Expect.isTrue(m.ntdllExport("RtlAcquirePrivilege") != address)
+	Expect.isTrue(m.ntdllExport("DbgUiGetThreadDebugObject") != address)
+	Expect.isFalse(m.ended())
+	m.thread.running = Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtHostCall))
+	_ = m.windowsHostCall(address, args: Words.create(0))
+	Expect.contains(m.outcome().ending.text(), needle: "NtCreateFile")
+end 'looking up a known export succeeds even when calling it ends at a named gap'
+
+test 'a wait packet stays pending from its assignment to a port waiter until the call returns'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let port = m.windowsImport("CreateIoCompletionPort", args: [highestAddress, 0, 0, cIntMask] as Words)
+	let timer = m.windowsImport("CreateWaitableTimerExW", args: [0, 0, winTimerHighResolution, winTimerAllAccess] as Words)
+	Expect.equal(m.windowsExport(WindowsExport.ntCreateWaitCompletionPacket, args: [scratch, ntGenericAll, 0] as Words), expected: 0)
+	let packet = storedWord(m, address: scratch)
+	let key = 123 as Count
+	let tie = [packet, port, timer, key, 0, 0, 0, 0] as Words
+	let cancel = [packet, 1] as Words
+	let entry = scratch + windowsEntryBytes
+	let deadline = scratch + ir.wordBytes
+	let receiver = placeOf(1)
+	m.addThread(runner(firstProcessId + 1), index: receiver)
+	m.switchTo(receiver)
+	_ = m.windowsImport("GetQueuedCompletionStatusEx", args: [port, entry, 1, scratch, winInfinite, 0] as Words)
+	Expect.isTrue(m.thread.waits())
+	m.switchTo(mainThread)
+	m.storeWord(deadline, value: ir.wrapSub(0, b: 1))
+	let arm = [timer, deadline, 0, 0, 0, 0] as Words
+	Expect.equal(m.windowsImport("SetWaitableTimer", args: arm), expected: 1)
+	Expect.equal(m.windowsExport(WindowsExport.ntAssociateWaitCompletionPacket, args: tie), expected: 0)
+	m.clockMoved(winTimerUnitNanos)
+	expectAnswer(m, at: receiver as Count, answer: 1)
+	Expect.equal(m.windowsExport(WindowsExport.ntCancelWaitCompletionPacket, args: cancel), expected: ntStatusPending)
+	m.switchTo(receiver)
+	Expect.isTrue(m.tookAnswer(ir.noReg))
+	Expect.equal(storedWord(m, address: entry + windowsEntryKeyOffset), expected: key)
+	m.switchTo(mainThread)
+	Expect.equal(m.windowsExport(WindowsExport.ntCancelWaitCompletionPacket, args: cancel), expected: ntStatusCancelled)
+	Expect.equal(m.windowsExport(WindowsExport.ntAssociateWaitCompletionPacket, args: tie), expected: 0)
+	Expect.equal(m.windowsExport(WindowsExport.ntCancelWaitCompletionPacket, args: cancel), expected: 0)
+end 'a wait packet stays pending from its assignment to a port waiter until the call returns'

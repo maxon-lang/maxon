@@ -112,22 +112,25 @@ type HarnessTally
 	// figure to write where every seed of the baseline passed here, and the command that measures it where not every one ran. A
 	// run that did not pass keeps its own verdict and says nothing of the line, and a lane of one seed replays a run and judges no
 	// line.
-	function outgrown(name String, directive ModelHarness, seeds Count) returns Option with String
+	function outgrown(name String, directive ModelHarness, seeds Count, image CorpusImage = CorpusImage.linux) returns Option with String
 		if seeds == 1 or not longestPassed.isSome() then return Option.none
 		let longest = longestPassed.clone().unwrap()
 		if longest.steps <= directive.halfLimit() then return Option.none
+		let source = "the `{modelTargetPrefix} {commandline.windowsModelTarget}` line" if directive.stepsOnTarget else "its line"
 		let stated = match directive.largestSteps 'line'
-			some(steps) gives "its line says `steps {steps}`"
-			none gives "its line says no `steps`"
+			some(steps) gives "{source} says `steps {steps}`"
+			none gives "{source} says no `steps`"
 		end 'line'
 		let grown = "seed {longest.seed} took {longest.steps} steps, past half of the {directive.stepLimit()} that a run may take ({stated})"
 		let lastOfBaseline = baselineSeeds - 1
-		if baselineRan < baselineSeeds then return Option.some("{grown}; write in its line the most steps of a run over the seeds 0 to {lastOfBaseline}, the `largest` that `maxon {commandline.fuzzCommandName} {commandline.fuzzSchedulerFlag} {commandline.fuzzHarnessFlag}{name} {commandline.fuzzSeedFlag}0 {commandline.fuzzCountFlag}{baselineSeeds}` prints")
+		let selection = " {commandline.modelFlagPrefix}{image.modelTarget()}" if image != CorpusImage.linux else ""
+		if baselineRan < baselineSeeds then return Option.some("{grown}; write in {source} the most steps of a run over the seeds 0 to {lastOfBaseline}, the `largest` that `maxon {commandline.fuzzCommandName} {commandline.fuzzSchedulerFlag}{selection} {commandline.fuzzHarnessFlag}{name} {commandline.fuzzSeedFlag}0 {commandline.fuzzCountFlag}{baselineSeeds}` prints")
 		if baselinePassed < baselineRan then return Option.some("{grown}; {baselineRan - baselinePassed} of the seeds 0 to {lastOfBaseline} did not pass, so this run gives no figure for the line: see to those seeds first, and measure again")
 		var written = directive.clone()
 		written.largestSteps = Option.some(baselineSteps)
 		if longest.steps > written.halfLimit() then return Option.some("{grown}; the most over the seeds 0 to {lastOfBaseline} is {baselineSteps}, and a line that says so does not hold this run: make the harness's runs vary less")
-		return Option.some("{grown}; write `steps {baselineSteps}`, the most over the seeds 0 to {lastOfBaseline}")
+		let whereWritten = " on {source}" if directive.stepsOnTarget else ""
+		return Option.some("{grown}; write `steps {baselineSteps}`{whereWritten}, the most over the seeds 0 to {lastOfBaseline}")
 	end 'outgrown'
 
 	function failed() returns bool
@@ -231,6 +234,7 @@ end 'unrunnable'
 // BuiltHarness is a harness built for the machine model once, with what every run of it shares.
 type BuiltHarness
 	var test as ModelTest
+	var image as CorpusImage
 	var plan as ModelPlan
 	var races as model.RaceMode
 
@@ -239,14 +243,15 @@ type BuiltHarness
 	static function of(file String, options FuzzOptions) returns Option with BuiltHarness
 		var errs = diag.ErrorList.create(0)
 		var test as ModelTest
-		match consumes ModelTest.load(file, given: nativeBase(options), errs: errs) 'loaded'
+		let image = options.schedulerImage()
+		match consumes ModelTest.load(file, given: nativeBase(options), errs: errs, target: image.modelTarget()) 'loaded'
 			loaded(read) then test = read
 			broken then return unrunnable(file, why: joinErrors(errs), walkDirectory: options.record)
 			refused(reason) then return unrunnable(file, why: reason, walkDirectory: options.record)
 		end 'loaded'
 		// The calibration run is one for every seed of the harness, so the pins are those of the run and not of each seed.
 		let plan = test.planned(options.pins, runSeed: options.first, searched: true)
-		return Option.some(BuiltHarness{test: test, plan: plan, races: raceModeOf(options.listsRaces)})
+		return Option.some(BuiltHarness{test: test, image: image, plan: plan, races: raceModeOf(options.listsRaces)})
 	end 'of'
 
 	function run(seed Count) returns SeedRun
@@ -261,7 +266,7 @@ type BuiltHarness
 
 	// replay is the command that runs a seed of the harness again.
 	function replay(seed Count) returns String
-		return modelReplayCommand(test.file, pins: plan.pins, seed: Option.some(seed), races: races)
+		return modelReplayCommand(test.file, pins: plan.pins, seed: Option.some(seed), races: races, target: image.modelTarget())
 	end 'replay'
 end 'BuiltHarness'
 
@@ -285,7 +290,7 @@ type SchedulerHarness
 	function readied(mutates self, seed Count, options FuzzOptions, record LaneRecord) returns bool
 		if built.isSome() or unsearched.isSome() then return true
 		// The build makes the calibration run of the seed's plan too, so the seed's command replays an end of either.
-		let replay = modelReplayCommand(file, pins: options.pins.modelled(options.first), seed: Option.some(seed), races: raceModeOf(options.listsRaces))
+		let replay = modelReplayCommand(file, pins: options.pins.modelled(options.first), seed: Option.some(seed), races: raceModeOf(options.listsRaces), target: options.schedulerImage().modelTarget())
 		let why = record.unsearched(seed)
 		if why.isSome() 'lost'
 			unsearched = Option.some("the harness was not searched: {why.unwrap()}\nreplay: {replay}")
@@ -402,7 +407,7 @@ end 'FoundHarnesses'
 // foundHarnesses are the programs that the corpus walks below the runtime directory of tests and that carry the model-harness
 // directive, in the order of their names, which no host's spelling of a path changes. A program whose directives are refused
 // refuses them all: it may be a harness.
-function foundHarnesses(tests String) returns FoundHarnesses
+function foundHarnesses(tests String, image CorpusImage = CorpusImage.linux) returns FoundHarnesses
 	let runtimeDir = FilePath.joinedSpelling(tests, name: project.runtimeDirName)
 	var errs = diag.ErrorList.create(0)
 	var files = corpusProgramsOf(runtimeDir, root: tests, includesBenchmarks: false, errs: errs)
@@ -415,12 +420,12 @@ function foundHarnesses(tests String) returns FoundHarnesses
 		let expect = readExpectation(file, errs: errs)
 		if errs.count() > 0 then return FoundHarnesses.refused(joinErrors(errs))
 		refusals.append(expect.refusals.clone())
-		if not expect.modelHarness.isSome() then continue 'files'
+		if not expect.modelHarness.isSome() or not image.runs(expect) then continue 'files'
 		let below = match consumes project.placeBelow(file, dir: runtimeDir) 'below'
 			some(rest) gives rest
 			none gives panic("fuzz: the walk of {runtimeDir} gave {file}, which is not below it")
 		end 'below'
-		harnesses.push(SchedulerHarness.make(withoutSuffix(FilePath.toSlash(below), suffix: sourceExtension).clone(), file: file.clone(), directive: expect.modelHarness.clone().unwrap()))
+		harnesses.push(SchedulerHarness.make(withoutSuffix(FilePath.toSlash(below), suffix: sourceExtension).clone(), file: file.clone(), directive: expect.harnessFor(image == CorpusImage.windows)))
 	end 'files'
 	if not refusals.isEmpty() then return FoundHarnesses.refused(refusals.joined(separator: newlineText))
 	let fault = harnessSetFault(harnesses)
@@ -523,7 +528,7 @@ function laneHarnesses(options FuzzOptions) returns Option with SchedulerHarness
 		failsRun(options.record, why: "fuzz: {commandline.fuzzSchedulerFlag} runs the tests of the runtime of a checkout: run the compiler from a checkout that has tests")
 		return Option.none
 	end 'untested'
-	match consumes foundHarnesses(tests.unwrap()) 'found'
+	match consumes foundHarnesses(tests.unwrap(), image: options.schedulerImage()) 'found'
 		found(read) then return askedHarnesses(read, options: options)
 		refused(reason) then refusedLane(reason, walkDirectory: options.record)
 	end 'found'
@@ -611,7 +616,7 @@ function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 			some(why) then failed = printedHarnessFailure(harness.name, mark: unjudgedMark, why: why, walkDirectory: options.record)
 			none then break
 		end 'unjudged'
-		match harness.tally.outgrown(harness.name, directive: harness.directive, seeds: options.count) 'outgrown'
+		match harness.tally.outgrown(harness.name, directive: harness.directive, seeds: options.count, image: options.schedulerImage()) 'outgrown'
 			some(why) then failed = printedHarnessFailure(harness.name, mark: outgrownMark, why: why, walkDirectory: options.record)
 			none then break
 		end 'outgrown'

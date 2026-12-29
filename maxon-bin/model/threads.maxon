@@ -157,7 +157,7 @@ end 'switchIn'
 // ModelThread is a thread of the process: its registers; where it runs (pc, the address of the code it runs), what it runs and
 // at which step of a routine; the frames of the functions of the IR on its stack; what it does when it runs again; whether it can
 // run; the visible steps it has taken, and those it had taken when its slice began (Machine.ticked); and what the kernel keeps
-// of it: its id, its process, its thread pointer (fs), its mask of blocked signals, its alternate signal stack, the signals pending for it,
+// of it: its id, its process, its thread-local words, its mask of blocked signals, its alternate signal stack, the signals pending for it,
 // a bit for each, signal n's at n - 1, of which those kill sent are in userSent and those the kernel sent of its own accord in
 // kernelSent, those that the process was sent in forProcess, and those of them that the thread takes before a reader of a signalfd that waits
 // in keeps (Scheduler.takesFirst), the ids of the timers whose signals wait for it, the oldest first, with the bits of those signals, the step of its
@@ -180,7 +180,14 @@ type ModelThread
 	var state as ThreadState
 	var tid as Count
 	var process as ProcessIndex
-	var threadPointer as Count
+	var locals as ThreadLocals
+	var lastError as Count
+	var suspendCount as Count
+	var suspendAt as Count
+	var suspended as bool
+	var raisedPriority as bool
+	var windowsReserve as StackSpan
+	var stackGuarantee as Count
 	var sigmask as Count
 	var altstack as AltStack
 	var pending as Count
@@ -213,7 +220,7 @@ type ModelThread
 	var savedMask as SavedMask
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -223,6 +230,7 @@ type ModelThread
 	end 'vacant'
 
 	function runnable() returns bool
+		if suspended then return false
 		return match state 'state'
 			runnable gives not held
 			blocked(wait) gives not held and wait.sleep != Sleep.asleep
@@ -457,6 +465,7 @@ type ModelThread
 	// files that the wait held, none where it goes on, as that of a thread that was woken does till it has looked.
 	function timeUp(mutates self, now Count) returns NumberedFiles
 		if not self.sleepsOn() or not hasCome(self.deadline(), now: now) then return NumberedFiles.create(0)
+		if self.waitsInEventQueue() and self.waitCopy().on.isWindowsPort() then lastError = winWaitTimeout
 		let answer = match state 'state'
 			blocked(wait) gives wait.on.timedOut()
 			runnable or
@@ -585,7 +594,14 @@ extension Machine
 	// and the scheduler's pick where there are more.
 	function picked(mutates self) returns ThreadIndex
 		if system.threads.count() == 1 then return current
-		let runnable = runnableOf(thread, slots: system.threads, current: current)
+		var runnable = runnableOf(thread, slots: system.threads, current: current)
+		if linked.windows() and runnable.count() > system.scheduler.processors() as Count 'priorities'
+			var raised = ThreadIndexes.create(0)
+			for index in runnable 'ready'
+				if threadAt(thread, slots: system.threads, current: current, index: index).raisedPriority then raised.push(index)
+			end 'ready'
+			if raised.count() >= system.scheduler.processors() as Count then runnable = raised
+		end 'priorities'
 		if runnable.isEmpty() then return current
 		if runnable.count() == 1 then return table.itemAt(runnable, at: 0)
 		let pick = system.scheduler.pick(runnable, running: current)
@@ -717,6 +733,19 @@ extension Machine
 	function timeReached(mutates self)
 		let now = system.clock.elapsed
 		if not hasCome(system.nextDue, now: now) then return
+		if process.windows.waitables.isEmpty() 'plain'
+			self.deadlinesAt(now)
+			return
+		end 'plain'
+		// A clock jump can cross several timers. Only simultaneous signals compete by handle order.
+		while hasCome(system.nextDue, now: now) 'crossed'
+			let due = system.nextDue.clone().unwrap()
+			self.windowsTimersReached(due)
+			self.deadlinesAt(due)
+		end 'crossed'
+	end 'timeReached'
+
+	function deadlinesAt(mutates self, now Count)
 		self.waitersMoved()
 		var closed = false
 		for at in 0 upto system.threads.count() 'threads'
@@ -728,11 +757,13 @@ extension Machine
 		end 'threads'
 		if closed then self.waitersMoved()
 		self.dueMoved()
-	end 'timeReached'
+	end 'deadlinesAt'
 
 	// earliestDue is the earliest deadline of the run, with what is on its way over the loopback, none where nothing has one.
 	function earliestDue() returns Deadline
-		return earlier(earliestDeadline(thread, slots: system.threads, current: current, files: system.files), b: system.files.nextArrival())
+		let next = earlier(earliestDeadline(thread, slots: system.threads, current: current, files: system.files), b: system.files.nextArrival())
+		if process.windows.waitables.isEmpty() then return next
+		return earlier(next, b: self.windowsTimerDue())
 	end 'earliestDue'
 
 	// takeThread takes the thread at a place out of it, which holds a vacant thread until putThread gives it back.
@@ -777,15 +808,20 @@ extension Machine
 		child.regs = thread.regs.clone()
 		child.regs.setSp(argumentAt(args, at: backend.cloneStackArg))
 		child.regs.setWord(syscallResult(), value: 0)
-		child.threadPointer = argumentAt(args, at: backend.cloneTlsArg)
-		child.process = processAt
+		child.locals = ThreadLocals.atFs(argumentAt(args, at: backend.cloneTlsArg))
 		child.sigmask = thread.sigmask
 		child.nice = thread.nice
-		system.threads.push(child)
-		memory.startRacer(index)
-		system.scheduler.created(index)
+		self.addThread(child, index: index)
 		return SyscallOutcome.returned(tid)
 	end 'cloneCall'
+
+	function addThread(mutates self, consumes child ModelThread, index ThreadIndex)
+		var made = child
+		made.process = processAt
+		system.threads.push(made)
+		memory.startRacer(index)
+		system.scheduler.created(index)
+	end 'addThread'
 
 	// futexCall is futex(address, operation, value, timeout) of a wait or a wake, the process's own word or not alike.
 	function futexCall(mutates self, args Words) returns SyscallOutcome
@@ -840,7 +876,7 @@ extension Machine
 	function archPrctlCall(mutates self, args Words) returns SyscallOutcome
 		let code = argumentAt(args, at: 0)
 		if code != linuxArchSetFs then return gapOf(GapKind.unmodelled, what: "arch_prctl with the code {code}")
-		thread.threadPointer = argumentAt(args, at: 1)
+		thread.locals = ThreadLocals.atFs(argumentAt(args, at: 1))
 		return SyscallOutcome.returned(0)
 	end 'archPrctlCall'
 

@@ -79,11 +79,19 @@ export type Linked
 		return Option.some(found.clone())
 	end 'sectionAt'
 
+	export function windows() returns bool
+		return image.format == ast.ImageFormat.pe
+	end 'windows'
+
 	// segments are the segments of the image, as a loader maps them.
 	export function segments() returns LoadSegments
 		parts.requireDescribed()
-		requireElf(image)
-		return elfSegments(image.file)
+		return match image.format 'format'
+			elf gives elfSegments(image.file)
+			pe gives image.peLayout().segments(image.file, base: image.base)
+			machO or
+			wasm gives panic("link: no model loads this image format")
+		end 'format'
 	end 'segments'
 
 	// imageBytes is how long the file of the image is.
@@ -112,11 +120,14 @@ export type Linked
 		return (try image.file.slice(first, endIndex: target.sum(first, b: count)) otherwise panic("link: bytes past the file of the image")).toArray()
 	end 'fileBytes'
 
-	// start is what Linux hands the process of the image about it: where its program headers are, their count and its entry.
-	export function start() returns target.ElfStart
+	export function start() returns ImageStart
 		parts.requireDescribed()
-		requireElf(image)
-		return try target.elfStart(image.file) otherwise panic("link: the image the link made has a header past its end")
+		return match image.format 'format'
+			elf gives ImageStart.elf(try target.elfStart(image.file) otherwise panic("link: the image the link made has a header past its end"))
+			pe gives ImageStart.pe(target.sum(image.base, b: image.peLayout().entryRva))
+			machO or
+			wasm gives panic("link: no model loads this image format")
+		end 'format'
 	end 'start'
 
 	// sections are the live parts of the image, in the order of their addresses.
@@ -161,6 +172,11 @@ export type Linked
 		return addressIn(parts.depthWords, unit: unit, key: symbol)
 	end 'depthWordAddress'
 end 'Linked'
+
+export union ImageStart
+	elf(start target.ElfStart)
+	pe(entry Count)
+end 'ImageStart'
 
 // addressIn is the address that the map of the unit at place unit of the layout holds of key, none where it holds none.
 function addressIn(units Array with table.StringMap with Count, unit Count, key String) returns Option with Count
@@ -262,9 +278,8 @@ export type SegmentAccess
 	export var writable as bool
 	export var executable as bool
 
-	// of is the access of a segment whose ELF flags are flags.
-	static function of(flags Count) returns SegmentAccess
-		return SegmentAccess{readable: (flags and target.elfSegmentRead) != 0, writable: (flags and target.elfSegmentWrite) != 0, executable: (flags and target.elfSegmentExecute) != 0}
+	static function of(flags Count, read Count, write Count, execute Count) returns SegmentAccess
+		return SegmentAccess{readable: (flags and read) != 0, writable: (flags and write) != 0, executable: (flags and execute) != 0}
 	end 'of'
 end 'SegmentAccess'
 
@@ -276,9 +291,11 @@ export type LoadSegment
 	export var size as Count
 	export var access as SegmentAccess
 
-	static function make(address Count, consumes bytes ByteArray, size Count, consumes access SegmentAccess) returns LoadSegment
+	static function fromFile(file ByteArray, offset Count, held Count, address Count, size Count, consumes access SegmentAccess) returns LoadSegment
+		var bytes = ByteArray.create(0)
+		appendRange(bytes, src: file, begin: offset, finish: target.sum(offset, b: held))
 		return LoadSegment{address: address, bytes: bytes, size: size, access: access}
-	end 'make'
+	end 'fromFile'
 end 'LoadSegment'
 
 export typealias LoadSegments = Array with LoadSegment
@@ -345,10 +362,6 @@ end 'addSymbols'
 function requireSameSymbol(symbol String, other String)
 	if symbol != other then panic("link: two units name one type {symbol} and {other}")
 end 'requireSameSymbol'
-
-function requireElf(image Image)
-	if image.format != ast.ImageFormat.elf then panic("link: what a loader maps of an image that is not ELF, which no model loads")
-end 'requireElf'
 
 // describeParts are the parts of a link whose code and data are placed and patched (link), with the references of its code
 // as they were patched: a substitute's symbol is described as its own only by the map of the code's symbols (symbolMapText).

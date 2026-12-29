@@ -24,7 +24,7 @@ on:
         default: ""
         type: string
       count:
-        description: "Number of seeds of every mode that takes seeds (default: 20000, 5000 of --modules, 10000 of --concurrent, 2000 of --stacks, 5000 of --joins and 2000 of --foreign)"
+        description: "Number of seeds of every mode that takes seeds (default: 20000, 5000 of --modules, 10000 of --concurrent, 5000 of --scheduler (model-windows), 2000 of --stacks, 5000 of --joins and 2000 of --foreign)"
         required: false
         default: ""
         type: string
@@ -48,6 +48,7 @@ env:
   SEEDS_PER_NIGHT: "20000"
   MODULES_SEEDS_PER_NIGHT: "5000"
   CONCURRENT_SEEDS_PER_NIGHT: "10000"
+  SCHEDULER_WINDOWS_SEEDS_PER_NIGHT: "5000"
   STACKS_SEEDS_PER_NIGHT: "2000"
   JOINS_SEEDS_PER_NIGHT: "5000"
   FOREIGN_SEEDS_PER_NIGHT: "2000"
@@ -64,11 +65,13 @@ jobs:
       count: ${{ steps.range.outputs.count }}
       modules-count: ${{ steps.range.outputs.modules-count }}
       concurrent-count: ${{ steps.range.outputs.concurrent-count }}
+      scheduler_windows-count: ${{ steps.range.outputs.scheduler_windows-count }}
       stacks-count: ${{ steps.range.outputs.stacks-count }}
       joins-count: ${{ steps.range.outputs.joins-count }}
       foreign-count: ${{ steps.range.outputs.foreign-count }}
       created-day: ${{ steps.range.outputs.created-day }}
       lanes: ${{ steps.lanes.outputs.lanes }}
+      model-windows: ${{ steps.lanes.outputs.model-windows }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -89,6 +92,8 @@ jobs:
         run: |
           lanes="$(bin/ci targets json --columns target,runner,roles native roles=nightly-fuzz)"
           echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
+          windows="$(bin/ci targets json --columns target,runner,roles native roles=model-windows)"
+          echo "model-windows=$windows" >> "$GITHUB_OUTPUT"
       # The night is the day the run was created, not the clock's, so that a re-run after midnight UTC fuzzes the seeds its first
       # attempt did.
       - name: Range
@@ -113,18 +118,20 @@ jobs:
           esac
           modules_count=${COUNT:-$MODULES_SEEDS_PER_NIGHT}
           concurrent_count=${COUNT:-$CONCURRENT_SEEDS_PER_NIGHT}
+          scheduler_windows_count=${COUNT:-$SCHEDULER_WINDOWS_SEEDS_PER_NIGHT}
           stacks_count=${COUNT:-$STACKS_SEEDS_PER_NIGHT}
           joins_count=${COUNT:-$JOINS_SEEDS_PER_NIGHT}
           foreign_count=${COUNT:-$FOREIGN_SEEDS_PER_NIGHT}
-          echo "seeds $start to $(( start + count - 1 )) ($count seeds, $modules_count of --modules, $concurrent_count of --concurrent, $stacks_count of --stacks, $joins_count of --joins, $foreign_count of --foreign), commit $GITHUB_SHA"
+          echo "seeds $start to $(( start + count - 1 )) ($count seeds, $modules_count of --modules, $concurrent_count of --concurrent, $scheduler_windows_count of --scheduler (model-windows), $stacks_count of --stacks, $joins_count of --joins, $foreign_count of --foreign), commit $GITHUB_SHA"
           echo "start=$start" >> "$GITHUB_OUTPUT"
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "modules-count=$modules_count" >> "$GITHUB_OUTPUT"
           echo "concurrent-count=$concurrent_count" >> "$GITHUB_OUTPUT"
+          echo "scheduler_windows-count=$scheduler_windows_count" >> "$GITHUB_OUTPUT"
           echo "stacks-count=$stacks_count" >> "$GITHUB_OUTPUT"
           echo "joins-count=$joins_count" >> "$GITHUB_OUTPUT"
           echo "foreign-count=$foreign_count" >> "$GITHUB_OUTPUT"
-          echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds, $modules_count of \`--modules\`, $concurrent_count of \`--concurrent\`, $stacks_count of \`--stacks\`, $joins_count of \`--joins\`, $foreign_count of \`--foreign\`), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds, $modules_count of \`--modules\`, $concurrent_count of \`--concurrent\`, $scheduler_windows_count of \`--scheduler (model-windows)\`, $stacks_count of \`--stacks\`, $joins_count of \`--joins\`, $foreign_count of \`--foreign\`), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
 
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
@@ -610,6 +617,50 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  fuzz-scheduler-windows:
+    name: fuzz-scheduler-windows (${{ matrix.target }})
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.model-windows) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - name: Git settings
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - name: Fuzz
+        timeout-minutes: 105
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.scheduler_windows-count }}
+          FUZZ_BUDGET_SECONDS: ${{ inputs.budget-seconds < 6300 && inputs.budget-seconds || 6300 }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+          FUZZ_SHARDS: "1"
+        shell: bash
+        run: ./bin/fuzzshards "$FUZZ_COMPILER" "$START" "$COUNT" --scheduler --model=${{ matrix.target }}
+      # fuzzshards removes them as it reports: one that was itself ended, or that could not remove one, leaves them.
+      - name: Drop the shards' temporary files
+        if: failure()
+        shell: bash
+        env:
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: rm -rf "$FUZZ_OUT"/tmp[0-9]*
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-scheduler-windows-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
   fuzz-stacks:
     name: fuzz-stacks (${{ matrix.target }})
     needs: [prepare, cross-built-compiler]
@@ -741,7 +792,7 @@ jobs:
 
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, move-stacks, manual-tests, compare-alone, fuzz, fuzz-services, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-brands, fuzz-mutants, fuzz-concurrent, fuzz-scheduler, fuzz-stacks, fuzz-joins, fuzz-foreign]
+    needs: [prepare, cross-built-compiler, move-stacks, manual-tests, compare-alone, fuzz, fuzz-services, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-brands, fuzz-mutants, fuzz-concurrent, fuzz-scheduler, fuzz-scheduler-windows, fuzz-stacks, fuzz-joins, fuzz-foreign]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
