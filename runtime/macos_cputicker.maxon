@@ -5,7 +5,7 @@
 // - The ticker leaves out a thread that is in a wait of the runtime's own, which its word says (markAsleep). One in any other call is
 //   sampled as the processor time that it has used, less what its samples stand for, comes to a period (settleUse), and only while the system says
 //   that it runs. One in no call is signalled at each tick, and takes no sample where it was ready and had no processor (tickCounts).
-//   What either used while ticks were left out is lost samples (missedPeriods).
+//   What either used while ticks were left out is lost samples (missedPeriods), and so is a period whose tick gave a thread in no call no sample.
 // - A thread is held (contextTickHoldOffset) while the ticker looks at it and signals it, so that no signal and no question goes to a pthread
 //   that has ended:
 //
@@ -132,6 +132,7 @@
 						// Where a signal is on its way already the thread takes the two as one, the first, and its calls stay owed the other.
 						let free = __Raw.compareExchange(thread, offset: contextTickAtOffset, expected: unset, desired: found or tickOwed if owed else found and tickTimeMask) == unset
 						if free and owed then _ = __Raw.atomicAdd(thread, offset: contextOwedOffset, value: __Raw.wrappingSub(0, right: period as Count))
+						if not free and not owed then _ = __Raw.atomicAdd(thread, offset: contextUnsampledOffset, value: 1)
 						let refused = intResult(__Raw.callImport2("pthread_kill", arg1: __Raw.loadAcquire(thread, offset: contextThreadOffset), arg2: profileSignal))
 						if refused != 0 then runtimeFatalNumbered("a thread could not be sent SIGPROF: errno ", n: refused, rest: "")
 						_ = profileHook(tallyInside if owed else tallyOutside, first: thread, second: 1)
@@ -208,13 +209,17 @@
 
 	// tickCounts is whether the running thread, in SIGPROF's handler, has a sample to take of a signal of which the ticker said sent. None of
 	// one from before the profile began. A signal that the ticker sent it outside its calls comes at once where the thread ran, and where it was
-	// ready only as it has a processor again: then the time was another's, and is no sample. One that the ticker sent it in a call is owed to it,
+	// ready only as it has a processor again: then the time was another's, and is no sample. The signal is as late where the ticker lost its processor before
+	// it sent it, and nothing tells the two apart, so the account is told of the tick either way (missedPeriods). One that the ticker sent it in a call is owed to it,
 	// and any other sender's is not the ticker's to judge.
 	function tickCounts(context Count, sent Count, mark Count) returns bool
 		if sent == unset then return true
 		if sent <= __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileStartedOffset) then return false
 		if (sent and tickOwed) != 0 then return true
-		if __Raw.wrappingSub(monotonicNanos(), right: sent) > signalTakenNanos then return false
+		if __Raw.wrappingSub(monotonicNanos(), right: sent) > signalTakenNanos 'late'
+			_ = __Raw.atomicAdd(context, offset: contextUnsampledOffset, value: 1)
+			return false
+		end 'late'
 		_ = __Raw.atomicAdd(context, offset: contextSampledOffset, value: tickPeriod(mark) as Count)
 		return true
 	end 'tickCounts'

@@ -1,0 +1,87 @@
+// The ticker of a CPU profile on macOS signals a thread that computes at each tick, and the thread drops a signal that it takes late, since it may have
+// had no processor. The signal is as late where the system takes the ticker's processor away between its look at the thread and the signal, while the
+// thread computes on. Nobody saw then where the period went that the tick was to sample, so it is a lost sample, as for a tick that is left out: kept as
+// owed, it would be charged to a later call of the thread. The test holds the ticker there, tick after tick, and then has it ask about the thread in a call.
+//
+// Each tick that has come due takes a period that the thread is owed by then, so its calls are owed the part of a period that has gone by and less than one
+// beside it, however the system runs the two threads.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+//> the periods whose ticks gave no sample are lost: yes
+//> its calls are owed no more than a period: yes
+
+let testPath = "drops.mxcpu"
+
+let testRate = 100 as Count
+
+let testPeriod = nanosPerSecond / testRate
+
+let testTicks = 5 as Count
+
+// The processor time that the thread uses while the ticker is held: longer than a signal may take, and shorter than what is left of the period, so that no
+// tick is left out on a quiet machine. In all of them it uses some whole periods.
+let testHeldNanos = testPeriod / 4 * 3
+
+let testWork = 100 as Count
+
+let testOwedOffset = 0 as Count
+
+let testLostOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testDropped()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testDropped()
+		let words = keep(testWordsBytes)
+		ticksTallied()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		_ = lotAwaited(lotStarted(__Raw.codeAddress("testComputes"), argument: words, count: 1), count: 1)
+		var length as Count
+		_ = cpuProfileEnded(testPath, length: length)
+		let owed = __Raw.loadWord(words, offset: testOwedOffset)
+		let lost = __Raw.loadWord(words, offset: testLostOffset)
+		reportIs("the periods whose ticks gave no sample are lost", ok: lost != 0)
+		reportIs("its calls are owed no more than a period", ok: owed <= 1)
+		if lost == 0 or owed > 1 'owes'
+			print("{lost} lost, {owed} owed\n")
+			printTicks(testRate)
+		end 'owes'
+		fileRemoved(testPath)
+	end 'testDropped'
+
+	// testComputes makes no call as it waits for a tick, so the ticker finds it computing. Its stack stands, since a move is a call.
+	function testComputes(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		let scheduler = schedulerOfThread()
+		_ = schedPin()
+		stackStands()
+		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
+		for _ in 0 upto testTicks 'ticks'
+			awaitTickerHeld(scheduler, mark: testTickHeld, inCalls: false)
+			let until = __Raw.wrappingAdd(threadCpuTime(), right: testHeldNanos)
+			while threadCpuTime() < until 'held'
+				procyield(testWork)
+			end 'held'
+			testHoldsChange(scheduler, clear: testTickHeld, add: 0)
+		end 'ticks'
+		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
+		__Raw.storeRelease(words, offset: testOwedOffset, value: ticksOwedAsked(scheduler, period: testPeriod))
+		__Raw.storeRelease(words, offset: testLostOffset, value: ticksLost(__Raw.threadContext()))
+		_ = schedUnpin()
+		return 0
+	end 'testComputes'
+#endif

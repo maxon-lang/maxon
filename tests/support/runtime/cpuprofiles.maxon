@@ -212,7 +212,7 @@
 		end 'printTicks'
 
 		// ticksLost is how many samples the ticker of the last profile has counted as lost for a thread by now, where ticksTallied had it count, and
-		// ticksMissed those among them that it lost by ticks left out.
+		// ticksMissed those among them that it lost by ticks left out or that gave no sample.
 		export function ticksLost(thread Count) returns Count
 			return tallyOf(thread, column: tallyLost)
 		end 'ticksLost'
@@ -230,11 +230,13 @@
 			return 0
 		end 'tallyOf'
 
-		// ticksOwed is how many whole periods the calls of a thread are owed. The account takes a sample outside them at the ticker's next question, so until then the
-		// period that it stands for is not owed any more, though the word still has it. The two words are of one moment only while the ticker is held or
-		// has ended.
+		// ticksOwed is how many whole periods the calls of a thread are owed. The account takes a sample outside them, and a tick that gave none, at the ticker's
+		// next question, so until then the period that either stands for is not owed any more, though the word still has it. The words are of one moment only
+		// while the ticker is held or has ended.
 		export function ticksOwed(thread Count, period Count) returns Count
-			return periodsOf(leftUntil(__Raw.loadWord(thread, offset: contextOwedOffset), now: __Raw.loadAcquire(thread, offset: contextSampledOffset)), period: period)
+			let unsampled = try __Raw.loadAcquire(thread, offset: contextUnsampledOffset) * period otherwise panic("a test's ticks are few")
+			let told = __Raw.wrappingAdd(__Raw.loadAcquire(thread, offset: contextSampledOffset), right: unsampled)
+			return periodsOf(leftUntil(__Raw.loadWord(thread, offset: contextOwedOffset), now: told), period: period)
 		end 'ticksOwed'
 
 		// ticksOwedAsked is ticksOwed of the running thread, once the ticker has asked the system about it in a call.
@@ -248,15 +250,15 @@
 			return owed
 		end 'ticksOwedAsked'
 
-		// awaitTickerHeld comes back once the ticker is held, before a question about the running thread where it is held there. The thread makes calls
-		// meanwhile, since the ticker asks about one in a call.
-		export function awaitTickerHeld(scheduler Count, mark Count)
+		// awaitTickerHeld comes back once the ticker is held, and holds the running thread where it is held before a question about a thread or a signal to one.
+		// The thread makes calls meanwhile, since the ticker asks about one in a call, or none, since it signals each other one.
+		export function awaitTickerHeld(scheduler Count, mark Count, inCalls bool = true)
 			while true 'ticks'
 				if testHeld(scheduler, bits: mark) 'held'
-					if mark != testTickAskHeld or __Raw.loadAcquire(__Raw.threadContext(), offset: contextTickHoldOffset) == set then return
+					if (mark != testTickAskHeld and mark != testTickHeld) or __Raw.loadAcquire(__Raw.threadContext(), offset: contextTickHoldOffset) == set then return
 					testHoldsChange(scheduler, clear: mark, add: 0)
 				end 'held'
-				_ = threadCpuTime()
+				if inCalls then _ = threadCpuTime()
 				procyield(awaitWork)
 			end 'ticks'
 		end 'awaitTickerHeld'
