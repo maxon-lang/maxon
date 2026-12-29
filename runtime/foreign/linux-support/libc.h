@@ -23,6 +23,7 @@ typedef struct socket_address socket_address;
 typedef struct locale_object *locale;
 
 #define END_OF_FILE (-1)
+#define EINVAL 22
 #define ERANGE 34
 
 extern stream *stdin;

@@ -888,6 +888,20 @@ test 'the support archive is taken from where its routines are named, and answer
 	try Expect.equal(takenText(makingOf(requestOf(oneLink(copiesOf([chosen("x", selection: selectAny, size: 4, fill: 1), chosen("x", selection: selectAny, size: 4, fill: 1)])), functions: ["atexit", "main"], opens: true))), expected: "a(0.obj) a(1.obj) a(2.obj)")
 end 'the support archive is taken from where its routines are named, and answers for no declared function'
 
+test 'what the support archive calls of the system is the system\'s, though the type has a function of its name'
+	let names = ["__C_specific_handler", "logb"] as ast.StringList
+	var objects = [caller(["__GSHandlerCheck_SEH", "__divdc3"])] as Craftings
+	for name in names 'own'
+		objects.push(definer(name, size: 1, fill: 1))
+	end 'own'
+	let making = craftedMaking(objects)
+	try Expect.equal(making.refusal, expected: "")
+	let lines = tableLines(making.tableBytes).joined(separator: "; ")
+	for name in names 'slots'
+		Expect.contains(lines, needle: " {name}")
+	end 'slots'
+end 'what the support archive calls of the system is the system\'s, though the type has a function of its name'
+
 test 'what the support archive defines comes before the archives of the type, and a member of theirs that defines it too is refused'
 	try Expect.equal(takenText(craftedMaking([caller(["atexit"]), definer("atexit", size: 1, fill: 1)])), expected: "a(0.obj) {supportShownName}(atexit.obj)")
 	// Whether or not anything has asked for the name by then, a member that is taken for another one makes it two.
@@ -1025,12 +1039,14 @@ test 'a part past what it may take is refused with the member that asks, and bef
 	var strict = caller(["x"])
 	_ = strict.definedIn(".text", name: "x", characteristics: 0x60E00020, bytes: zeros(1))
 	try expectRefusal([strict], expected: "a(0.obj): alignment 8192 of .text")
-	// Each section leaves nearly a page empty before it.
+	// Each section leaves nearly a page empty before it, however short the file is.
 	var sparse = caller(ast.StringList.create(0))
 	for _ in 0 upto 300 'pages'
 		_ = sparse.section(".text", characteristics: 0x60D00020, bytes: zeros(1))
 	end 'pages'
-	try expectRefusal([sparse], expected: "a(0.obj): too large")
+	let making = craftedMaking([sparse])
+	try Expect.equal(making.refusal, expected: "")
+	Expect.equal(making.placed().layout.sizeOf(PartSegment.code).size, expected: 300 * 4096 + 1)
 end 'a part past what it may take is refused with the member that asks, and before any of it is made'
 
 // rowsFor is an object of functions, in code of 16 bytes each, whose unwind rows come from the last function to the first.
@@ -1056,6 +1072,14 @@ test 'the unwind rows are one table in the order of their code, and a section of
 	let making = craftedMaking([rowsFor(3)])
 	try Expect.equal(making.refusal, expected: "")
 	try checkRows(making, expected: ["1048576 1048592 2097192", "1048592 1048608 2097192", "1048608 1048624 2097192"])
+	// A row of no code comes before that of the code at its address, wherever it stood.
+	var empty = rowsFor(2)
+	let from = empty.symbol("nothing", value: 0, section: 1, class: craftedStatic, own: ByteArray.create(0))
+	let nothing = empty.section(".pdata", characteristics: craftedRows, bytes: zeros(12))
+	for at in [0 as Count, 4, 8] 'fields'
+		empty.relocate(nothing, at: at, symbol: from, relocationType: coffRelocationAddr32Nb)
+	end 'fields'
+	try checkRows(craftedMaking([empty]), expected: ["1048576 1048576 1048576", "1048576 1048592 2097192", "1048592 1048608 2097192"])
 	var short = caller(ast.StringList.create(0))
 	_ = short.section(".pdata", characteristics: craftedRows, bytes: zeros(8))
 	try expectRefusal([short], expected: "a(0.obj): misshapen .pdata")
@@ -1147,8 +1171,11 @@ function bodyDamaged(file ByteArray, mutates random table.DamageRandom, platform
 	return copy
 end 'bodyDamaged'
 
-// outgrowsFile is whether a part takes more than the bytes of the file that it is of allow, or its table another size than was
-// said before it was placed.
+// What the support archive and the link's own jumps and words add to a part at most in these tests.
+let suppliedPartBytes = 1048576 as Count
+
+// outgrowsFile is whether a part takes more than the bytes of the file that it is of allow, with what the alignment of each of its
+// sections leaves empty, or its table another size than was said before it was placed.
 function outgrowsFile(part PlacedPart, bytes Count) returns bool
 	var held = 0 as Count
 	var size = 0 as Count
@@ -1156,8 +1183,12 @@ function outgrowsFile(part PlacedPart, bytes Count) returns bool
 		held = target.sum(held, b: table.itemAt(part.segments, at: segment.ordinal as Count).count())
 		size = target.sum(size, b: part.layout.sizeOf(segment).size)
 	end 'segments'
+	var allowed = target.sum(target.product(bytes, b: 2), b: suppliedPartBytes)
+	for section in part.layout.order 'sections'
+		allowed = target.sum(allowed, b: table.predecessor(part.layout.reach.sectionAt(section).alignment))
+	end 'sections'
 	let tableBytes = partTableOf(part, owner: ownerKey, start: tableStart).count()
-	return target.sum(held, b: tableBytes) > target.sum(target.product(bytes, b: 2), b: partPaddingBytes) or size > partMostBytes or tableBytes != partTableSize(part.layout, owner: ownerKey)
+	return target.sum(held, b: tableBytes) > allowed or size > partMostBytes or tableBytes != partTableSize(part.layout, owner: ownerKey)
 end 'outgrowsFile'
 
 test 'every damaged copy of an archive makes a part or is refused, within what its bytes allow'

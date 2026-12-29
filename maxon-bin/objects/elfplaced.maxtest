@@ -444,7 +444,7 @@ test 'the table has the four lists of what runs at the start and the end, and th
 end 'the table has the four lists of what runs at the start and the end, and the routine that runs them'
 
 // framed is an object of functions of 16 bytes each, whose frames are one CIE and an FDE for each function, from the last to the
-// first, by relocations of a number. An FDE that says an address itself has 8 bytes for it.
+// first, by relocations of a number. An FDE that says an address itself has 8 bytes for it and for how much code there is.
 function framed(names ast.StringList, number Count = relocationPc32) returns ElfCrafting
 	var object = ElfCrafting.start()
 	let code = object.section(".text", flags: flagsCode, size: target.product(names.count(), b: 16))
@@ -456,10 +456,10 @@ function framed(names ast.StringList, number Count = relocationPc32) returns Elf
 	let frames = object.section(elfCallFrames, flags: flagsConstants)
 	for i in 0 upto names.count() 'entries'
 		let at = bytes.count()
-		target.pushU32(bytes, v: target.sum(addressBytes, b: 8))
+		target.pushU32(bytes, v: target.sum(target.product(addressBytes, b: 2), b: 4))
 		target.pushU32(bytes, v: target.sum(at, b: 4))
-		target.pushZeros(bytes, n: addressBytes)
-		target.pushU32(bytes, v: 16)
+		target.pushZeros(bytes, n: target.product(addressBytes, b: 2))
+		target.writeLittle(bytes, at: target.sum(target.sum(at, b: 8), b: addressBytes), width: addressBytes, value: 16)
 		referAt(object, section: frames, at: target.sum(at, b: 8), number: number, symbol: names.count() - i)
 	end 'entries'
 	setBytes(object, section: frames, bytes: bytes)
@@ -487,8 +487,25 @@ test 'the entries of call frames stand after those that they share, point back a
 	Expect.equal(making.placed().layout.frameCount(), expected: 3)
 	let absolute = bareMaking([framed(["main", "next"], number: relocation64)])
 	try Expect.equal(absolute.refusal, expected: "")
-	Expect.equal(framesText(absolute.placed()), expected: "100000 200020; 100010 20000c")
+	Expect.equal(framesText(absolute.placed()), expected: "100000 200024; 100010 20000c")
 end 'the entries of call frames stand after those that they share, point back at them and are given by the order of their code'
+
+test 'of entries of code that starts at one address the one of the most code is last, and one of none has no place among them'
+	var object = elfCaller("main", calls: ast.StringList.create(0))
+	setBytes(object, section: 1, bytes: zeros(16))
+	var bytes = words([8, 0, 0xC1E])
+	let frames = object.section(elfCallFrames, flags: flagsConstants)
+	for (i, range) in [16 as Count, 8, 0, 8].enumerated() 'entries'
+		let at = bytes.count()
+		bytes.append(words([12, target.sum(at, b: 4), 0, range]))
+		referAt(object, section: frames, at: target.sum(at, b: 8), number: relocationPc32, symbol: 1)
+	end 'entries'
+	setBytes(object, section: frames, bytes: bytes)
+	let making = bareMaking([object])
+	try Expect.equal(making.refusal, expected: "")
+	Expect.equal(framesText(making.placed()), expected: "100000 20001c; 100000 20002c; 100000 20000c")
+	Expect.equal(making.placed().layout.frameCount(), expected: 3)
+end 'of entries of code that starts at one address the one of the most code is last, and one of none has no place among them'
 
 // The sections of code of the test below, whose bytes are the same zeros of the file.
 let bulkBytes = 67108864 as Count
@@ -530,6 +547,31 @@ test 'a part for arm64 has at most the code that a branch reaches across, its ju
 	Expect.equal(codeSize(target.sum(most, b: 8), machine: target.elfMachineX64), expected: "134217736")
 end 'a part for arm64 has at most the code that a branch reaches across, its jumps counted'
 
+test 'many small symbols and sections of the strictest alignment have their places, though the file is short'
+	let count = 400 as Count
+	for isCommon in [true, false] 'forms'
+		var object = elfCaller("main", calls: ast.StringList.create(0))
+		setBytes(object, section: 1, bytes: zeros(target.product(count, b: 8)))
+		for i in 0 upto count 'small'
+			var symbol = CraftedElfSymbol.make("small{i}", binding: elfSymbolGlobal, section: elfSectionCommon, value: 4096, size: 1)
+			if not isCommon 'section'
+				let own = object.section(".data.small{i}", flags: flagsData, size: 1)
+				var held = table.itemAt(object.sections, at: table.predecessor(own)).clone()
+				held.alignment = 4096
+				table.setItemAt(object.sections, at: table.predecessor(own), value: held)
+				symbol = CraftedElfSymbol.make("small{i}", binding: elfSymbolGlobal, section: own)
+			end 'section'
+			let small = object.symbol(symbol)
+			referAt(object, section: 1, at: target.product(i, b: 8), number: relocationPc32, symbol: small)
+		end 'small'
+		let making = bareMaking([object])
+		try Expect.equal(making.refusal, expected: "")
+		let data = making.placed().layout.sizeOf(PartSegment.data).clone()
+		Expect.equal(data.size, expected: 399 * 4096 + 1)
+		Expect.equal(data.held, expected: 0 if isCommon else 399 * 4096 + 1)
+	end 'forms'
+end 'many small symbols and sections of the strictest alignment have their places, though the file is short'
+
 // needing is an object whose main asks for a symbol, which may be of the object's second section.
 function needing(consumes symbol CraftedElfSymbol, consumes section CraftedElfSection) returns ElfCrafting
 	var object = askingBy(relocationPc32, symbol: symbol)
@@ -549,13 +591,15 @@ test 'a size or an alignment up to the greatest that a file can say ends in a re
 		zeros.alignment = alignment
 		Expect.equal(bareMaking([needing(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 2), section: zeros)]).refusal, expected: "a(0.obj): {said}{"" if said == "too large" else ".bss"}")
 	end 'sizes'
-	// Two that fit alone and not together.
-	let half = target.sum(partMostBytes / 2, b: 1)
-	var two = needing(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 2), section: CraftedElfSection.zeros(".bss", flags: flagsData, size: half))
-	let y = two.symbol(CraftedElfSymbol.make("y", binding: elfSymbolGlobal, section: elfSectionCommon, value: 1, size: half))
-	setBytes(two, section: 1, bytes: zeros(16))
-	referAt(two, section: 1, at: 8, number: relocationPc32, symbol: y)
-	Expect.equal(bareMaking([two]).refusal, expected: "a(0.obj): too large")
+	// Two that fit alone, and together to the byte: main takes 16, and 4095 lie empty between them.
+	let half = partMostBytes / 2
+	for (more, said) in [(0 as Count, ""), (1, "a(0.obj): too large")] 'together'
+		var two = needing(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 2), section: CraftedElfSection.zeros(".bss", flags: flagsData, size: target.sum(half, b: 1)))
+		let y = two.symbol(CraftedElfSymbol.make("y", binding: elfSymbolGlobal, section: elfSectionCommon, value: 4096, size: target.sum(half - 4096 - 16, b: more)))
+		setBytes(two, section: 1, bytes: zeros(16))
+		referAt(two, section: 1, at: 8, number: relocationPc32, symbol: y)
+		Expect.equal(bareMaking([two]).refusal, expected: said)
+	end 'together'
 end 'a size or an alignment up to the greatest that a file can say ends in a refusal, before any memory is taken'
 
 // FiledSpan is the bytes of a section of a file that one section of a part has: of call frames each entry is one.

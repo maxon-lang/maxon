@@ -11,6 +11,12 @@ let frameKindAt = 4 as Count
 // An FDE goes on with the address of its code.
 let frameCodeAt = 8 as Count
 
+// frameRangeAt is where an FDE says how many bytes of code it describes, in a field as wide as that of the code's address, for
+// which the FDE has a relocation of a kind.
+function frameRangeAt(address RelocationKind) returns Count
+	return target.sum(frameCodeAt, b: address.width() as Count)
+end 'frameRangeAt'
+
 // Entries are whole words and lie side by side: a gap of zeros would read as their end.
 let frameAlignment = 4 as Count
 
@@ -53,7 +59,8 @@ typealias VoidedPlaces = table.IntMap with bool
 
 // addCallFrames cuts a section of call frames and adds what it makes to the parts of its object. The section's relocations come
 // in the order of their places, and no two share a byte. An FDE whose code address is voided is of code that a linker which joined
-// objects has dropped, and is left out.
+// objects has dropped, and is left out. So is one of no bytes, a function of no code: its address is that of the code after it, whose
+// own FDE an unwinder would miss for it.
 function addCallFrames(file ByteArray, section String, contents target.FileSpan, relocations Relocations, voided VoidedPlaces, mutates parts ObjectParts, mutates steps StepBudget) throws target.FieldError
 	let frames = FrameSection.make(section, contents: contents)
 	// The symbol of each CIE by the CIE's offset.
@@ -82,6 +89,7 @@ function addCallFrames(file ByteArray, section String, contents target.FileSpan,
 		let symbol = try shared.get(from) otherwise throw noSharedFrame(frame, what: frames.what)
 		let isRelocated = frame.relocations.count() > 0 and table.itemAt(frame.relocations, at: 0).at as Count == frameCodeAt
 		if not isRelocated and voided.has(target.sum(start, b: frameCodeAt)) then continue 'entries'
+		if isRelocated and (try describesNothing(file, frame: frame, what: frames.what)) then continue 'entries'
 		if not addCodeFrame(parts, frames: frames, frame: frame, shared: symbol) 'unbound'
 			parts.refuse(MemberRefusal.unboundFrame(section.clone(), at: start))
 			return
@@ -89,6 +97,17 @@ function addCallFrames(file ByteArray, section String, contents target.FileSpan,
 	end 'entries'
 	if taken < relocations.count() then throw strayRelocation(contents.start, what: frames.what)
 end 'addCallFrames'
+
+// describesNothing is whether an FDE with a relocated address is of no code. A range that a relocation writes is known to no
+// reader of the object, so such an entry stays.
+function describesNothing(file ByteArray, frame FrameRecord, what String) returns bool throws target.FieldError
+	let address = table.itemAt(frame.relocations, at: 0).kind.clone()
+	let at = frameRangeAt(address)
+	let range = try littleWithin(file, span: frame.span, at: at, width: address.width(), what: what)
+	if range != 0 then return false
+	let isWritten = frame.relocations.count() > 1 and table.itemAt(frame.relocations, at: 1).at as Count < target.sum(at, b: address.width() as Count)
+	return not isWritten
+end 'describesNothing'
 
 function frameAt(file ByteArray, frames FrameSection, at Count) returns FrameRecord throws target.FieldError
 	let length = try littleWithin(file, span: frames.contents, at: at, width: frameLengthWidth, what: frames.what)

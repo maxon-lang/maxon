@@ -19,6 +19,8 @@ let relocationLow = 277 as Count
 
 let relocationCall = 283 as Count
 
+let relocationWordPage = 311 as Count
+
 // The bytes that each reference of a crafted object has to itself.
 let referenceRoom = 8 as Count
 
@@ -339,6 +341,15 @@ function elfFactCases() returns Array with ElfFactCase
 	return all
 end 'elfFactCases'
 
+// unfollowed are the live sections of the support archive whose references the selection did not ask for, and so may lack.
+function unfollowed(reach PartReach) returns String
+	var texts = ast.StringList.create(0)
+	for number in reach.sections 'sections'
+		if isOfSupportArchive(reach, member: reach.memberHolding(number)) and not reach.selection.names.followed.has(number) then texts.push("{placeOfSection(reach, number: number).text()} {reach.sectionAt(number).name}")
+	end 'sections'
+	return texts.joined(separator: "; ")
+end 'unfollowed'
+
 function checkElfCase(facts ast.StringList, machine Count) throws TestFailure
 	let reaching = reachingOf(elfCaseRequest(facts, machine: machine))
 	try Expect.equal(reaching.refusal, expected: "")
@@ -357,6 +368,7 @@ function checkElfCase(facts ast.StringList, machine Count) throws TestFailure
 	end 'facts'
 	try Expect.equal(differences(taking, received: taken), expected: "")
 	try Expect.equal(differences(holding, received: partLines(reaching.part())), expected: "")
+	try Expect.equal(unfollowed(reaching.part()), expected: "")
 end 'checkElfCase'
 
 test 'a part of ELF objects takes the members, sections and call frames that ld.lld does, and its references lead where they do there'
@@ -678,17 +690,107 @@ test 'the support archive gives a part the functions that it reaches and no othe
 	end 'machines'
 end 'the support archive gives a part the functions that it reaches and no other of their members'
 
-test 'what only a dead function of the support archive asks for is neither taken nor missing'
+// suppliedLeads are what the references of a function of the support archive lead to in a part, those of its own strings left out.
+function suppliedLeads(reaching Reaching, name String) returns String
+	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	var texts = ast.StringList.create(0)
+	for number in reaching.part().sections 'sections'
+		if reaching.part().sectionAt(number).name != ".text.{name}" or not isOfSupportArchive(reaching.part(), member: reaching.part().memberHolding(number)) then continue 'sections'
+		for relocation in reaching.part().sectionAt(number).relocations 'relocations'
+			let leads = leadText(reaching.part(), leads: knownTarget(reaching.part(), m: table.itemAt(reaching.part().selection.names.memberOf, at: number), relocation: relocation), named: referenceName(reaching.part(), section: number, relocation: relocation))
+			if not leads.startsWith("support .") then texts.push(leads)
+		end 'relocations'
+	end 'sections'
+	return texts.joined(separator: "; ")
+end 'suppliedLeads'
+
+test 'the support archive calls the system and its own functions, and never those of a library that have their names'
 	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
 		let call = callOf(machine)
-		// The type's own archive has a function that a dead one of the member calls, and asks there for what nobody has.
-		let own = [elfCaller("main", calls: ["__memcpy_chk"], number: call), elfCaller("wmemset", calls: ["nobody"], number: call), elfDefiner(["memcpy"])] as ElfCraftings
-		Expect.equal(ownMembers(elfReaching(own, machine: machine)), expected: "a(0.obj) a(2.obj)")
-		var live = own.clone()
-		try live.set(0, value: elfCaller("main", calls: ["__wmemset_chk"], number: call)) otherwise panic("elf part test: no first object")
-		Expect.equal(ownMembers(elfReaching(live, machine: machine)), expected: "1 missing: nobody by a(1.obj)")
+		// An old project's vsnprintf over a vsprintf that the C library's headers check.
+		let formats = [elfCaller("main", calls: ["vsnprintf"], number: call), elfCaller("vsnprintf", calls: ["__vsprintf_chk"], number: call)] as ElfCraftings
+		let formatted = elfReaching(formats, machine: machine)
+		Expect.equal(leadsFrom(formatted), expected: "at 0.obj 1 0 in 1.obj 1 +0; at 1.obj 1 0 support __vsprintf_chk")
+		Expect.equal(suppliedLeads(formatted, name: "__vsprintf_chk"), expected: "jump vsprintf; jump vsnprintf; support __maxon_past_end")
+		Expect.equal(slotText(formatted, name: "vsnprintf"), expected: "vsnprintf of libc.so.6 called")
+		// A function of the project's own that has the name of one of C's.
+		let reads = [elfCaller("main", calls: ["__read_chk", "read"], number: call), elfDefiner(["read"])] as ElfCraftings
+		let own = elfReaching(reads, machine: machine)
+		Expect.equal(leadsFrom(own), expected: "at 0.obj 1 0 support __read_chk; at 0.obj 1 8 in 1.obj 1 +0")
+		Expect.equal(suppliedLeads(own, name: "__read_chk"), expected: "jump read; support __maxon_past_end")
+		// One that the system's list lacks is the support archive's own, and the project's is asked for by nobody.
+		Expect.equal(ownMembers(elfReaching([elfCaller("main", calls: ["__strlcpy_chk"], number: call), elfDefiner(["strlcpy"])], machine: machine)), expected: "a(0.obj)")
+		let both = elfReaching([elfCaller("main", calls: ["__strlcpy_chk", "strlcpy"], number: call), elfDefiner(["strlcpy"])], machine: machine)
+		Expect.equal(leadsFrom(both), expected: "at 0.obj 1 0 support __strlcpy_chk; at 0.obj 1 8 in 1.obj 1 +0")
+		Expect.equal(suppliedLeads(both, name: "__strlcpy_chk"), expected: "support strlcpy; support __maxon_past_end")
+		// The name is the project's alone, and still C's to the support archive.
+		var hidden = elfCaller("main", calls: ["__read_chk"], number: call)
+		let code = hidden.section(".text.read", flags: flagsCode)
+		_ = hidden.symbol(CraftedElfSymbol.make("read", binding: elfSymbolGlobal, section: code, visibility: elfVisibilityHidden))
+		let inner = elfReaching([hidden], machine: machine)
+		Expect.equal(suppliedLeads(inner, name: "__read_chk"), expected: "jump read; support __maxon_past_end")
+		Expect.equal(slotText(inner, name: "read"), expected: "read of libc.so.6 called")
 	end 'machines'
-end 'what only a dead function of the support archive asks for is neither taken nor missing'
+end 'the support archive calls the system and its own functions, and never those of a library that have their names'
+
+// askingForAll is an object whose main asks for each of names by the word that holds its address.
+function askingForAll(names ast.StringList, binding Count, machine Count) returns ElfCrafting
+	var object = ElfCrafting.start()
+	let code = object.section(".text", flags: flagsCode, size: target.product(table.successor(names.count()), b: referenceRoom))
+	_ = object.defined("main", section: code)
+	for name in names 'names'
+		let asked = object.wanted(name, binding: binding)
+		object.refer(code, number: relocationGot if machine == target.elfMachineX64 else relocationWordPage, symbol: asked)
+	end 'names'
+	return object
+end 'askingForAll'
+
+test 'every name of the lists has one answer, asked for weakly or not, whatever the type names'
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		let lists = linuxList(elfArchName(machine))
+		var libraries = ast.StringList.create(0)
+		var bound = ast.StringList.create(0)
+		for part in lists.binding 'binding'
+			libraries.push(part.library.clone())
+			for listed in part.names 'names'
+				bound.push(listed.name.clone())
+			end 'names'
+		end 'binding'
+		let strong = elfReaching([askingForAll(bound, binding: elfSymbolGlobal, machine: machine)], machine: machine)
+		try Expect.equal(strong.refusal, expected: "")
+		var others = 0 as Count
+		for part in lists.glibcOnly 'others'
+			var names = ast.StringList.create(0)
+			for listed in part.names 'names'
+				names.push(listed.name.clone())
+			end 'names'
+			others = target.sum(others, b: names.count())
+			// The open looks for one in a library that it binds, and in no other.
+			let isLookedFor = libraries.contains(part.library)
+			let weakly = elfReaching([askingForAll(names, binding: elfSymbolWeak, machine: machine)], machine: machine)
+			try Expect.equal(weakly.refusal, expected: "")
+			let opened = elfReaching([askingForAll(names, binding: elfSymbolWeak, machine: machine)], opens: true, machine: machine)
+			try Expect.equal(opened.refusal, expected: "")
+			var lookedFor = 0 as Count
+			for name in names 'names'
+				if slotText(weakly, name: name) == ("{name} of {part.library} optional" if isLookedFor else "no {name}") and slotText(opened, name: name) == "{name} of own optional" then lookedFor = table.successor(lookedFor)
+			end 'names'
+			Expect.equal("{part.library}: {lookedFor}", expected: "{part.library}: {names.count()}")
+			let refused = elfReaching([askingForAll(names, binding: elfSymbolGlobal, machine: machine)], machine: machine)
+			Expect.equal(refused.refusal.startsWith("{names.count()} missing: "), expected: true, message: "{part.library}: {table.shownText(refused.refusal, most: 200)}")
+		end 'others'
+		Expect.equal(others > 0, expected: true)
+	end 'machines'
+end 'every name of the lists has one answer, asked for weakly or not, whatever the type names'
+
+test 'nothing that a function of the support archive asks for is taken of the type\'s archives, or missing from them'
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		for name in ["__memcpy_chk", "__wmemset_chk"] as ast.StringList 'names'
+			let own = [elfCaller("main", calls: [name.clone()], number: callOf(machine)), elfCaller("wmemset", calls: ["nobody"], number: callOf(machine)), elfDefiner(["memcpy"])] as ElfCraftings
+			Expect.equal(ownMembers(elfReaching(own, machine: machine)), expected: "a(0.obj)")
+		end 'names'
+	end 'machines'
+end 'nothing that a function of the support archive asks for is taken of the type\'s archives, or missing from them'
 
 test 'each function of the support archive finds what it calls'
 	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
@@ -700,7 +802,8 @@ test 'each function of the support archive finds what it calls'
 		for name in names 'names'
 			let caller = elfLink("a", objects: [elfCaller("main", calls: [name.clone()], number: callOf(machine))], machine: machine)
 			let reaching = reachingOf(PartRequest.make(["main"], own: [caller], support: support.clone(), system: system.clone(), opensLibraries: false, platform: platformOf(machine)))
-			if not reaching.reach.isSome() then lacking.push("{name}: {reaching.refusal}")
+			let wrong = unfollowed(reaching.part()) if reaching.reach.isSome() else reaching.refusal.clone()
+			if wrong != "" then lacking.push("{name}: {wrong}")
 		end 'names'
 		Expect.equal(lacking.joined(separator: "; "), expected: "")
 	end 'machines'

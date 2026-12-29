@@ -3,7 +3,7 @@
 // does and have a section of call frames whole, which the model cuts: a model is put back in that shape to be held to them.
 
 // Every archive of both processors, and those of one alone, each with its facts.
-let elfArchivesOfBoth = ["asm", "atomics", "comdat", "common", "ctors", "debug", "direct", "fortify", "fpic", "frames", "glue", "ifunc", "int128", "large", "legacy", "lto_gcc", "lto_llvm", "missing", "nopic", "noplt", "old_ctors", "refused", "sets", "starts", "strings", "tls", "trampoline", "weak"]
+let elfArchivesOfBoth = ["asm", "atomics", "comdat", "common", "ctors", "debug", "direct", "fortify", "fpic", "frames", "glue", "ifunc", "int128", "large", "legacy", "lto_gcc", "lto_llvm", "missing", "nopic", "noplt", "old_ctors", "refused", "sets", "starts", "strings", "tls", "trampoline", "unreachable", "weak"]
 
 let elfArchivesOfX64 = ["large_pic", "medium"]
 
@@ -45,14 +45,16 @@ function sortLines(mutates lines ast.StringList)
 end 'sortLines'
 
 // FactNames are what the facts of a member say elsewhere that the reading of a relocation needs: the names that are weak,
-// by whether they are defined, and the places of the FDEs' code addresses, each with its section's number.
+// by whether they are defined, and the places of the FDEs' code addresses, each with its section's number, those of FDEs of no code,
+// which the model has nothing of, apart.
 type FactNames
 	var weakUndefined as table.StringMap with bool
 	var weakDefined as table.StringMap with bool
 	var codeAddresses as table.StringMap with bool
+	var emptyAddresses as table.StringMap with bool
 
 	static function of(lines ast.StringList) returns FactNames
-		var names = FactNames{weakUndefined: table.StringMap.new() as table.StringMap with bool, weakDefined: table.StringMap.new() as table.StringMap with bool, codeAddresses: table.StringMap.new() as table.StringMap with bool}
+		var names = FactNames{weakUndefined: table.StringMap.new() as table.StringMap with bool, weakDefined: table.StringMap.new() as table.StringMap with bool, codeAddresses: table.StringMap.new() as table.StringMap with bool, emptyAddresses: table.StringMap.new() as table.StringMap with bool}
 		var section = ""
 		for line in lines 'lines'
 			let words = line.split(" ")
@@ -61,7 +63,9 @@ type FactNames
 				section = table.itemAt(words, at: 1).clone()
 			end 'section' else if first == "entry" and table.itemAt(words, at: 1) == "fde" 'fde'
 				names.codeAddresses.insert("{section}:{target.sum(decimal(table.itemAt(words, at: 3)), b: frameCodeAt)}", value: true)
-			end 'fde' else if first == "symbol" 'symbol'
+			end 'fde' else if first == "entry" and table.itemAt(words, at: 1) == "emptyFde" 'emptyFde'
+				names.emptyAddresses.insert("{section}:{target.sum(decimal(table.itemAt(words, at: 3)), b: frameCodeAt)}", value: true)
+			end 'emptyFde' else if first == "symbol" 'symbol'
 				let binding = table.itemAt(words, at: 2)
 				if binding == "weakUndefined" then names.weakUndefined.insert(table.itemAt(words, at: 1).clone(), value: true)
 				if binding == "weak" then names.weakDefined.insert("{table.itemAt(words, at: 1)}@{table.itemAt(words, at: 3)}", value: true)
@@ -175,12 +179,14 @@ function expectedElfLines(facts ast.StringList) returns ast.StringList
 			// A relocation that asks for nothing is none of the model's.
 			if table.itemAt(words, at: 2).endsWith("_NONE") then continue 'facts'
 			let at = table.itemAt(words, at: 1)
+			if names.emptyAddresses.has("{section}:{at}") then continue 'facts'
 			let (kind, route, past) = saidRelocationOf(table.itemAt(words, at: 2))
 			let said = try FullRangeInt.fromString(table.itemAt(words, at: 4)) otherwise panic("elf facts: an addend that is no number")
 			let addend = try said + past otherwise panic("elf facts: an addend past its range")
 			let to = expectedTargetOf(table.itemAt(words, at: 3), names: names, isCodeAddress: names.codeAddresses.has("{section}:{at}"))
 			lines.push("reloc {at} {kind} {to} {addend} {route}")
 		end 'relocation' else if first == "entry" 'entry'
+			if table.itemAt(words, at: 1) == "emptyFde" then continue 'facts'
 			lines.push(line.clone() if table.itemAt(words, at: 1) == "cie" else expectedFdeOf(words, names: names))
 		end 'entry' else if first == "symbol" 'symbol'
 			lines.push(expectedSymbolOf(words))

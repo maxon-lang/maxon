@@ -113,12 +113,14 @@ export type PartReach
 		return reach
 	end 'of'
 
-	// gatherSets puts each section that is not dropped in the set of its name. No name of COFF's asks for one.
+	// gatherSets puts each section that is not dropped in the set of its name. No name of COFF's asks for one, and
+	// the support archive's are in none, since that gives what is referred to alone.
 	function gatherSets(mutates self)
 		if not selection.request.image.isElf then return
 		for number in 0 upto live.count() 'sections'
 			let section = self.sectionAt(number)
-			if table.itemAt(selection.names.dropped, at: number) or not isCarried(section.kind) or not isCIdentifier(section.name) then continue 'sections'
+			let isSupplied = selection.request.givesReachedAlone(self.memberHolding(number).archive)
+			if isSupplied or table.itemAt(selection.names.dropped, at: number) or not isCarried(section.kind) or not isCIdentifier(section.name) then continue 'sections'
 			let name = section.name.clone()
 			if not setAt.has(name) 'fresh'
 				setAt.insert(name.clone(), value: linkSets.count())
@@ -145,8 +147,8 @@ export type PartReach
 		if not slotAt.has(name) 'fresh'
 			slotAt.insert(name, value: slots.count())
 			let asked = selection.names.at(name)
-			let optional = asked.isAskedWeakly() and not selection.request.isSystems(asked)
-			slots.push(ImportSlot.make(asked.text.clone(), library: selection.request.libraryOf(asked), optional: optional))
+			let place = selection.request.importPlaceOf(asked).unwrap()
+			slots.push(ImportSlot.make(asked.text.clone(), library: place.library.clone(), optional: place.optional))
 		end 'fresh'
 		if not called then return
 		let at = try slotAt.get(name) otherwise panic("objects: a slot that the map does not give")
@@ -417,7 +419,7 @@ function stepFrom(reach PartReach, name Count) returns ResolveStep
 	end 'home'
 	if asked.fallback.isSome() 'weak'
 		if system and asked.searched and not asked.aliased then return ResolveStep.ends(LinkTarget.imported(name))
-		return stepToSymbol(reach.selection, symbol: asked.fallback.clone().unwrap())
+		return stepToFallback(reach.selection, symbol: asked.fallback.clone().unwrap())
 	end 'weak'
 	if asked.pointerTo.isSome() 'pointer'
 		let to = asked.pointerTo.clone().unwrap()
@@ -432,7 +434,7 @@ function stepFrom(reach PartReach, name Count) returns ResolveStep
 		let other = reach.selection.names.at(said)
 		if other.isDefined() or other.fallback.isSome() or reach.selection.request.isSystems(other) then return ResolveStep.goes(said)
 	end 'alternate'
-	if reach.selection.request.mayBeImported(asked) then return ResolveStep.ends(LinkTarget.imported(name))
+	if reach.selection.request.importOf(asked).isSome() then return ResolveStep.ends(LinkTarget.imported(name))
 	return ResolveStep.ends(targetOfNobody(asked, name: name))
 end 'stepFrom'
 
@@ -466,8 +468,17 @@ function setTarget(reach PartReach, name Count, asked SetEnd) returns LinkTarget
 	return LinkTarget.setStop(set) if asked.isStop else LinkTarget.setStart(set)
 end 'setTarget'
 
-// stepToSymbol is where a symbol of a member leads, by its name where the link sees it.
+// stepToSymbol is where a symbol leads that a section of its member refers to.
 function stepToSymbol(selection PartSelection, symbol Count) returns ResolveStep
+	return match meaningOf(selection.request, members: selection.members, names: selection.names, symbol: symbol) 'meaning'
+		placed(at) gives ResolveStep.ends(targetOfSymbol(selection, symbol: at))
+		systems(name) gives ResolveStep.ends(LinkTarget.imported(name))
+		named(name) gives ResolveStep.goes(name)
+	end 'meaning'
+end 'stepToSymbol'
+
+// stepToFallback is where a symbol leads that a weak external falls back to, by its name where the link sees it.
+function stepToFallback(selection PartSelection, symbol Count) returns ResolveStep
 	let member = table.itemAt(selection.members, at: table.pairFirst(symbol))
 	return match symbolAt(selection.members, pair: symbol).binding 'binding'
 		local or
@@ -479,7 +490,7 @@ function stepToSymbol(selection PartSelection, symbol Count) returns ResolveStep
 		undefined or
 		pointer gives ResolveStep.goes(table.itemAt(member.names, at: table.pairValue(symbol)))
 	end 'binding'
-end 'stepToSymbol'
+end 'stepToFallback'
 
 // targetOfSymbol is where a symbol that its own member places stands.
 function targetOfSymbol(selection PartSelection, symbol Count) returns LinkTarget
@@ -559,17 +570,10 @@ end 'itselfOf'
 // followSection reaches what a section refers to, and the sections that live with it.
 function followSection(mutates reach PartReach, section Count) throws PartRefusal
 	let m = table.itemAt(reach.selection.names.memberOf, at: section)
-	let first = reach.memberHolding(section).firstSection
-	let own = try section - first otherwise panic("objects: a section before its member's first")
 	try checkShape(reach, section: section)
-	var children = table.Places.create(0)
-	for i in reach.memberHolding(section).children.rowStart(own) upto reach.memberHolding(section).children.rowEnd(own) 'children'
-		children.push(reach.memberHolding(section).children.entryAt(i))
-	end 'children'
-	for child in children 'marked'
-		let number = target.sum(first, b: child)
+	for number in reach.memberHolding(section).broughtBy(section) 'brought'
 		if isCarried(reach.sectionAt(number).kind) then reach.markSection(number)
-	end 'marked'
+	end 'brought'
 	for i in 0 upto reach.sectionAt(section).relocations.count() 'relocations'
 		let relocation = table.itemAt(reach.sectionAt(section).relocations, at: i).clone()
 		let leads = try referenceTarget(reach, m: m, relocation: relocation)

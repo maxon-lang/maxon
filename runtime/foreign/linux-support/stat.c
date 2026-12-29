@@ -1,12 +1,11 @@
 /* The functions that glibc has had in a dynamic library since 2.33 alone. The kernel's struct stat is C's on both
  * processors, and a file's offset has 64 bits, so each name with 64 is the same function. */
 
-#include "supplied.h"
+#include "libc.h"
 
 struct stat;
 
 extern long syscall(long number, ...);
-extern int *__errno_location(void);
 
 #if defined(__x86_64__)
 #define SYS_fstat 5
@@ -22,8 +21,6 @@ extern int *__errno_location(void);
 
 #define AT_FDCWD (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100
-
-#define EINVAL 22
 
 /* The kernel takes a device of 32 bits, and would drop the rest of C's 64 in silence. */
 #define DEVICE_MAXIMUM 0xFFFFFFFFUL

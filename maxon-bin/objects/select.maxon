@@ -38,6 +38,17 @@ type PartTarget
 	end 'of'
 end 'PartTarget'
 
+// ImportPlace is where the open looks for a name: the place of a library among the system's, none for the type's own, and whether
+// the open goes on without it.
+type ImportPlace
+	var library as Option with Count
+	var optional as bool
+
+	static function make(consumes library Option with Count, optional bool) returns ImportPlace
+		return ImportPlace{library: library, optional: optional}
+	end 'make'
+end 'ImportPlace'
+
 // PartRequest is what a part is made from: the C functions that the type declares, its archives in its order with the
 // support archive after them, the system's names, whether the type names dynamic libraries too, in which its open looks
 // for the names that nobody here has, and the image that the part is for.
@@ -102,30 +113,29 @@ export type PartRequest
 		return system.has(name.text) and self.mayLeave(name)
 	end 'isSystems'
 
-	// mayBeImported is whether the open looks for a name that nobody here has: in the type's own libraries, or, for one that is
-	// asked for weakly, in the system's, some versions of which have it.
-	function mayBeImported(name LinkName) returns bool
-		return self.mayLeave(name) and (opensLibraries or (name.isAskedWeakly() and system.glibcLibraryOf(name.text).isSome()))
-	end 'mayBeImported'
+	// importOf is where the open looks for a name that nobody here has, none where it does not.
+	function importOf(name LinkName) returns Option with ImportPlace
+		return self.importPlaceOf(name) if self.mayLeave(name) else Option.none
+	end 'importOf'
+
+	// importPlaceOf is importOf for a name that may leave the part, as any does that the support archive asks the system for.
+	function importPlaceOf(name LinkName) returns Option with ImportPlace
+		let isWeak = name.isAskedWeakly()
+		var own = Option.none as Option with ImportPlace
+		if opensLibraries then own = Option.some(ImportPlace.make(Option.none, optional: isWeak))
+		return match system.answerFor(name.text) 'answer'
+			bound(place) gives Option.some(ImportPlace.make(Option.some(place.library), optional: false))
+			sometimes(library) gives own if opensLibraries or not isWeak else Option.some(ImportPlace.make(Option.some(library), optional: true))
+			elsewhere or
+			unlisted gives own
+		end 'answer'
+	end 'importPlaceOf'
 
 	// mayLeave is whether a library outside the part may have a name: none has one that is the part's alone, or a name of ELF's
 	// with its version in it.
 	function mayLeave(name LinkName) returns bool
 		return not (name.isInner or (image.isElf and name.text.contains(elfVersionMark)))
 	end 'mayLeave'
-
-	// libraryOf is the place among the system's of the library in which the open looks for a name that is imported, none for the
-	// type's own libraries.
-	function libraryOf(name LinkName) returns Option with Count
-		let listed = system.placeOf(name.text)
-		if listed.isSome() then return Option.some(listed.unwrap().library)
-		if opensLibraries then return Option.none
-		let library = system.glibcLibraryOf(name.text).unwrap()
-		for (at, known) in system.libraries.enumerated() 'libraries'
-			if known == library then return Option.some(at as Count)
-		end 'libraries'
-		panic("objects: a library of the system's that no name is bound to")
-	end 'libraryOf'
 end 'PartRequest'
 
 // MemberPlace names a member of an archive.
@@ -259,6 +269,16 @@ type LinkMember
 		symbolsIn.build(sections, targets: symbols, nodes: model.sections.count())
 		return LinkMember{archive: archive, at: at, model: model, firstSection: firstSection, names: names, grouped: grouped, children: children, symbolsIn: symbolsIn}
 	end 'make'
+
+	// broughtBy are the link's numbers of the sections that live where one of the member's does, whatever refers to them.
+	function broughtBy(number Count) returns table.Places
+		let own = try number - firstSection otherwise panic("objects: a section before its member's first")
+		var brought = table.Places.create(0)
+		for i in children.rowStart(own) upto children.rowEnd(own) 'children'
+			brought.push(target.sum(firstSection, b: children.entryAt(i)))
+		end 'children'
+		return brought
+	end 'broughtBy'
 end 'LinkMember'
 
 typealias LinkMembers = Array with LinkMember
@@ -267,6 +287,54 @@ function memberPlaceOf(archives LinkArchives, member LinkMember) returns MemberP
 	let holder = table.itemAt(archives, at: member.archive)
 	return MemberPlace.make(holder.name.clone(), member: holder.archive.memberName(member.at))
 end 'memberPlaceOf'
+
+// SymbolMeaning is what a symbol that a section refers to stands for.
+union SymbolMeaning
+	// A symbol that a member places, as the pair of the two.
+	placed(symbol Count)
+	// The system's, whatever the type's archives have under the name.
+	systems(name Count)
+	// What has the name in the link.
+	named(name Count)
+end 'SymbolMeaning'
+
+// meaningOf is what a symbol of a member stands for in its sections. The support archive's names are not those of the link, in which a
+// library may have a function of its own by the name of any: they are the system's, and those that the system lacks its own.
+function meaningOf(request PartRequest, members LinkMembers, names NameTable, symbol Count) returns SymbolMeaning
+	let member = table.itemAt(members, at: table.pairFirst(symbol))
+	let name = table.itemAt(member.names, at: table.pairValue(symbol))
+	let isSupports = member.archive == request.supportPlace()
+	return match symbolAt(members, pair: symbol).binding 'binding'
+		local or
+		imageStart gives SymbolMeaning.placed(symbol)
+		strong or
+		weak gives SymbolMeaning.placed(symbol) if isSupports and isKeptSymbol(members, names: names, symbol: symbol) else SymbolMeaning.named(name)
+		undefined gives suppliedMeaning(request, members: members, names: names, name: name) if isSupports else SymbolMeaning.named(name)
+		weakExternal or
+		common or
+		pointer gives SymbolMeaning.named(name)
+	end 'binding'
+end 'meaningOf'
+
+function suppliedMeaning(request PartRequest, members LinkMembers, names NameTable, name Count) returns SymbolMeaning
+	if request.system.has(names.at(name).text) then return SymbolMeaning.systems(name)
+	let own = names.suppliedAt.copied(name)
+	if own.isSome() and isKeptSymbol(members, names: names, symbol: own.clone().unwrap()) then return SymbolMeaning.placed(own.unwrap())
+	return SymbolMeaning.named(name)
+end 'suppliedMeaning'
+
+// isKeptSymbol is whether no other's copy stands for the section of a symbol.
+function isKeptSymbol(members LinkMembers, names NameTable, symbol Count) returns bool
+	let section = sectionNumberOf(members, symbol: symbol)
+	return not section.isSome() or not table.itemAt(names.dropped, at: section.unwrap())
+end 'isKeptSymbol'
+
+// sectionNumberOf is the link's number of the section that a symbol's member places it in, none for one that stands in none.
+function sectionNumberOf(members LinkMembers, symbol Count) returns Option with Count
+	let section = sectionOf(symbolAt(members, pair: symbol).binding)
+	if not section.isSome() then return Option.none
+	return Option.some(target.sum(table.itemAt(members, at: table.pairFirst(symbol)).firstSection, b: section.unwrap() as Count))
+end 'sectionNumberOf'
 
 // CommonHome is the common symbols of a name together: the largest size, the member that asks for it, and the strictest
 // alignment.
@@ -385,6 +453,8 @@ type NameTable
 	var included as table.Places
 	// The names that no object of the type's may define, as the support archive does.
 	var reserved as table.StringMap with bool
+	// The symbols of the support archive that its members place, by their names.
+	var suppliedAt as table.IntMap with Count
 	// Of the members that give what is reached alone: the names that they define, the sections whose references are to be asked for,
 	// and those whose references were.
 	var supplied as table.Places
@@ -396,7 +466,7 @@ type NameTable
 		for _ in 0 upto table.successor(turns) 'queues'
 			queues.push(NameQueue.empty())
 		end 'queues'
-		return NameTable{names: LinkNames.create(0), places: table.StringMap.new(), memberOf: table.Places.create(0), dropped: Array.create(0), queues: queues, included: table.Places.create(0), reserved: reserved, supplied: table.Places.create(0), awaited: table.Places.create(0), followed: table.IntMap.new()}
+		return NameTable{names: LinkNames.create(0), places: table.StringMap.new(), memberOf: table.Places.create(0), dropped: Array.create(0), queues: queues, included: table.Places.create(0), reserved: reserved, suppliedAt: table.IntMap.new(), supplied: table.Places.create(0), awaited: table.Places.create(0), followed: table.IntMap.new()}
 	end 'forTurns'
 
 	// unfound is the queue of the names that no turn has.
@@ -540,7 +610,8 @@ export function selectedPart(consumes request PartRequest) returns PartSelection
 	while true 'rounds'
 		let pending = names.firstPending()
 		if not pending.isSome() 'answered'
-			if followSupplied(request, members: members, names: names) then continue 'rounds'
+			let isFollowed = try followSupplied(request, members: members, names: names, taken: taken)
+			if isFollowed then continue 'rounds'
 			break 'rounds'
 		end 'answered'
 		let queue = pending.unwrap()
@@ -573,9 +644,9 @@ export function selectedPart(consumes request PartRequest) returns PartSelection
 	return PartSelection.make(request, members: members, names: names, functions: functions, start: start)
 end 'selectedPart'
 
-// followSupplied asks for what the sections of the support archive ask for that are used, where that archive gives no others, so
-// that no function of it that nothing calls brings a member of the type's. It says whether there were any that were not followed.
-function followSupplied(request PartRequest, members LinkMembers, mutates names NameTable) returns bool
+// followSupplied takes the members that the sections of the support archive ask for that are used, where that archive gives no others.
+// It says whether there were any sections that were not followed.
+function followSupplied(request PartRequest, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) returns bool throws PartRefusal
 	for name in names.supplied.clone() 'supplied'
 		if not names.at(name).isUsed then continue 'supplied'
 		let home = homeSymbol(names.at(name).home)
@@ -585,7 +656,7 @@ function followSupplied(request PartRequest, members LinkMembers, mutates names 
 	while next < names.awaited.count() 'sections'
 		let number = names.awaited.get(next)
 		next = table.successor(next)
-		askForSection(members, number: number, names: names)
+		try askForSection(request, number: number, members: members, names: names, taken: taken)
 	end 'sections'
 	names.awaited.clear()
 	return next > 0
@@ -599,33 +670,41 @@ function awaitSection(number Count, mutates names NameTable)
 end 'awaitSection'
 
 function awaitSymbol(members LinkMembers, symbol Count, mutates names NameTable)
-	let section = sectionOf(symbolAt(members, pair: symbol).binding)
-	if section.isSome() then awaitSection(target.sum(table.itemAt(members, at: table.pairFirst(symbol)).firstSection, b: section.unwrap() as Count), names: names)
+	match sectionNumberOf(members, symbol: symbol) 'section'
+		some(section) then awaitSection(section, names: names)
+		none then return
+	end 'section'
 end 'awaitSymbol'
 
-// askForSection asks for what a section and those that live with it refer to.
-function askForSection(members LinkMembers, number Count, mutates names NameTable)
+// askForSection has what a section of the support archive brings followed, and takes the members that hold it.
+function askForSection(request PartRequest, number Count, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
 	let m = table.itemAt(names.memberOf, at: number)
-	let member = table.itemAt(members, at: m)
-	let own = try number - member.firstSection otherwise panic("objects: a section before its member's first")
-	for i in member.children.rowStart(own) upto member.children.rowEnd(own) 'children'
-		awaitSection(target.sum(member.firstSection, b: member.children.entryAt(i)), names: names)
-	end 'children'
-	for relocation in table.itemAt(member.model.sections, at: own).relocations 'relocations'
-		let symbol = relocation.symbol as Count
-		let name = table.itemAt(member.names, at: symbol)
-		match table.itemAt(member.model.symbols, at: symbol).binding.clone() 'binding'
-			local then awaitSymbol(members, symbol: table.pairKey(m, value: symbol), names: names)
-			undefined then names.use(name, isAsked: true)
-			strong or
-			weak or
-			weakExternal or
-			common or
-			pointer then names.use(name, isAsked: false)
-			imageStart then continue 'relocations'
-		end 'binding'
+	for brought in table.itemAt(members, at: m).broughtBy(number) 'brought'
+		awaitSection(brought, names: names)
+	end 'brought'
+	let own = try number - table.itemAt(members, at: m).firstSection otherwise panic("objects: a section before its member's first")
+	for i in 0 upto table.itemAt(table.itemAt(members, at: m).model.sections, at: own).relocations.count() 'relocations'
+		let symbol = table.pairKey(m, value: table.itemAt(table.itemAt(table.itemAt(members, at: m).model.sections, at: own).relocations, at: i).symbol as Count)
+		match meaningOf(request, members: members, names: names, symbol: symbol) 'meaning'
+			placed(at) then awaitSymbol(members, symbol: at, names: names)
+			systems then continue 'relocations'
+			named(name) then try takeCalled(request, name: name, members: members, names: names, taken: taken)
+		end 'meaning'
 	end 'relocations'
 end 'askForSection'
+
+// takeCalled takes the member of the support archive that has a function which another of its members calls.
+function takeCalled(request PartRequest, name Count, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
+	let place = request.supportPlace()
+	match table.itemAt(request.archives, at: place).archive.definerOf(names.at(name).text) 'definer'
+		some(at) then try takeOnce(request, archive: place, at: at, members: members, names: names, taken: taken)
+		none then break
+	end 'definer'
+	match names.suppliedAt.copied(name) 'own'
+		some(symbol) then awaitSymbol(members, symbol: symbol, names: names)
+		none then names.use(name, isAsked: false)
+	end 'own'
+end 'takeCalled'
 
 // reservedNames are the names that the support archive of ELF objects defines strongly, for the link's own use. Its other names
 // are weak, and give way to a library's own.
@@ -706,6 +785,7 @@ function takeMember(request PartRequest, archive Count, at Count, mutates member
 	end 'symbols'
 	members.push(LinkMember.make(archive, at: at, model: model, firstSection: firstSection, names: places))
 	let member = table.itemAt(members, at: m)
+	if archive == request.supportPlace() then supplySymbols(member, m: m, names: names)
 	for g in 0 upto member.model.groups.count() 'groups'
 		match member.model.groups.get(g).leader 'leader'
 			symbol(leader) then try choose(request.archives, members: members, m: m, g: g, name: table.itemAt(member.names, at: leader as Count), names: names)
@@ -721,6 +801,15 @@ function takeMember(request PartRequest, archive Count, at Count, mutates member
 		try obey(request.archives, members: members, m: m, directive: directive, names: names)
 	end 'directives'
 end 'takeMember'
+
+function supplySymbols(member LinkMember, m Count, mutates names NameTable)
+	for i in 0 upto member.model.symbols.count() 'symbols'
+		let binding = member.model.symbols.get(i).binding.clone()
+		let name = table.itemAt(member.names, at: i)
+		if isLocal(binding) or not definedPlaceOf(binding).isSome() or names.suppliedAt.has(name) then continue 'symbols'
+		names.suppliedAt.insert(name, value: table.pairKey(m, value: i))
+	end 'symbols'
+end 'supplySymbols'
 
 function awaitKept(member LinkMember, mutates names NameTable)
 	for i in 0 upto member.model.sections.count() 'sections'
@@ -989,26 +1078,6 @@ end 'holderOf'
 function symbolAt(members LinkMembers, pair Count) returns borrowed ObjectSymbol
 	return table.itemAt(table.itemAt(members, at: table.pairFirst(pair)).model.symbols, at: table.pairValue(pair))
 end 'symbolAt'
-
-function absoluteOf(binding SymbolBinding) returns Option with Count
-	match binding 'binding'
-		strong(place) then return absoluteValue(place)
-		weak(place) then return absoluteValue(place)
-		local(place) then return absoluteValue(place)
-		weakExternal or
-		common or
-		undefined or
-		pointer or
-		imageStart then return Option.none
-	end 'binding'
-end 'absoluteOf'
-
-function absoluteValue(place SymbolPlace) returns Option with Count
-	return match place 'place'
-		absolute(value) gives Option.some(value)
-		inSection gives Option.none
-	end 'place'
-end 'absoluteValue'
 
 function sameAbsolute(members LinkMembers, first Count, second Count) returns bool
 	let value = absoluteOf(symbolAt(members, pair: first).binding)

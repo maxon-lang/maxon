@@ -126,12 +126,12 @@ function oneFrame() returns FrameCase
 end 'oneFrame'
 
 test 'each entry is a section, each FDE goes with its code and refers to its CIE'
-	var made = handCase(joinedWords([handShared, handFrame(16), handShared, handFrame(44), handFrame(32), [0]]))
+	var made = handCase(joinedWords([handShared, handFrame(16), handShared, handFrame(44), [20, 32, 0, 0, 4, 0], [0]]))
 	made.relocate(20, symbol: "one", addend: 36)
 	made.relocate(48, symbol: "two")
 	made.relocate(52, symbol: "data", addend: 9)
 	made.relocate(64, symbol: "one", kind: RelocationKind.distance64, addend: 64)
-	try Expect.equal(made.cut(), expected: ["frameShared 0+12 any", "frameEntry 12+16 of .text.one, 8 pcRelative32/0 one@s1+0 36 itself, 4 behind32 .eh_frame@s4+0 0 itself", "frameShared 28+12 any", "frameEntry 40+16 of .text.two, 8 pcRelative32/0 two@s2+16 4 itself, 12 pcRelative32/0 data@s3+0 9 itself, 4 behind32 .eh_frame@s4+0 0 itself", "frameEntry 56+16 of .text.one, 8 distance64 one@s1+0 64 itself, 4 behind32 .eh_frame@s6+0 0 itself"].joined(separator: "\n"))
+	try Expect.equal(made.cut(), expected: ["frameShared 0+12 any", "frameEntry 12+16 of .text.one, 8 pcRelative32/0 one@s1+0 36 itself, 4 behind32 .eh_frame@s4+0 0 itself", "frameShared 28+12 any", "frameEntry 40+16 of .text.two, 8 pcRelative32/0 two@s2+16 4 itself, 12 pcRelative32/0 data@s3+0 9 itself, 4 behind32 .eh_frame@s4+0 0 itself", "frameEntry 56+24 of .text.one, 8 distance64 one@s1+0 64 itself, 4 behind32 .eh_frame@s6+0 0 itself"].joined(separator: "\n"))
 	for i in 3 upto made.parts.sections.count() 'entries'
 		let section = table.itemAt(made.parts.sections, at: i)
 		let group = table.itemAt(made.parts.groups, at: i - 3)
@@ -236,6 +236,31 @@ test 'an FDE whose code address a linker has voided is left out'
 	both.relocate(20, symbol: "one")
 	Expect.equal(both.cut().contains("frameEntry 12+16 of .text.one"), expected: true)
 end 'an FDE whose code address a linker has voided is left out'
+
+test 'an FDE of no code is left out, whatever width its addresses have, and one whose range a relocation writes is kept'
+	var empty = handCase(joinedWords([handShared, [12, 16, 0, 0], handFrame(32)]))
+	empty.relocate(20, symbol: "one")
+	empty.relocate(36, symbol: "one")
+	Expect.equal(empty.cut(), expected: "frameShared 0+12 any\nframeEntry 28+16 of .text.one, 8 pcRelative32/0 one@s1+0 4 itself, 4 behind32 .eh_frame@s4+0 0 itself")
+	// An address of 64 bits has a range of 64 after it.
+	for (low, high, isKept) in [(0 as Count, 0 as Count, false), (4, 0, true), (0, 4, true)] 'wide'
+		var wide = handCase(joinedWords([handShared, [20, 16, 0, 0, low, high]]))
+		wide.relocate(20, symbol: "one", kind: RelocationKind.absolute64, addend: 0)
+		Expect.equal(wide.cut().contains("frameEntry 12+24"), expected: isKept, message: "{low} {high}")
+	end 'wide'
+	var written = handCase(joinedWords([handShared, [12, 16, 0, 0]]))
+	written.relocate(20, symbol: "one")
+	written.relocate(24, symbol: "data")
+	Expect.equal(written.cut().contains("frameEntry 12+16"), expected: true)
+	// A table of the entry after the range is no part of it.
+	var beyond = handCase(joinedWords([handShared, [16, 16, 0, 0, 0]]))
+	beyond.relocate(20, symbol: "one")
+	beyond.relocate(28, symbol: "data")
+	Expect.equal(beyond.cut(), expected: "frameShared 0+12 any")
+	var short = handCase(joinedWords([handShared, [8, 16, 0]]))
+	short.relocate(20, symbol: "one")
+	Expect.equal(short.cut().startsWith("damaged"), expected: true)
+end 'an FDE of no code is left out, whatever width its addresses have, and one whose range a relocation writes is kept'
 
 test 'the code address of an FDE lies in the section that it names, or where that ends'
 	for (addend, bound) in [(4, true), (68, true), (69, false), (3, false), (9223372036854775807, false), (-9223372036854775808, false)] as Array with CodeAddend 'addends'

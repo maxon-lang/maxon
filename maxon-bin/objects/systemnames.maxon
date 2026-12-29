@@ -537,41 +537,69 @@ type SystemPlace
 	end 'make'
 end 'SystemPlace'
 
+// SystemAnswer is what a list says of a name: where a library has it on every C library, the place of a library that has it on some
+// alone, the library to name for one that no open binds unasked, or nothing.
+union SystemAnswer
+	bound(place SystemPlace)
+	sometimes(library Count)
+	elsewhere(library String)
+	unlisted
+end 'SystemAnswer'
+
 // SystemNameIndex is the list as a link asks it: by name. has and placeOf answer for what binds alone.
 export type SystemNameIndex
 	var libraries as ast.StringList
-	var places as table.StringMap with SystemPlace
-	var glibcLibraries as table.StringMap with String
+	var answers as table.StringMap with SystemAnswer
 
 	export static function of(names SystemNames) returns SystemNameIndex
 		var libraries = ast.StringList.create(0)
-		var places = table.StringMap.new() as table.StringMap with SystemPlace
+		var answers = table.StringMap.new() as table.StringMap with SystemAnswer
 		for part in names.binding 'parts'
 			for listed in part.names 'names'
-				places.insert(listed.name.clone(), value: SystemPlace.make(libraries.count(), data: listed.data))
+				answers.insert(listed.name.clone(), value: SystemAnswer.bound(SystemPlace.make(libraries.count(), data: listed.data)))
 			end 'names'
 			libraries.push(part.library.clone())
 		end 'parts'
-		var glibcLibraries = table.StringMap.new() as table.StringMap with String
 		for part in names.glibcOnly 'others'
+			var answer = SystemAnswer.elsewhere(part.library.clone())
+			for (at, library) in libraries.enumerated() 'opened'
+				if library == part.library then answer = SystemAnswer.sometimes(at as Count)
+			end 'opened'
 			for listed in part.names 'names'
-				glibcLibraries.insert(listed.name.clone(), value: part.library.clone())
+				if not answers.has(listed.name) then answers.insert(listed.name.clone(), value: answer.clone())
 			end 'names'
 		end 'others'
-		return SystemNameIndex{libraries: libraries, places: places, glibcLibraries: glibcLibraries}
+		return SystemNameIndex{libraries: libraries, answers: answers}
 	end 'of'
 
+	function answerFor(name String) returns SystemAnswer
+		match answers.copied(name) 'listed'
+			some(answer) then return answer.clone()
+			none then return SystemAnswer.unlisted
+		end 'listed'
+	end 'answerFor'
+
 	function has(name String) returns bool
-		return places.has(name)
+		return self.placeOf(name).isSome()
 	end 'has'
 
 	function placeOf(name String) returns Option with SystemPlace
-		return places.copied(name)
+		return match self.answerFor(name) 'answer'
+			bound(place) gives Option.some(place.clone())
+			sometimes or
+			elsewhere or
+			unlisted gives Option.none
+		end 'answer'
 	end 'placeOf'
 
 	// glibcLibraryOf is the library of glibc that has a name which binds nothing, none for any other name.
 	function glibcLibraryOf(name String) returns Option with String
-		return glibcLibraries.copied(name)
+		return match self.answerFor(name) 'answer'
+			sometimes(library) gives Option.some(table.itemAt(libraries, at: library).clone())
+			elsewhere(library) gives Option.some(library.clone())
+			bound or
+			unlisted gives Option.none
+		end 'answer'
 	end 'glibcLibraryOf'
 end 'SystemNameIndex'
 

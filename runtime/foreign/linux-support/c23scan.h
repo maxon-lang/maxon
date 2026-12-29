@@ -1,6 +1,8 @@
-/* scanf and its like as C23 has them: the older function, but that %i reads a number in base 2 after 0b or 0B, and %b
- * is a number in base 2. A format that has neither goes to the older function whole. Another goes to it one step at a
- * time, each step ending in a %n that says how far it came, and a %i or a %b is read here.
+/* scanf and its like as C23 has them: the older function, but that %i reads a number in base 2 after 0b or 0B, that %b
+ * is a number in base 2, and that a length may say its bits, as %w32d and %wf32d. glibc's %Ld and %qd, which musl has not,
+ * count with these. A format that has none of them goes to the older function whole. Another goes to it one step at a
+ * time, each step ending in a %n that says how far it came, with an integer's length as every C has it, and a %i or a %b
+ * is read here.
  *
  * The file that includes this one says what a character is, `character`, and `or_end` for one or the end of the input,
  * and names the functions of its kind. */
@@ -24,11 +26,13 @@ typedef struct {
     /* 0 where the format gives none. */
     size width;
     int allocates;
-    /* The bytes of an integer that it stores. */
+    /* The bytes of an integer that it stores, 0 for a length in bits that C has not. */
     int bytes;
     character kind;
-    /* What follows the percent sign and a position, and what follows the conversion. */
+    /* What follows the percent sign and a position, the length, what it is of, and what follows the conversion. */
     const character *body;
+    const character *length;
+    const character *of;
     const character *after;
 } conversion;
 
@@ -47,12 +51,36 @@ static size read_count(const character **at)
     return count;
 }
 
+/* The bytes of int8_t and its like, or of int_fast8_t and its like, which are those of glibc's headers, where the caller's
+ * types are from. */
+static int bytes_of_bits(size bits, int is_fast)
+{
+    switch (bits) {
+    case 8:
+        return sizeof(char);
+    case 16:
+        return is_fast ? sizeof(long) : sizeof(short);
+    case 32:
+        return is_fast ? sizeof(long) : sizeof(int);
+    case 64:
+        return sizeof(long);
+    default:
+        return 0;
+    }
+}
+
 /* The bytes of the integer that a length asks for, and the format after the length. */
 static int read_length(const character **at)
 {
     character first = **at;
+    int is_fast;
 
     switch (first) {
+    case 'w':
+        *at += 1;
+        is_fast = **at == 'f';
+        if (is_fast) *at += 1;
+        return bytes_of_bits(read_count(at), is_fast);
     case 'h':
     case 'l':
         *at += 1;
@@ -93,7 +121,9 @@ static conversion read_conversion(const character *percent)
         one.allocates = 1;
         at += 1;
     }
+    one.length = at;
     one.bytes = read_length(&at);
+    one.of = at;
     one.kind = *at;
     if (*at != 0) at += 1;
 
@@ -112,13 +142,40 @@ static int is_whole_number(const conversion *one)
     return (one->kind == 'i' || one->kind == 'b') && !one->allocates;
 }
 
-static int asks_for_binary(const character *format)
+/* Whether what is stored is an integer of the length's bytes. */
+static int stores_integer(const conversion *one)
+{
+    switch (one->kind) {
+    case 'b':
+    case 'd':
+    case 'i':
+    case 'n':
+    case 'o':
+    case 'u':
+    case 'x':
+    case 'X':
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Whether an older function may not know the length, or not with an integer. */
+static int has_newer_length(const conversion *one)
+{
+    character first = *one->length;
+
+    return first == 'w' || ((first == 'L' || first == 'q') && stores_integer(one));
+}
+
+/* Whether a conversion of the format cannot be left to the older function. */
+static int needs_steps(const character *format)
 {
     while (*format != 0) {
         if (*format == '%') {
             conversion one = read_conversion(format);
 
-            if (is_whole_number(&one)) return 1;
+            if (is_whole_number(&one) || has_newer_length(&one)) return 1;
             format = one.after;
         } else {
             format += 1;
@@ -145,19 +202,35 @@ static void give_back(input *of, or_end last)
         of->text -= 1;
 }
 
-/* One step of a format by the older function: the text from `from` to `end`, after a percent sign for a conversion. What it
- * reads goes in `place`, null for a step that stores nothing. `room` holds the format and what is added to it. */
-static step delegate(input *of, int converts, const character *from, const character *end, void *place, character *room)
+static character *add(character *to, const character *from, const character *end)
 {
-    character *at = room;
+    while (from != end) *to++ = *from++;
+    return to;
+}
+
+/* The conversion as every older function knows it, which is no longer than it was. */
+static character *add_conversion(character *to, const conversion *one)
+{
+    *to++ = '%';
+    if (!stores_integer(one)) return add(to, one->body, one->after);
+
+    to = add(to, one->body, one->length);
+    if (one->bytes < (int)sizeof(int)) *to++ = 'h';
+    if (one->bytes == sizeof(char)) *to++ = 'h';
+    if (one->bytes == sizeof(long)) *to++ = 'l';
+    return add(to, one->of, one->after);
+}
+
+/* One step of a format by the older function: the text that stands in `room` up to `end`, after which there is space for
+ * what is added. What it reads goes in `place`, null for a step that stores nothing. */
+static step delegate(input *of, void *place, const character *room, character *end)
+{
     int taken = -1;
     int answer;
 
-    if (converts) *at++ = '%';
-    while (from != end) *at++ = *from++;
-    *at++ = '%';
-    *at++ = 'n';
-    *at = 0;
+    *end++ = '%';
+    *end++ = 'n';
+    *end = 0;
 
     if (place != 0)
         answer = of->from != 0 ? SCAN_STREAM(of->from, room, place, &taken) : SCAN_TEXT(of->text, room, place, &taken);
@@ -270,13 +343,17 @@ static int scan_by_steps(input *of, const character *format, va_list places, cha
 
         if (*format != '%') {
             while (*format != 0 && *format != '%') format += 1;
-            last = delegate(of, 0, from, format, 0, room);
+            last = delegate(of, 0, room, add(room, from, format));
             continue;
         }
 
         one = read_conversion(format);
         format = one.after;
         if (one.kind == 0) return stored;
+        if (one.bytes == 0) {
+            *__errno_location() = EINVAL;
+            return stored;
+        }
         if (one.kind != '%' && !one.skips) place = place_at(places, one.position != 0 ? one.position : ++position);
 
         if (one.kind == 'n') {
@@ -291,7 +368,7 @@ static int scan_by_steps(input *of, const character *format, va_list places, cha
             if (last == step_read && place != 0)
                 store(place, one.bytes, one.kind == 'i' ? (unsigned long)signed_of(read) : unsigned_of(read));
         } else {
-            last = delegate(of, 1, one.body, one.after, place, room);
+            last = delegate(of, place, room, add_conversion(room, &one));
         }
         if (last == step_read && place != 0) stored += 1;
     }
@@ -303,7 +380,7 @@ static int scan(input of, const character *format, va_list places)
     character *room;
     int stored;
 
-    if (!asks_for_binary(format))
+    if (!needs_steps(format))
         return of.from != 0 ? SCAN_STREAM_LIST(of.from, format, places) : SCAN_TEXT_LIST(of.text, format, places);
 
     room = malloc((LENGTH(format) + sizeof "%%n") * sizeof(character));

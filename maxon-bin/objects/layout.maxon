@@ -10,8 +10,7 @@ let mostPartAlignment = 4096 as Count
 // A row of the system's unwind table: where the code starts and ends, and where its unwind data is.
 let unwindRowBytes = 12 as Count
 
-// What the pieces of a part may leave empty between them past one byte for each of its members' own.
-let partPaddingBytes = 1048576 as Count
+let unwindRowFinishAt = 4 as Count
 
 let codeAlignment = 16 as Count
 
@@ -190,21 +189,20 @@ type SegmentCursor
 	end 'start'
 end 'SegmentCursor'
 
-// PartRoom is the memory and the empty bytes that a part may still take.
+// PartRoom is the memory that a part may still take, with what its pieces leave empty between them, each less than the page that
+// is the strictest alignment.
 type PartRoom
 	var memory as Count
-	var padding as Count
 
-	static function forFiles(bytes Count) returns PartRoom
-		return PartRoom{memory: partMostBytes, padding: target.sum(bytes, b: partPaddingBytes)}
-	end 'forFiles'
+	static function whole() returns PartRoom
+		return PartRoom{memory: partMostBytes}
+	end 'whole'
 
 	// place gives a piece the next aligned place of a segment, none where the part has no more room for it.
 	function place(mutates self, cursor SegmentCursor, alignment Count, size Count) returns Option with Count
 		let at = target.alignUp(cursor.at, alignment: alignment)
 		let gap = try at - cursor.at otherwise panic("objects: a place before its segment's end")
-		if gap > padding or size > memory then return Option.none
-		padding = padding - gap
+		if size > memory then return Option.none
 		memory = try memory - size - gap otherwise return Option.none
 		return Option.some(at)
 	end 'place'
@@ -222,7 +220,7 @@ export function laidPart(consumes reach PartReach) returns PartLayout throws Par
 	for _ in PartSegment.allCases 'cursors'
 		cursors.push(SegmentCursor.start())
 	end 'cursors'
-	var room = PartRoom.forFiles(memberBytes(layout.reach.selection))
+	var room = PartRoom.whole()
 	for section in layout.order.clone() 'sections'
 		try laySection(layout, section: section, cursors: cursors, room: room)
 	end 'sections'
@@ -236,15 +234,6 @@ export function laidPart(consumes reach PartReach) returns PartLayout throws Par
 	end 'sizes'
 	return layout
 end 'laidPart'
-
-// memberBytes is how long the members taken are together.
-function memberBytes(selection PartSelection) returns Count
-	var total = 0 as Count
-	for member in selection.members 'members'
-		total = target.sum(total, b: table.itemAt(table.itemAt(selection.request.archives, at: member.archive).archive.members, at: member.at).span.length)
-	end 'members'
-	return total
-end 'memberBytes'
 
 // dutyAt is what a relocation of a section leaves to the open.
 function dutyAt(reach PartReach, section Count, relocation Relocation) returns OpenDuty

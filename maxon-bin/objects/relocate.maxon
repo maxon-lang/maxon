@@ -47,18 +47,32 @@ type ImportedAddress
 	end 'make'
 end 'ImportedAddress'
 
-// FramedCode is where code starts and where the entry of call frames is by which the system unwinds it, each from the image's
+// FramedCode is a run of code and where the entry of call frames is by which the system unwinds it, the places from the image's
 // start.
 export type FramedCode
 	export var code as Count
+	var bytes as Count
 	export var entry as Count
 
-	static function make(code Count, entry Count) returns FramedCode
-		return FramedCode{code: code, entry: entry}
+	static function make(code Count, bytes Count, entry Count) returns FramedCode
+		return FramedCode{code: code, bytes: bytes, entry: entry}
 	end 'make'
 end 'FramedCode'
 
 export typealias FramedCodes = Array with FramedCode
+
+// codeOrder orders what a table says of two runs of code, by where each starts and then by how far it goes, for a search by halves. That
+// takes the last one that starts no later than an address, or gives up at one that ends before it, so of those that start together
+// the one of the most code comes last. Where code goes on past the start of the next run, the next one is taken from there.
+function codeOrder(start Count, extent Count, otherStart Count, otherExtent Count) returns Ordering
+	return table.countOrderAfter(table.countOrder(start, b: otherStart), a: extent, b: otherExtent)
+end 'codeOrder'
+
+// orderFrames puts entries in the order of the table that an unwinder searches. Of those of one run of code the one that lies last is
+// taken.
+export function orderFrames(mutates frames FramedCodes)
+	frames.sortBy(function(a FramedCode, b FramedCode) gives table.countOrderAfter(codeOrder(a.code, extent: a.bytes, otherStart: b.code, otherExtent: b.bytes), a: a.entry, b: b.entry))
+end 'orderFrames'
 
 // PlacedPart is a part at its place: the bytes that each segment holds, the code of it that has entries of call frames, in the
 // order of the code, and where from the image's start the words are that the open adds the start to.
@@ -196,11 +210,12 @@ export function placedPart(consumes layout PartLayout, consumes placement PartPl
 			let relocation = table.itemAt(part.layout.reach.sectionAt(section).relocations, at: i).clone()
 			try relocateSection(part, section: section, relocation: relocation, leads: knownTarget(part.layout.reach, m: m, relocation: relocation))
 		end 'relocations'
+		if part.layout.reach.sectionAt(section).kind == SectionKind.frameEntry then part.frames.push(framedCodeOf(part, section: section))
 	end 'sections'
 	try writeJumps(part)
 	writeWords(part)
 	sortRows(part)
-	part.frames.sortBy(function(a FramedCode, b FramedCode) gives table.countOrderAfter(table.countOrder(a.code, b: b.code), a: a.entry, b: b.entry))
+	orderFrames(part.frames)
 	return part
 end 'placedPart'
 
@@ -278,7 +293,6 @@ function valueOf(part PlacedPart, leads LinkTarget) returns Count
 end 'valueOf'
 
 function relocateSection(mutates part PlacedPart, section Count, relocation Relocation, leads LinkTarget) throws PartRefusal
-	let kind = part.layout.reach.sectionAt(section).kind
 	let place = PartAddress.make(part.layout.segmentOf(section), at: target.sum(part.layout.offsetOf(section), b: relocation.at as Count))
 	let field = part.placement.placeOf(place)
 	if isAbsolute(relocation.kind) 'address'
@@ -292,11 +306,21 @@ function relocateSection(mutates part PlacedPart, section Count, relocation Relo
 	let goesOn = isInstructionBranch(relocation) and isOfNobody(part.layout.reach, section: section, relocation: relocation)
 	let number = relocation.kind.width() as Count if goesOn else numberOf(part, place: place, kind: relocation.kind, leads: leads, addend: relocation.addend)
 	if not fieldWritten(part, place: place, kind: relocation.kind, number: number) then throw part.layout.reach.memberFault(section, why: PartFault.pastReach(part.layout.reach.sectionAt(section).name.clone(), symbol: referenceName(part.layout.reach, section: section, relocation: relocation)))
-	if kind != SectionKind.frameEntry or relocation.at as Count != frameCodeAt then return
-	// As the system reads the entry: the address itself, or the way to it from its own field.
-	let code = number if isAbsolute(relocation.kind) else wrappingSum(part.placedAt(place), b: number)
-	part.frames.push(FramedCode.make(wrappingDifference(code, b: part.placement.base), entry: try field - frameCodeAt otherwise panic("objects: an entry before the image")))
 end 'relocateSection'
+
+// framedCodeOf reads an entry of call frames whose relocations are written, as an unwinder does: the address of its code, which is that
+// itself or the way to it from its own field, and how much code there is.
+function framedCodeOf(part PlacedPart, section Count) returns FramedCode
+	let entry = PartAddress.make(part.layout.segmentOf(section), at: part.layout.offsetOf(section))
+	let field = PartAddress.make(entry.segment, at: target.sum(entry.at, b: frameCodeAt))
+	let address = table.itemAt(part.layout.reach.sectionAt(section).relocations, at: 0).kind.clone()
+	let width = address.width() as Count
+	let bytes = table.itemAt(part.segments, at: entry.segment.ordinal as Count)
+	let written = target.readLittle(bytes, at: field.at, width: width)
+	let code = written if isAbsolute(address) else wrappingSum(part.placedAt(field), b: target.signExtended(written, bits: target.product(width, b: target.bitsPerByte)))
+	let range = target.readLittle(bytes, at: target.sum(entry.at, b: frameRangeAt(address)), width: width)
+	return FramedCode.make(wrappingDifference(code, b: part.placement.base), bytes: range, entry: part.placement.placeOf(entry))
+end 'framedCodeOf'
 
 // isInstructionBranch is whether a relocation is a branch of arm64, and not a load that has the same field.
 function isInstructionBranch(relocation Relocation) returns bool
@@ -450,10 +474,10 @@ end 'sortRows'
 
 function rowsInOrder(constants ByteArray, rows TableRange) returns table.Places
 	var order = table.placesUpTo(rows.count)
-	order.sortBy(function(a Count, b Count) gives table.countOrderAfter(table.countOrder(rowStart(constants, rows: rows, row: a), b: rowStart(constants, rows: rows, row: b)), a: a, b: b))
+	order.sortBy(function(a Count, b Count) gives table.countOrderAfter(codeOrder(rowField(constants, rows: rows, row: a, at: 0), extent: rowField(constants, rows: rows, row: a, at: unwindRowFinishAt), otherStart: rowField(constants, rows: rows, row: b, at: 0), otherExtent: rowField(constants, rows: rows, row: b, at: unwindRowFinishAt)), a: a, b: b))
 	return order
 end 'rowsInOrder'
 
-function rowStart(constants ByteArray, rows TableRange, row Count) returns Count
-	return target.readLittle(constants, at: target.sum(rows.at, b: target.product(row, b: unwindRowBytes)), width: target.u32FieldBytes as Count)
-end 'rowStart'
+function rowField(constants ByteArray, rows TableRange, row Count, at Count) returns Count
+	return target.readLittle(constants, at: target.sum(rows.at, b: target.sum(target.product(row, b: unwindRowBytes), b: at)), width: target.u32FieldBytes as Count)
+end 'rowField'
