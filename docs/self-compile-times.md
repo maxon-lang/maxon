@@ -2211,6 +2211,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 15:15:09 | d8e46a27 | The land and language-change skills say when a table of forms gains its row | 577259 | 10498 | 10574 | 10507 | 28269120 | 2179.9 | 2297.4 | eric-pc x64-windows | busy machine | 5450 | 125258 | 6.3 | 0.4 | 1.3 | 39076 | — | 285897304815 (index 98.287529, 201d02f6) |
 | 2026-12-29 15:24:47 | d712484d | The slow path of a stack's area keeps the vector registers on the thread's own stack, so the allocator needs no entry check under its doors | 577474 | 10509 | 10505 | 10131 | 28265664 | 2154.4 | 2271.3 | eric-pc x64-windows | Lint +3.2% since 1860e96c, Instructions +4.31% since f885fe9b | 5368 | 125258 | 0.3 | 1.6 | 0.3 | 34432 | — | 285863206053 (index 98.255428, 201d02f6) |
 | 2026-12-29 15:35:30 | 9884256d | The MCP server says when a call's child was the compiler's own death | 577551 | 10531 | 10210 | 10006 | 28268160 | 2157.6 | 2272.2 | eric-pc x64-windows | Lint +2.4% since 1860e96c, Instructions +4.36% since f885fe9b | 5402 | 125258 | 2.8 | 1.1 | 1.3 | 34155 | — | 285938358085 (index 98.299418, 201d02f6) |
+| 2026-12-29 15:41:53 | 10f6d48b | ByteNeedles looks for the spellings of a word in upper and lower case by three of its bytes, not by tables | 577618 | 10489 | 10300 | 10081 | 28270400 | 2153.6 | 2272.8 | eric-pc x64-windows | Lint +2.2% since 1860e96c, Instructions +4.46% since f885fe9b | 5400 | 125419 | 3.1 | 1.7 | 1.4 | 34099 | — | 286318795286 (index 98.398282, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3587,6 +3588,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 15:15:09 | d8e46a27 | eric-pc x64-windows | 6 | 51490555 | 11420.1 | 16656 | 1200.7 | 1.998 | 2.14 | 1.83 | — | 31707669 | 2.000 |
 | 2026-12-29 15:24:47 | d712484d | eric-pc x64-windows | 6 | 51490489 | 11420.2 | 15437 | 1202.6 | 1.998 | 2.24 | 1.82 | — | 31707669 | 2.000 |
 | 2026-12-29 15:35:30 | 9884256d | eric-pc x64-windows | 6 | 51490489 | 11420.2 | 15484 | 1207.2 | 1.998 | 2.20 | 1.82 | — | 31707669 | 2.000 |
+| 2026-12-29 15:41:53 | 10f6d48b | eric-pc x64-windows | 6 | 51522757 | 11424.5 | 15484 | 1207.7 | 1.998 | 2.28 | 1.83 | — | 31707705 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
