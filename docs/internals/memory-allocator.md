@@ -80,7 +80,9 @@ Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc
   free run that holds at least `fewestChunkSlots = 8` slots of the class) backed by `chunkAlloc`. A slot is at most a word longer
   than a page, so it lies in one page or two.
 - **Large boxes (`> 8192` bytes).** Allocated as whole-page runs via `allocLarge` (`runtime/heap.maxon`),
-  backed by `pageAlloc` (`runtime/pages.maxon`).
+  backed by `pageAlloc` (`runtime/pages.maxon`). The box starts `largeBoxPadBytes` (64) into its run, after the run's length and
+  the box's header: a cache line, and past the 1 to 31 bytes after a page boundary at which an AMD Zen 3 copies a file's cached
+  pages into a buffer at a quarter of its speed.
   Freed runs up to `largeKeptBytes` (512 KiB) are cached per thread in 32 slots (`heapLargeSlotsOffset`),
   and growable buffers can extend in place via `growInPlace` / `pageExtend`.
 

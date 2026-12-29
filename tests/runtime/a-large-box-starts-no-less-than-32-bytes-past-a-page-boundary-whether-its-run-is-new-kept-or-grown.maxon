@@ -1,0 +1,29 @@
+// AMD's Zen 3 copies a cached page of a file at a quarter of its speed into a buffer that starts 1 to 31 bytes past a boundary of the
+// processor's 4 KiB pages, so no large box starts there: not on a new run, on one that its heap kept, or after a growth.
+//> new, kept and grown boxes start clear of the boundary
+// unsupported-targets: wasm32-wasi
+
+let processorPageMask = 4095 as Count
+
+let slowestStarts = 32 as Count
+
+function requireClear(box Count, what String)
+	let start = box and processorPageMask
+	if start != 0 and start < slowestStarts then panic("the {what} box starts {start} bytes past a page boundary")
+end 'requireClear'
+
+function main() returns ExitCode
+	for bytes in [8193 as Count, 40000, 262144, 1048576] 'sizes'
+		let made = allocUnzeroed(bytes)
+		requireClear(made, what: "new")
+		free(made)
+		let again = alloc(bytes)
+		requireClear(again, what: "kept")
+		let grown = grownBox(again, held: bytes, kept: bytes, bytes: __Raw.wrappingAdd(bytes, right: bytes))
+		if grown != again then free(again)
+		requireClear(grown, what: "grown")
+		free(grown)
+	end 'sizes'
+	print("new, kept and grown boxes start clear of the boundary\n")
+	return 0
+end 'main'
