@@ -1,0 +1,36 @@
+// FileSource.openedSize is the size that a file had at its open, whatever has been written since, and none for an empty one.
+//> opened 5, now 11, read hello, more
+//> empty: none
+//> opened again: 11
+// unsupported-targets: wasm32-wasi
+
+function told(size Option with FileSize) returns String
+	return match size 'size'
+		some(bytes) gives "{bytes}"
+		none gives "none"
+	end 'size'
+end 'told'
+
+function main() returns ExitCode
+	let path = try FilePath.from("opened-size.txt") otherwise panic("a path")
+	try File.writeText(path, content: "hello") otherwise panic("unwritten")
+	var reader = try File.openRead(path) otherwise panic("unopened")
+	var writer = try FileWriter.openAppend(path) otherwise panic("not opened to append")
+	try writer.writeAllText(", more") otherwise panic("not appended")
+	let now = try reader.source.size() otherwise panic("unsized")
+	let opened = told(reader.source.openedSize())
+	let text = String.from(try reader.source.readSome(64) otherwise panic("unread"))
+	print("opened {opened}, now {now}, read {text}\n")
+	try reader.source.close() otherwise panic("unclosed")
+	let bare = try FilePath.from("opened-empty.txt") otherwise panic("a path")
+	try File.writeText(bare, content: "") otherwise panic("unwritten")
+	var nothing = try File.openRead(bare) otherwise panic("unopened")
+	print("empty: {told(nothing.source.openedSize())}\n")
+	try nothing.source.close() otherwise panic("unclosed")
+	var again = try File.openRead(path) otherwise panic("unopened")
+	print("opened again: {told(again.source.openedSize())}\n")
+	try again.source.close() otherwise panic("unclosed")
+	try File.delete(path) otherwise panic("kept")
+	try File.delete(bare) otherwise panic("kept")
+	return 0
+end 'main'

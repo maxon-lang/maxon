@@ -170,11 +170,11 @@ export type Keeper
 		let info = try File.info(path) otherwise return searchPlain(searcher, path: path, shown: shown, named: named)
 		let name = held.nameOf(path)
 		let stamp = stampOf(info)
-		if held.passes(name, stamp: stamp) then return search.Tally.passed()
+		if held.passes(name, stamp: stamp) then return search.Tally.passed(1)
 		if held.has(name, stamp: stamp) or info.modifiedTime.unixSeconds() > (try WallClock.nowUnixSeconds() - settledSeconds otherwise 0) then return searchPlain(searcher, path: path, shown: shown, named: named)
 		var feed = SummaryFeed.over(try search.FileFeed.open(path) otherwise return searchPlain(searcher, path: path, shown: shown, named: named))
 		let found = searcher.search(feed, shown: shown, named: named)
-		if feed.isAtEnd and feed.isPlain then fresh.push(Record.make(name, stamp: stamp, summary: feed.summary.packed()))
+		if feed.hasEnded and feed.isPlain then fresh.push(Record.make(name, stamp: stamp, summary: feed.summary.packed()))
 		feed.inner.close()
 		return found
 	end 'searchKnown'
@@ -198,7 +198,7 @@ end 'searchPlain'
 type SummaryFeed implements search.Feed
 	var inner as search.FileFeed
 	var summary as Summary
-	var isAtEnd = false
+	var hasEnded = false
 	// isPlain is whether the bytes are what is searched, and not UTF-16, which is decoded first.
 	var isPlain = true
 	var isStarted = false
@@ -210,7 +210,7 @@ type SummaryFeed implements search.Feed
 	export function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
 		let from = buffer.count()
 		let got = try inner.feed(buffer)
-		if got == 0 and from as Count < roomOf(buffer) then isAtEnd = true
+		if got == 0 and from as Count < roomOf(buffer) or inner.isAtEnd() then hasEnded = true
 		if not isStarted and got > 0 'mark'
 			isStarted = true
 			let first = try buffer.get(from) otherwise 0
@@ -219,6 +219,10 @@ type SummaryFeed implements search.Feed
 		if isPlain then summary.add(buffer, from: from)
 		return got
 	end 'feed'
+
+	export function isAtEnd() returns bool
+		return hasEnded
+	end 'isAtEnd'
 end 'SummaryFeed'
 
 function roomOf(buffer ByteArray) returns Count

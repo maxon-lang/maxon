@@ -92,6 +92,10 @@ let arenaRootLeaves = 512 as Count
 
 let arenaRanges = arenaRootLeaves * arenaLeafRanges
 
+// mapPagesStep is how many pages an arena is mapped by as the heap grows, 4 MB as Go's mheap.grow has it: a map costs nothing until
+// its pages are used, but holds up every thread that takes a page fault meanwhile. It is a multiple of any release group.
+let mapPagesStep = 512 as Count
+
 // noTable is the root of an index not made yet, while the page heap has one arena, and a leaf that no arena touches.
 let noTable = 0 as Count
 
@@ -607,7 +611,7 @@ function arenaAt(pages Count, arena Count, total Count)
 	end 'unaligned'
 	let group = releaseGroupPages(physPageSize())
 	let header = headerPages(total)
-	let mapped = alignedUp(header, unit: group)
+	let mapped = alignedUp(header, unit: mapPagesStep)
 	readyBlock(pages, block: arena, mapped: runBytes(mapped), used: runBytes(header))
 	if pages != noArena then indexArena(pages, arena: arena, total: total)
 	__Raw.storeWord(arena, offset: arenaPagesOffset, value: total)
@@ -744,13 +748,13 @@ end 'scavengingNow'
 
 // useReleased is the system's part of a run that takes the released pages from low up to high: Go's mheap.grow, which maps
 // the arena from what it has mapped (sysMap) as the heap grows, then allocSpan's sysUsed of the pages the scavenger gave back.
-// The map starts at the mapped part and ends at a group's end: no page past the mapped part has ever held data, which a map
+// The map starts at the mapped part and ends at a step's end (mapPagesStep), which is a group's end: no page past the mapped part has ever held data, which a map
 // over it would zero, and a group is never part mapped, which a release of the group would not be a whole system page of.
 // Under the lock.
 function useReleased(pages Count, arena Count, low Count, high Count)
 	let mapped = __Raw.loadWord(arena, offset: arenaMappedOffset)
 	if high > mapped 'grow'
-		let past = alignedUp(high, unit: __Raw.loadWord(arena, offset: arenaGroupPagesOffset))
+		let past = alignedUp(high, unit: mapPagesStep)
 		let mapping = mapPages(pageAddress(arena, page: mapped), bytes: runBytes(__Raw.wrappingSub(past, right: mapped)))
 		if mapping != 0 then pagesRefused(pages, errno: mapping, reason: mapRefused)
 		__Raw.storeWord(arena, offset: arenaMappedOffset, value: past)

@@ -240,7 +240,7 @@ function listFiles(mutates surveyor walk.Surveyor, chosen frozen with settings.S
 		if not next.isSome() then break 'files'
 		isAny = true
 		if chosen.isQuiet then return 0
-		listed.append(listedName(next.unwrap(), chosen: chosen, links: links).toByteArray())
+		listed.append(listedName(next.unwrap().shown, chosen: chosen, links: links).toByteArray())
 		if listed.count() < listedRoom then continue 'files'
 		print(String.from(listed))
 		listed.clear()
@@ -249,10 +249,15 @@ function listFiles(mutates surveyor walk.Surveyor, chosen frozen with settings.S
 	return 2 if problems.any else 0 if isAny else 1
 end 'listFiles'
 
+// nameEnd is the byte after each name of a listing.
+function nameEnd(chosen settings.Settings) returns Byte
+	return 0 if chosen.nullAfterPath else 0x0A
+end 'nameEnd'
+
 // listedName is what a listing writes of a file.
-function listedName(file walk.Found, chosen settings.Settings, mutates links search.Links) returns String
+function listedName(name String, chosen settings.Settings, mutates links search.Links) returns String
 	let ending = "\0" if chosen.nullAfterPath else "\n"
-	let shown = shownPath(file.shown, chosen: chosen)
+	let shown = shownPath(name, chosen: chosen)
 	if not chosen.colored then return "{shown}{ending}"
 	links.begin(shown)
 	return "{links.around("{chosen.colors.path}{shown}{chosen.colors.ended}")}{ending}"
@@ -268,15 +273,14 @@ function searchWhole(mutates searcher search.Searcher, file walk.Found, chosen s
 end 'searchWhole'
 
 function searchFile(mutates searcher search.Searcher, file walk.Found, chosen settings.Settings, mutates problems Problems, mutates keeper cache.Keeper) returns search.Tally
-	let path = file.shown.clone()
-	let isInput = path == "-"
-	let shown = "<stdin>" if isInput else path.clone() if chosen.isJson else shownPath(path, chosen: chosen)
+	let isInput = file.isNamed and file.shown == "-"
+	let shown = "<stdin>" if isInput else file.shown.clone() if chosen.isJson else shownPath(file.shown, chosen: chosen)
 	let found = searchInput(searcher, shown: shown, chosen: chosen) if isInput else search.searchPacked(searcher, path: file.path, shown: shown, named: file.isNamed, isWhole: chosen.multiline) if chosen.decompress else keeper.search(searcher, path: file.path, shown: shown, named: file.isNamed)
 	if searcher.trouble.isSome() 'trouble'
-		problems.tell("{path}: {searcher.trouble.clone().unwrap()}")
+		problems.tell("{file.shown}: {searcher.trouble.clone().unwrap()}")
 		searcher.trouble = Option.none
 	end 'trouble'
-	if found.gaveUp > 0 then problems.tell("{path}: the pattern exceeded the limit of its steps")
+	if found.gaveUp > 0 then problems.tell("{file.shown}: the pattern exceeded the limit of its steps")
 	return found
 end 'searchFile'
 

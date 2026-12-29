@@ -2741,7 +2741,8 @@ end 'wakeWordWaiters'
 // scheduler through the main thread's context, which addThread has written.
 function makeScheduler(mainContext Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
-		let procs = workerCount()
+		let available = availableProcessors()
+		let procs = workerCount(available)
 		// The order of a steal lies past the processors' addresses.
 		let orderAt = try schedProcessorsOffset + procs * wordBytes otherwise panic("too many processors for memory")
 		let scheduler = keep(try orderAt + stealOrderBytes(procs) otherwise panic("too many processors for memory"))
@@ -2749,7 +2750,7 @@ function makeScheduler(mainContext Count) returns Count
 		stealOrderReset(order, count: procs)
 		__Raw.storeWord(scheduler, offset: schedStealOrderOffset, value: order)
 		__Raw.storeWord(scheduler, offset: schedProcsOffset, value: procs)
-		__Raw.storeWord(scheduler, offset: schedSpinOffset, value: mutexActiveSpinCount if availableProcessors() > 1 else 0)
+		__Raw.storeWord(scheduler, offset: schedSpinOffset, value: mutexActiveSpinCount if available > 1 else 0)
 		__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)
 		__Raw.storeWord(scheduler, offset: schedFatalHoldCodeOffset, value: __Raw.codeAddress("fatalHold"))
 		__Raw.storeWord(scheduler, offset: schedClaimWaitCodeOffset, value: __Raw.codeAddress("exitClaimWait"))
@@ -3117,12 +3118,12 @@ end 'carveLocked'
 	end 'newEvent'
 #endif
 
-// workerCount is how many processors run green threads: the count MAXON_MAX_PROCS asks for, or else the processors the process
-// may use (availableProcessors).
-function workerCount() returns WorkerCount
+// workerCount is how many processors run green threads: the count MAXON_MAX_PROCS asks for, or else the available ones, those the
+// process may use (availableProcessors).
+function workerCount(available WorkerCount) returns WorkerCount
 	let requested = requestedWorkers()
 	if requested >= fewestWorkers then return requested as WorkerCount
-	return availableProcessors()
+	return available
 end 'workerCount'
 
 // availableProcessors is how many processors the process may run on, at least 1, as Go's default GOMAXPROCS counts them (its

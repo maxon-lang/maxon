@@ -708,6 +708,7 @@ a partial write. The stream keeps its inherited flags.
 |--------|---------|--------|-------------|
 | `Console.stdin()` | `StdinReader` | — | A reader over standard input with nothing buffered. Its source is a `StdinSource`, whose `readSome(most ReadCapacity)` reads up to `most` bytes of standard input, an empty array at its end. |
 | `Console.kind(stream StandardStream)` | `StreamKind` | — | What `StandardStream.input`, `output` or `error` is open on: `terminal`, `file`, `pipe`, `socket`, `other` (a device that is no terminal, such as the null device, or a directory), `closed`, or `notReported`, which is the answer for every stream on `wasm32-wasi`. Windows gives `pipe` for a socket. |
+| `Console.write(bytes ByteArray)` | — | — | Writes the bytes to standard output as they are, UTF-8 or not, whole and at once as `print` writes a String. A failure is dropped, as `print`'s is |
 | `Console.stdoutWantsColor()` | `bool` | — | True for a character device when `NO_COLOR` is unset and `TERM` differs from `dumb` (compared case-insensitively). On a Windows console the call also enables processed output and virtual terminal processing, returning `false` if that fails. Always `false` on `wasm32-wasi`. |
 
 An ordinary file or pipe gives `false`. The Windows `NUL` device and Unix `/dev/null` count as character devices.
@@ -974,6 +975,7 @@ The `ByteSource` and the `ByteStore` of an open file. One read gives at most 16 
 |--------|---------|--------|-------------|
 | `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the file, an empty array at its end; a read that fails throws `StreamError.failed`. |
 | `size()` | `FileSize` | `StreamError` | The size the system gives for the file, which is 0 for one that it makes up as it is read (Linux's `/proc`). |
+| `openedSize()` | `Option with FileSize` | — | The size that a regular file had when it was opened, which costs no call into the system: a reader that has come to it needs no read that gives 0 to know that it is at the end. None for anything else, and for a file whose size the system gives as 0. |
 | `readAt(mutates self, offset Count, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes from `offset`, empty at or past the end, leaving what `readSome` gives next as it was. A file that has no offsets, a pipe or a socket, throws `StreamError.failed`. |
 | `readInto(mutates self, mutates buffer ByteArray, most Count = 16777216)` | `FileSize` | `StreamError` | Appends what comes next in the file to `buffer`, up to `most` bytes and no more than the room it has left (`capacity()` less `count()`), and gives how many: 0 at the end of the file, or where the buffer has no room. The buffer never grows, so one that is cleared and read into again costs no allocation. |
 | `readIntoAt(mutates self, offset Count, mutates buffer ByteArray, most Count = 16777216)` | `FileSize` | `StreamError` | Appends to `buffer` as `readInto` does, from `offset`, leaving what `readSome` and `readInto` give next as it was. A file that has no offsets throws `StreamError.failed`. |

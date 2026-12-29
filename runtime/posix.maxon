@@ -436,11 +436,13 @@
 		return result
 	end 'statFd'
 
-	// fdKind is whether fstat reads an open fd, in the blocking bracket, and sets kind to the bits of what it is (modeTypeMask).
-	function fdKind(fd Count, sets kind Count) returns bool
+	// fdKind is whether fstat reads an open fd, in the blocking bracket, and sets kind to the bits of what it is (modeTypeMask) and
+	// size to a regular file's, 0 for any other.
+	function fdKind(fd Count, sets kind Count, sets size Count) returns bool
 		let stat = newStat()
 		let result = statFd(fd, stat: stat)
 		kind = statMode(stat) and modeTypeMask
+		size = statSize(stat) if kind == posixModeRegular and not failed(result) else 0
 		freeUncounted(stat)
 		return not failed(result)
 	end 'fdKind'
@@ -1060,7 +1062,8 @@
 			return 0
 		end 'refused'
 		var kind as Count
-		let read = fdKind(fd, kind: kind)
+		var size as Count
+		let read = fdKind(fd, kind: kind, size: size)
 		if not read or kind != posixModeRegular 'refusedKind'
 			_ = closeFileHandle(fd, writes: false)
 			failWith(errorAddress, errorCase: heldOtherKind if read else heldFailed)
@@ -1068,7 +1071,7 @@
 		end 'refusedKind'
 		makeBlocking(fd)
 		succeed(errorAddress)
-		return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock)
+		return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock, size: size)
 	end 'atOpenFile'
 
 	// O_CREAT with O_EXCL fails EEXIST at a link too, so no create goes through one.
@@ -1079,7 +1082,7 @@
 			return 0
 		end 'refused'
 		succeed(errorAddress)
-		return fileBoxOf(fd, entry: noEntry, writes: true, lockRecord: noFileLock)
+		return fileBoxOf(fd, entry: noEntry, writes: true, lockRecord: noFileLock, size: 0)
 	end 'atCreateFile'
 
 	function atCreateDirectory(directory Count, name String, ownerOnly bool, errorAddress Count)

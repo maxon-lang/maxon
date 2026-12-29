@@ -13,6 +13,8 @@ export type Printer
 	let settings as frozen with settings.Settings
 	var replacement = Replacements.create(0)
 	export var out = ByteArray.create(0)
+	// begun is where what is written of the file starts in out.
+	var begun = 0 as Count
 	// path is the file's name as it is written.
 	var path = ""
 	var pathStart as ByteArray
@@ -33,9 +35,20 @@ export type Printer
 		links.begin(shownPath)
 		path = shownPath
 		hasWritten = false
+		begun = out.count()
 		pathFields.clear()
 		contextPathFields.clear()
 	end 'begin'
+
+	// printed is how many bytes are written of the file and still in out.
+	function printed() returns Count
+		return length(begun, last: out.count())
+	end 'printed'
+
+	function clear(mutates self)
+		out.clear()
+		begun = 0
+	end 'clear'
 
 	function push(mutates self, text String)
 		if not text.isEmpty() then out.append(text.toByteArray())
@@ -85,12 +98,13 @@ export type Printer
 
 	// pushPathField writes the file's name and what comes after it, which are made for the first line alone.
 	function pushPathField(mutates self, isMatch bool)
-		let made = pathFields.clone() if isMatch else contextPathFields.clone()
-		if not made.isEmpty() 'made'
-			out.append(made)
-			return
-		end 'made'
 		let start = out.count()
+		if isMatch 'made'
+			pushSlice(out, bytes: pathFields, first: 0, last: pathFields.count())
+		end 'made' else 'around'
+			pushSlice(out, bytes: contextPathFields, first: 0, last: contextPathFields.count())
+		end 'around'
+		if out.count() > start then return
 		self.pushPath()
 		if settings.nullAfterPath 'null'
 			out.push(0)

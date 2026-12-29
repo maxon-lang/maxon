@@ -29,7 +29,10 @@
 	// fileLockOffset is where the box of a file opened to be locked holds its record (filelocks.maxon), noFileLock in any other.
 	let fileLockOffset = slotBytes + 16
 
-	let fileBoxBytes = slotBytes + 24
+	// fileOpenedSizeOffset is where the box holds the size that a regular file had at its open, 0 in any other.
+	let fileOpenedSizeOffset = slotBytes + 24
+
+	let fileBoxBytes = slotBytes + 32
 
 	// These values must match the compiler's fileOpenTo* words. Every way shares reading, writing and deleting on Windows.
 	let openToRead = 0 as Count
@@ -85,7 +88,8 @@
 			return 0
 		end 'refused'
 		var unwaited = 0 as Count
-		let entry = fileEntryOf(handle, path: bytes, length: length, unwaitedAddress: __Raw.addressOf(unwaited))
+		var size as Count
+		let entry = fileEntryOf(handle, path: bytes, length: length, unwaitedAddress: __Raw.addressOf(unwaited), size: size)
 		if unwaited != 0 'unwaited'
 			_ = closeFileHandle(handle, writes: how != openToRead)
 			failWith(errorAddress, errorCase: managedFileOpenFailed)
@@ -93,16 +97,17 @@
 		end 'unwaited'
 		let record = fileLockRecord(handle, path: bytes, length: length) if how == openToLock else noFileLock
 		succeed(errorAddress)
-		return fileBoxOf(handle, entry: entry, writes: how != openToRead, lockRecord: record)
+		return fileBoxOf(handle, entry: entry, writes: how != openToRead, lockRecord: record, size: size)
 	end 'fileOpen'
 
 	// fileBoxOf is the box of an open handle, a __ManagedFile's word.
-	function fileBoxOf(handle Count, entry Count, writes bool, lockRecord Count) returns Count
+	function fileBoxOf(handle Count, entry Count, writes bool, lockRecord Count, size Count) returns Count
 		let box = alloc(fileBoxBytes)
 		initSlot(box, handle: handle)
 		storeEntryKey(box, offset: fileKeyOffset, entry: entry)
 		__Raw.storeWord(box, offset: fileWritesOffset, value: 1 if writes else 0)
 		__Raw.storeWord(box, offset: fileLockOffset, value: lockRecord)
+		__Raw.storeWord(box, offset: fileOpenedSizeOffset, value: size)
 		return box
 	end 'fileBoxOf'
 
@@ -223,6 +228,11 @@
 		endWithCase(errorAddress, osError: osError, errorCase: managedFileReadFailed)
 		return size
 	end 'fileSize'
+
+	// fileOpenedSize is the size that a regular file had when it was opened, 0 for any other, without a call into the kernel.
+	function fileOpenedSize(handle Count) returns Count
+		return __Raw.loadWord(handle, offset: fileOpenedSizeOffset)
+	end 'fileOpenedSize'
 
 	// fileIdentity is the identity of the file whose box is the handle's word, and sets the error word with readFailed where the
 	// system does not tell it.

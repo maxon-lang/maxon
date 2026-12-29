@@ -14,6 +14,33 @@ end 'Found'
 
 export typealias FoundList = Array with Found
 
+// Folder is files of one directory by their names alone: a walk makes no path of a file before the file is searched.
+export type Folder
+	let path as FilePath
+	// shown is what the names are shown after.
+	export let shown as String
+	export var names = StringArray.create(0)
+
+	static function of(path FilePath, shown String) returns Folder
+		return Folder{path: path.clone(), shown: shown.clone()}
+	end 'of'
+
+	export function found(name String) returns Found
+		return Found.make(path.join(name), shown: "{shown}{name}", isNamed: false)
+	end 'found'
+
+	// split takes the last names, so many or fewer, as a folder of their own.
+	export function split(mutates self, most Count) returns Folder
+		var taken = Folder.of(path, shown: shown)
+		while taken.names.count() < most and not names.isEmpty() 'names'
+			taken.names.push(names.pop())
+		end 'names'
+		return taken
+	end 'split'
+end 'Folder'
+
+export typealias FolderList = Array with Folder
+
 // Level is the ignore files of one directory.
 type Level
 	// from is where a path below the directory starts, in the whole path.
@@ -58,6 +85,42 @@ export union Step
 end 'Step'
 
 export typealias Steps = Array with Step
+
+typealias FileCounts = Array with Count
+
+// Listing is what of a directory is walked.
+export type Listing
+	export var files as Folder
+	export var places = PlaceList.create(0)
+	// filesBefore is how many of the files come before each of the places, in the order of the walk.
+	var filesBefore = FileCounts.create(0)
+	// taken is how many of the files and entered how many of the places a walk in order is past.
+	var taken = 0 as Count
+	var entered = 0 as Count
+
+	static function of(place Place) returns Listing
+		return Listing{files: Folder.of(place.path, shown: place.shown)}
+	end 'of'
+
+	function pushPlace(mutates self, consumes place Place)
+		places.push(place)
+		filesBefore.push(files.names.count())
+	end 'pushPlace'
+
+	// next is the next step in the order of the walk, none at the end.
+	function next(mutates self) returns Option with Step
+		let before = try filesBefore.get(entered) otherwise files.names.count()
+		if taken < before 'file'
+			let name = try files.names.get(taken) otherwise panic("Listing.next: a file before the next place")
+			taken = after(taken)
+			return Option.some(Step.file(files.found(name)))
+		end 'file'
+		entered = after(entered)
+		return Option.some(Step.directory(try places.remove(0) otherwise return Option.none))
+	end 'next'
+end 'Listing'
+
+typealias Listings = Array with Listing
 
 // SurveyError is why no walk is made.
 export union SurveyError implements Error
@@ -201,11 +264,11 @@ export type Surveyor
 	end 'readRules'
 
 	// read is what the walk of a directory comes to, in its order.
-	export function read(mutates self, place Place) returns Steps
-		var steps = Steps.create(0)
+	export function read(mutates self, place Place) returns Listing
+		var listing = Listing.of(place)
 		var entries = try Directory.entries(place.path) otherwise 'unlisted'
 			problems.push("{place.path.path}: the directory cannot be read")
-			return steps
+			return listing
 		end 'unlisted'
 		var names = StringArray.create(0)
 		for entry in entries 'names'
@@ -222,10 +285,9 @@ export type Surveyor
 			if level.hasGit then isInRepository = true
 		end 'levels'
 		for entry in entries 'entries'
-			let step = self.stepTo(entry, place: place, levels: levels, isInRepository: isInRepository)
-			if step.isSome() then steps.push(step.unwrap())
+			self.visit(entry, place: place, levels: levels, isInRepository: isInRepository, listing: listing)
 		end 'entries'
-		return steps
+		return listing
 	end 'read'
 
 	// leavesSystem is whether a directory is on another file system than the one above it, for a walk that stays on one.
@@ -236,46 +298,50 @@ export type Surveyor
 		end 'mounts'
 	end 'leavesSystem'
 
-	// stepTo is the step to an entry of a directory, none where it is not walked.
-	function stepTo(mutates self, entry DirectoryEntry, place Place, levels Levels, isInRepository bool) returns Option with Step
+	// visit adds an entry of a directory to what of it is walked, but for one that is not.
+	function visit(mutates self, entry DirectoryEntry, place Place, levels Levels, isInRepository bool, mutates listing Listing)
 		var kind = entry.kind
-		let isLink = kind == FileKind.symbolicLink or kind == FileKind.junction
-		if isLink and not settings.followLinks then return Option.none
-		let path = place.path.join(entry.name)
-		let shown = "{place.shown}{entry.name}"
-		if isLink 'link'
+		if kind == FileKind.symbolicLink or kind == FileKind.junction 'link'
+			if not settings.followLinks then return
+			let path = place.path.join(entry.name)
 			let target = try File.mode(path) otherwise 'broken'
-				problems.push("{shown}: no such file or directory")
-				return Option.none
+				problems.push("{place.shown}{entry.name}: no such file or directory")
+				return
 			end 'broken'
 			kind = target.kind
 			if kind == FileKind.directory and isAbove(path, place: place) 'loop'
-				problems.push("File system loop found: {shown} points to an ancestor")
-				return Option.none
+				problems.push("File system loop found: {place.shown}{entry.name} points to an ancestor")
+				return
 			end 'loop'
 		end 'link'
 		let isDirectory = kind == FileKind.directory
+		if not isDirectory and kind != FileKind.regular then return
 		let whole = "{place.whole}{entry.name}"
-		if self.isLeftOut(whole, name: place.whole.byteLength(), isDirectory: isDirectory, levels: levels, isInRepository: isInRepository) then return Option.none
+		if self.isLeftOut(whole, name: place.whole.byteLength(), isDirectory: isDirectory, levels: levels, isInRepository: isInRepository) then return
 		if isDirectory 'directory'
-			if self.leavesSystem(whole, above: place.whole) then return Option.none
-			let depth = after(place.depth)
-			if settings.mostDepth.reached(depth) then return Option.none
-			var above = FilePathArray.create(0)
-			if settings.followLinks 'above'
-				above = place.above.clone()
-				above.push(place.path.clone())
-			end 'above'
-			return Option.some(Step.directory(Place.make(path, shown: "{shown}{FilePath.separator()}", whole: "{whole}/", depth: depth, levels: levels.clone(), above: above)))
+			self.visitDirectory(entry.name, whole: whole, place: place, levels: levels, listing: listing)
+			return
 		end 'directory'
-		if kind != FileKind.regular or not self.isSmallEnough(path) then return Option.none
-		return Option.some(Step.file(Found.make(path, shown: shown, isNamed: false)))
-	end 'stepTo'
+		if not self.isSmallEnough(place, name: entry.name) then return
+		listing.files.names.push(entry.name.clone())
+	end 'visit'
 
-	function isSmallEnough(path FilePath) returns bool
+	function visitDirectory(name String, whole String, place Place, levels Levels, mutates listing Listing)
+		if self.leavesSystem(whole, above: place.whole) then return
+		let depth = after(place.depth)
+		if settings.mostDepth.reached(depth) then return
+		var above = FilePathArray.create(0)
+		if settings.followLinks 'above'
+			above = place.above.clone()
+			above.push(place.path.clone())
+		end 'above'
+		listing.pushPlace(Place.make(place.path.join(name), shown: "{place.shown}{name}{FilePath.separator()}", whole: "{whole}/", depth: depth, levels: levels.clone(), above: above))
+	end 'visitDirectory'
+
+	function isSmallEnough(place Place, name String) returns bool
 		return match settings.mostSize 'most'
 			noLimit gives true
-			most(_) gives settings.mostSize.allows((try File.info(path) otherwise return true).size as Count)
+			most(_) gives settings.mostSize.allows((try File.info(place.path.join(name)) otherwise return true).size as Count)
 		end 'most'
 	end 'isSmallEnough'
 
@@ -334,17 +400,17 @@ end 'Surveyor'
 export type Walker
 	export var surveyor as Surveyor
 	let settings as frozen with settings.Settings
-	// left is the steps still to take, the next one last.
-	var left as Steps
+	// roots is what of the command line is still to walk, and within the directories that the walk is in, the innermost last.
+	var roots as Steps
+	var within = Listings.create(0)
 	// timed is every file, the last first, where the order is one of time.
 	var timed as Option with TimedFiles
 
 	export static function make(consumes surveyor Surveyor) returns Walker
 		let settings = surveyor.settings.clone()
-		var walker = Walker{surveyor: surveyor, settings: settings, left: Steps.create(0), timed: Option.none}
-		let roots = walker.surveyor.roots()
-		walker.pushAll(roots)
-		return walker
+		var own = surveyor
+		let roots = own.roots()
+		return Walker{surveyor: own, settings: settings, roots: roots, timed: Option.none}
 	end 'make'
 
 	// next is the next file, none where there are no more.
@@ -376,26 +442,26 @@ export type Walker
 
 	function nextWalked(mutates self) returns Option with Found
 		while true 'steps'
-			let step = try left.pop() otherwise return Option.none
-			match consumes step 'step'
+			let step = self.nextStep()
+			if not step.isSome() then return Option.none
+			match consumes step.unwrap() 'step'
 				file(found) then return Option.some(found)
-				directory(place) then self.enter(place)
+				directory(place) then within.push(surveyor.read(place))
 			end 'step'
 		end 'steps'
 		return Option.none
 	end 'nextWalked'
 
-	function enter(mutates self, place Place)
-		self.pushAll(surveyor.read(place))
-	end 'enter'
-
-	// pushAll puts steps before those still to take.
-	function pushAll(mutates self, consumes steps Steps)
-		var rest = steps
-		while not rest.isEmpty() 'steps'
-			left.push(rest.pop())
-		end 'steps'
-	end 'pushAll'
+	function nextStep(mutates self) returns Option with Step
+		while not within.isEmpty() 'within'
+			var listing = within.pop()
+			let step = listing.next()
+			if not step.isSome() then continue 'within'
+			within.push(listing)
+			return step
+		end 'within'
+		return Option.some(try roots.remove(0) otherwise return Option.none)
+	end 'nextStep'
 end 'Walker'
 
 function namedRules(settings frozen with settings.Settings, mutates notes StringArray) returns Rules

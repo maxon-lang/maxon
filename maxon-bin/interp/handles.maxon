@@ -51,9 +51,11 @@ type OpenFile
 	var way as HandleWay
 	var asks as LockHold
 	var path as String
+	// openedSize is how long the file was when it was opened.
+	var openedSize as Count
 
-	static function make(node Count, way HandleWay, consumes path String) returns OpenFile
-		return OpenFile{node: node, position: 0, way: way, asks: LockHold.none, path: path}
+	static function make(node Count, way HandleWay, consumes path String, openedSize Count) returns OpenFile
+		return OpenFile{node: node, position: 0, way: way, asks: LockHold.none, path: path, openedSize: openedSize}
 	end 'make'
 end 'OpenFile'
 
@@ -171,14 +173,14 @@ type OpenFiles
 
 	static function new() returns OpenFiles
 		var files = OpenFiles{rows: OpenFileRows.create(0)}
-		files.rows.push(OpenFile.make(0, way: HandleWay.reads, path: ""))
+		files.rows.push(OpenFile.make(0, way: HandleWay.reads, path: "", openedSize: 0))
 		return files
 	end 'new'
 
 	// open gives the row of a handle of a node.
-	function open(mutates self, node Count, way HandleWay, consumes path String) returns Count
+	function open(mutates self, node Count, way HandleWay, consumes path String, openedSize Count) returns Count
 		let row = rows.count()
-		rows.push(OpenFile.make(node, way: way, path: path))
+		rows.push(OpenFile.make(node, way: way, path: path, openedSize: openedSize))
 		return row
 	end 'open'
 
@@ -237,7 +239,7 @@ function entryFileOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let node = opened.unwrap()
 	if how == ir.fileOpenToCreatePrivate then vm.machine.files.nodeAt(node).permissions = madePrivatePermissions
 	let path = try bytesPathArg(vm, f: f, x: x, index: 0)
-	let word = vm.descriptors.open(DescriptorKind.file, row: vm.files.open(node, way: wayOf(how), path: path))
+	let word = vm.descriptors.open(DescriptorKind.file, row: vm.files.open(node, way: wayOf(how), path: path, openedSize: vm.machine.files.nodeAt(node).bytes.count()))
 	giveCount(vm, x: x, n: word)
 end 'entryFileOpen'
 
@@ -366,6 +368,10 @@ function entryFileSize(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if vm.machine.files.isDirectory(node) then throw unmodelled(vm, why: HaltReason.directorySize, row: "rt.file.size", reached: Option.none)
 	try giveDone(vm, f: f, x: x, n: vm.machine.files.nodeAt(node).bytes.count())
 end 'entryFileSize'
+
+function entryFileOpenedSize(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveCount(vm, x: x, n: vm.files.rowAt(handleArg(vm, f: f, x: x)).openedSize)
+end 'entryFileOpenedSize'
 
 // entryFileIdentity is the identity of the handle's file (runtime/file.maxon's fileIdentity).
 function entryFileIdentity(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt

@@ -4,10 +4,12 @@
 type PieceFeed implements Feed
 	let bytes as ByteArray
 	let piece as Count
+	// tellsEnd is whether it says with the last piece that no more comes.
+	let tellsEnd as bool
 	var at = 0 as Count
 
-	static function over(text String, piece Count) returns PieceFeed
-		return PieceFeed{bytes: text.toByteArray(), piece: piece}
+	static function over(text String, piece Count, tellsEnd bool) returns PieceFeed
+		return PieceFeed{bytes: text.toByteArray(), piece: piece, tellsEnd: tellsEnd}
 	end 'over'
 
 	export function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
@@ -17,6 +19,10 @@ type PieceFeed implements Feed
 		at = stop
 		return count
 	end 'feed'
+
+	export function isAtEnd() returns bool
+		return tellsEnd and at == bytes.count()
+	end 'isAtEnd'
 end 'PieceFeed'
 
 function searcherOf(pattern String, chosen settings.Settings) returns Searcher
@@ -28,9 +34,9 @@ end 'searcherOf'
 
 let sample = "one ab\ntwo\nthree ab ab\nfour\nfive\nsix\nseven ab"
 
-function foundIn(text String, pattern String, chosen settings.Settings, piece Count) returns String
+function foundIn(text String, pattern String, chosen settings.Settings, piece Count, tellsEnd bool) returns String
 	var searcher = searcherOf(pattern, chosen: chosen)
-	var feed = PieceFeed.over(text, piece: piece)
+	var feed = PieceFeed.over(text, piece: piece, tellsEnd: tellsEnd)
 	_ = searcher.search(feed, shown: "x", named: true)
 	return String.from(searcher.printer.out)
 end 'foundIn'
@@ -39,13 +45,16 @@ test 'the lines are the same whatever pieces the bytes come in'
 	var chosen = settings.Settings.standard(1)
 	chosen.lineNumbers = true
 	for piece in 1 to 50 'pieces'
-		Expect.equal(foundIn(sample, pattern: "ab", chosen: chosen, piece: piece), expected: "1:one ab\n3:three ab ab\n7:seven ab\n")
-		Expect.equal(foundIn(sample, pattern: "[fs]i[a-z]", chosen: chosen, piece: piece), expected: "5:five\n6:six\n")
+		Expect.equal(foundIn(sample, pattern: "ab", chosen: chosen, piece: piece, tellsEnd: false), expected: "1:one ab\n3:three ab ab\n7:seven ab\n")
+		Expect.equal(foundIn(sample, pattern: "ab", chosen: chosen, piece: piece, tellsEnd: true), expected: "1:one ab\n3:three ab ab\n7:seven ab\n")
+		Expect.equal(foundIn(sample, pattern: "[fs]i[a-z]", chosen: chosen, piece: piece, tellsEnd: false), expected: "5:five\n6:six\n")
+		Expect.equal(foundIn(sample, pattern: "[fs]i[a-z]", chosen: chosen, piece: piece, tellsEnd: true), expected: "5:five\n6:six\n")
 	end 'pieces'
 	chosen.before = 1
 	chosen.after = 1
 	for piece in 1 to 50 'around'
-		Expect.equal(foundIn(sample, pattern: "ab", chosen: chosen, piece: piece), expected: "1:one ab\n2-two\n3:three ab ab\n4-four\n--\n6-six\n7:seven ab\n")
+		Expect.equal(foundIn(sample, pattern: "ab", chosen: chosen, piece: piece, tellsEnd: false), expected: "1:one ab\n2-two\n3:three ab ab\n4-four\n--\n6-six\n7:seven ab\n")
+		Expect.equal(foundIn(sample, pattern: "ab", chosen: chosen, piece: piece, tellsEnd: true), expected: "1:one ab\n2-two\n3:three ab ab\n4-four\n--\n6-six\n7:seven ab\n")
 	end 'around'
 end 'the lines are the same whatever pieces the bytes come in'
 
@@ -53,7 +62,7 @@ test 'the parts of a file give what the whole gives'
 	var chosen = settings.Settings.standard(1)
 	chosen.lineNumbers = true
 	chosen.byteOffsets = true
-	let whole = foundIn(sample, pattern: "ab|i", chosen: chosen, piece: 64)
+	let whole = foundIn(sample, pattern: "ab|i", chosen: chosen, piece: 64, tellsEnd: false)
 	let bytes = sample.toByteArray()
 	var searcher = searcherOf("ab|i", chosen: chosen)
 	var number = 1 as Count
@@ -61,7 +70,7 @@ test 'the parts of a file give what the whole gives'
 	var tally = Tally.empty()
 	while start < bytes.count() 'parts'
 		let stop = after(try ByteSearch.findByte(0x0A, within: bytes, from: start) as Count otherwise bytes.count())
-		var feed = PieceFeed.over(sample.sliceBytes(start, endPos: min(stop, bytes.count())).clone(), piece: 3)
+		var feed = PieceFeed.over(sample.sliceBytes(start, endPos: min(stop, bytes.count())).clone(), piece: 3, tellsEnd: false)
 		tally.add(searcher.searchPart(feed, shown: "x", offset: start, firstNumber: number))
 		number = after(number)
 		start = stop

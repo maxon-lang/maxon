@@ -10,18 +10,37 @@ export let sniffedBytes = 65536 as Count
 export interface Feed
 	// feed appends what comes next to the buffer, at most as much as it has room for, and gives how much; 0 is the end.
 	function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
+	// isAtEnd is whether it is known, without another feed, that nothing comes next.
+	function isAtEnd() returns bool
 end 'Feed'
 
 export type FileFeed implements Feed
 	var reader as FileStreamReader
+	// size is what the file had when it was opened, none where that is not known, and given how much of it was fed.
+	let size as Option with Count
+	var given = 0 as Count
 
 	export static function open(path FilePath) returns FileFeed throws FileAccessError
-		return FileFeed{reader: try File.openRead(path)}
+		var reader = try File.openRead(path)
+		let size = match reader.source.openedSize() 'size'
+			some(bytes) gives Option.some(bytes as Count)
+			none gives Option.none
+		end 'size'
+		return FileFeed{reader: reader, size: size}
 	end 'open'
 
 	export function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
-		return (try reader.source.readInto(buffer)) as Count
+		let read = (try reader.source.readInto(buffer)) as Count
+		given = plus(given, other: read)
+		return read
 	end 'feed'
+
+	export function isAtEnd() returns bool
+		return match size 'size'
+			some(bytes) gives given >= bytes
+			none gives false
+		end 'size'
+	end 'isAtEnd'
 
 	export function close(destructs self)
 		try reader.source.close() otherwise return
@@ -41,6 +60,10 @@ export type StdinFeed implements Feed
 		buffer.append(read)
 		return count
 	end 'feed'
+
+	export function isAtEnd() returns bool
+		return false
+	end 'isAtEnd'
 end 'StdinFeed'
 
 // Tally is what a search found, of one file or of all.
@@ -62,9 +85,9 @@ export type Tally
 		return Tally{}
 	end 'empty'
 
-	// passed is the tally of a file that was found not to match without a search.
-	export static function passed() returns Tally
-		return Tally{files: 1}
+	// passed is the tally of files that were not searched.
+	export static function passed(files Count) returns Tally
+		return Tally{files: files}
 	end 'passed'
 
 	export function add(mutates self, other Tally)
@@ -98,7 +121,8 @@ let mostHeld = 65536 as Count
 
 // Writer writes what is found of one file after another to standard output, with what separates the files.
 export type Writer
-	var separator as String
+	// separator is what is written between the lines of two files.
+	export let separator as String
 	var hasWritten = false
 	var isFresh = true
 	// held is what is still to be written, where the writer gathers what it is given, so that many small files take few writes.
@@ -134,18 +158,22 @@ export type Writer
 		hasWritten = true
 		if not gathers 'now'
 			if isApart then print(separator)
-			print(String.from(bytes))
+			Console.write(bytes)
 			return
 		end 'now'
 		if isApart then held.append(separator.toByteArray())
-		held.append(bytes.clone())
-		if held.count() >= mostHeld then self.flush()
+		if plus(held.count(), other: bytes.count()) < mostHeld 'little'
+			pushSlice(held, bytes: bytes, first: 0, last: bytes.count())
+			return
+		end 'little'
+		self.flush()
+		Console.write(bytes)
 	end 'write'
 
 	// flush writes what is held.
 	export function flush(mutates self)
 		if held.isEmpty() then return
-		print(String.from(held))
+		Console.write(held)
 		held.clear()
 	end 'flush'
 end 'Writer'
@@ -223,7 +251,7 @@ export type Searcher
 		isPart = true
 		self.searchFed(feed)
 		if settings.stats then tally.elapsed = Clock.elapsedNanos(startedAt) as Count
-		tally.printed = plus(tally.printed, other: printer.out.count())
+		tally.printed = plus(tally.printed, other: printer.printed())
 		return tally.clone()
 	end 'searchPart'
 
@@ -246,7 +274,7 @@ export type Searcher
 				buffer.reserve(max(plus(held, other: held), roomAtFirst))
 				continue 'parts'
 			end 'full'
-			isLast = got == 0
+			isLast = got == 0 or feed.isAtEnd()
 			decoder.decode(buffer, from: held, isLast: isLast)
 			tally.searched = plus(tally.searched, other: length(held, last: buffer.count()))
 			if base == 0 and held < sniffedBytes and not isPart then self.sniff()
@@ -303,7 +331,7 @@ export type Searcher
 	// flush writes out what was found so far where the searcher has a writer.
 	function flush(mutates self)
 		if printer.out.isEmpty() or not writer.isSome() then return
-		tally.printed = plus(tally.printed, other: printer.out.count())
+		tally.printed = plus(tally.printed, other: printer.printed())
 		self.writeOut()
 	end 'flush'
 
@@ -312,7 +340,7 @@ export type Searcher
 			some(mutates w) then w.write(printer.out)
 			none then return
 		end 'writer'
-		printer.out.clear()
+		printer.clear()
 	end 'writeOut'
 
 	// sniff looks for the NUL of a binary file.
@@ -590,7 +618,7 @@ export type Searcher
 			json or
 			quiet then self.flush()
 		end 'report'
-		tally.printed = plus(tally.printed, other: printer.out.count())
+		tally.printed = plus(tally.printed, other: printer.printed())
 		if settings.report == settings.Report.json then self.finishRecords()
 		self.writeOut()
 	end 'finish'
