@@ -1207,8 +1207,8 @@ and an index, and nothing counts references.
   or for the place of a `consumes` or `destructs` parameter). A name that stands for something else is judged there by
   what that borrows: a binding of a `match` that does not consume its subject by the subject, the variable of a `for` by
   what it walks, and a `let` bound to a borrowed
-  result by what lends it. It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a
-  type that holds a borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
+  result by what lends it. It is assigned to a variable or a field, or passed to a call beside a `mutates` or a `sets` argument of a
+  type that holds a borrow, only where that place borrows the same already (a `var` declared with no value borrows nothing yet), or is a parameter and it borrows only what the caller lends
   (`E3927`). What is read through a `let` or a `var` bound to a borrowed result borrows that name, not what lends it, so it is
   stored only where the name is borrowed already. A `var` bound to a borrowed result owns nothing, so the places it holds
   decide alone what it is given, whether or not its type holds a borrow (see "Ownership", `check.viewAssignOwn`). A variable that a closure captured may outlive everything else the closure sees, its parameters and other
