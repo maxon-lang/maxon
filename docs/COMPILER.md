@@ -1647,7 +1647,7 @@ Directives in comments say what the program must do:
 | `// model-target: x64-windows[, steps <n>]` | run a test of the runtime on the x64 Windows machine model. It must support `x64-windows`. A test that also supports `x64-linux` keeps its Linux model job. A harness that runs on both images may give its Windows baseline here, once, as a positive count whose fourfold limit fits a word. Its Linux baseline belongs on `// model-harness:`, as does the baseline of a single-image harness. Each image without a count uses the flat limit. The directive may occur once in a program and only under `tests/runtime/`. |
 | `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file or a directory that the model has nothing for), `sockets` (a socket of a family or a type that the model has none of), `processes` (a process operation, optionally followed by the blocker `foreign`, `ptrace`, `shell`, `perl`, `target` or `listener`, as in `// model-gap: processes shell`. The blocker describes what the test needs. The first process gap reached can vary with scheduling), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind), `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model") or `instructions` (a program that steps or reads the machine instructions of its own code, which the model does not run). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
 | `// move-gap: <kind>: <what meets the mode>` | a test that a run with `--move-stacks=<n>` cannot judge, since the mode makes what the test looks at another thing: `holds-stack-lists` (it holds the lock of the lists of free stacks, which no take of a stack goes through in the mode, where each stack is a mapping of its own), `reads-given-room` (it reads a room of the area that was given back, which the mode fills) or `measures-stacks` (it counts the memory of the stacks, each of which is a mapping of its own in the mode). Such a run moves its stacks at every check whatever `n` is, names the test as left out where it fails, and fails it where it passes, so that no directive outlives its reason. A run without the flag judges it as any other. A test that is only slow in the mode has none: each executable has at least 60 s there |
-| `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>][, moves <checks>][, holds <n>][, searched from <function>][, groups][, judges <check>...][, stops]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). The lane fails the test where a run of it that passed took more than half of that ("Tests", a line that has gone stale). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. `moves` puts `MAXON_MOVE_STACKS=<checks>`, from 1, in the environment of every run of the test on the machine model, by the lane and by `interp --model`, and has the model's compile keep every entry check, as `--keep-entry-checks` does, so that the runtime moves the stacks of its green threads there at any function's entry (see "The growth of a stack"); the lane fails the test where no run of it forced a move. The native run of the test has neither. `holds` has each searched run of the test held `<n>` times, from 1 to 1000, to judge what the debugger and the profiler say of it (the oracle `holdTrue`: "The machine model"); the lane fails the test where its runs had nothing judged of what one of the two readers said, and a compiler that runs on Wasi, which has neither reader, refuses it. `searched from <function>` has the search of each seed begin at the first entry of `<function>` ("A search from a function" under "The machine model"): the function is one of the test's program, its `// with:` files' among them, written as the source writes it, `f` or `Type.f`, and the compile of a model run keeps it one call. A search is refused, naming the function, where the program has no function of that name or its calibration run never enters it. `groups` has each seed of a search choose the control group that the program is in, its quota among it ("The machine model"); the native run and a run in turn have what they had. `judges` lists the checks of the test's own that a schedule may leave out: a run that made one writes the line `judged <check>` to its standard error, and `owed` is written by none, being the model's own look at what the scheduler owes; the lane fails the test where none of 100 runs or more made one of them. `stops` says that the test is there for the oracle `stopOwed`: the lane fails it where its runs had no return that was held to a stop made or left. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
+| `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>][, moves <checks>][, holds <n>][, searched from <function>][, groups][, judges <check>...][, stops]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). The lane fails the test where a run of it that passed took more than half of that ("Tests", a line that has gone stale). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. `moves` puts `MAXON_MOVE_STACKS=<checks>`, from 1, in the environment of every run of the test on the machine model, by the lane and by `interp --model`, and has the model's compile keep every entry check, as `--keep-entry-checks` does, so that the runtime moves the stacks of its green threads there at any function's entry (see "The growth of a stack"); the lane fails the test where no run of it forced a move. The native run of the test has neither. `holds` has each searched run of the test held `<n>` times, from 1 to 1000, to judge what the debugger says of it (the oracle `holdTrue`: "The machine model"); the lane fails the test where its runs had nothing judged of what the debugger said, and a compiler that runs on Wasi, which has no debugger, refuses it. `searched from <function>` has the search of each seed begin at the first entry of `<function>` ("A search from a function" under "The machine model"): the function is one of the test's program, its `// with:` files' among them, written as the source writes it, `f` or `Type.f`, and the compile of a model run keeps it one call. A search is refused, naming the function, where the program has no function of that name or its calibration run never enters it. `groups` has each seed of a search choose the control group that the program is in, its quota among it ("The machine model"); the native run and a run in turn have what they had. `judges` lists the checks of the test's own that a schedule may leave out: a run that made one writes the line `judged <check>` to its standard error, and `owed` is written by none, being the model's own look at what the scheduler owes; the lane fails the test where none of 100 runs or more made one of them. `stops` says that the test is there for the oracle `stopOwed`: the lane fails it where its runs had no return that was held to a stop made or left. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
 | `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
 **Manual tests.** The gate has no test that runs for long: a test that takes over 2 seconds a run on a quiet machine, on any target, is
@@ -9472,14 +9472,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     judged, P of them past work left to the monitor, K skipped (<reason> <count>, ...)`, and what `stopOwed` came to, `stops: J
     judged, T taken, E excused`, with how many times a green thread's stack moved and how many of those moves were forced, to a
     stack of the same size, which no growth and no shrink calls for, `moves: M, F of them forced`, and, for a harness with `holds`, what
-    they came to: `holds: N drawn, U never made; the debugger's D drawn, L made, J threads judged; the profiler's D drawn, A made by R
-    reads, C cut short, J threads judged; excused <times> in <place>, ...`. One is never made where its run is over before its switch
-    point, or where another is still held there. Each place where a reader may be excused has how often it was, or `never`. A harness with `judges` ends its line with
+    they came to: `holds: N drawn, U never made, J threads judged; excused <times> in <place>, ...`. One is never made where its run is over
+    before it comes to it. Each place where a reader may be excused has how often it was, or `never`. A harness with `judges` ends its line with
     `runs that judged: <check> in N, ...`. Then the same for every harness together (`every harness: probes: ...; stops: ...; moves: ...`). An oracle
     that skips every instant, or is asked at none, finds nothing and leaves a run as clean as one it judged, and these counts are
     what tells the two apart. So the lane also fails a harness that ran and had none of what a word of its line asks for: under
-    `stops` no return held to a stop was judged, taken or excused; under `holds` nothing that the debugger said was judged, or
-    nothing that the profiler did; under `moves` no move was forced; under `judges`, of a harness that had `judgesFromRuns` (100) runs, one of the checks
+    `stops` no return held to a stop was judged, taken or excused; under `holds` nothing that the debugger said was judged;
+    under `moves` no move was forced; under `judges`, of a harness that had `judgesFromRuns` (100) runs, one of the checks
     was made in none of them. A check that only some schedules come to, such as a look at the stacks that a dump listed, passes a
     run that never came to it, so a harness lists each such check on its line, and a run says when it made one. One seed may rightly
     make none, which is why the lane asks for one in many runs, and a check that few runs in a hundred come to is not listed: a row of the
@@ -9922,7 +9921,7 @@ same routines and the same image.
   none still runs while that many hold, so it may find the stores of all of them yet to go out, which no machine shows of such a process.
   arm64 is not modelled: there a release store and a later acquiring load stay in order. What follows a finding (the dump that the
   report asks for) holds none, and neither does a probe, which finds every thread waiting and so every buffer empty. A hold by a debugger
-  or a profiler empties none, though the stop that it makes does natively, since a hold changes nothing of the run; its reads find memory
+  empties none, though the stop that it makes does natively, since a hold changes nothing of the run; its reads find memory
   as it is with every buffer empty.
 
   **What shows it in the runtime.** Rows of `.plants` put a release store back where the runtime takes `storeSequential`, and each is red
@@ -10045,19 +10044,15 @@ same routines and the same image.
   (judged), those whose ask was taken first (taken) and those it excused.
 - **The hold oracle.** A searched run of a harness that says `holds <n>` stands n times for a reader from outside the program
   (`model.Holder`, `holder.maxon`), and `holdTrue` (`holdtrue.maxon`) compares what the reader says with what the machine runs. The
-  readers are the ones that ship (`maxon-bin/driver/modelholder.maxon`): the debug session's engine, over a host that has the model's
-  memory and registers and nothing else (`debugger.StoppedProgram`), and the profiler's capture and walk of one thread
-  (`debugger.SteppedCapture`). Neither has code of the model's.
+  reader is the debugger that ships (`maxon-bin/driver/modelholder.maxon`): the debug session's engine, over a host that has the model's
+  memory and registers and nothing else (`debugger.StoppedProgram`). It has no code of the model's.
 
-  **The two holds.** Where the debugger has stopped every thread, its reads are one look at one instant: that is right only for a
-  reader that stops every thread before its first read, so the look is asked of no other. It is told of every thread and of each
-  green thread that the program lists. The profiler holds one thread while the others run, so each of its reads is a step, with up
-  to 8,192 steps of the others between two of them; where no other thread can run it reads the rest at once. A held thread is not
-  runnable, and nothing else of the run knows of it.
+  **A hold** is one look at one instant, all reads of it: that is right only for a reader that stops every thread before its first read,
+  as the debugger does. The reader tells of every thread and of each green thread that the program lists.
 
-  **When.** The holds of a seed come from a stream of their own: the kind by a fair coin, at a switch point uniform among the
-  calibrated ones, and by another coin at once or up to 1,024 steps later. They change nothing of the draws of the search, and a look
-  at every thread none of the run's steps. A run in turn and the calibration have none.
+  **When.** The holds of a seed come from a stream of their own: each at a switch point uniform among the calibrated ones, and by a fair
+  coin at once or up to 1,024 steps later. They change nothing of the draws of the search and none of the run's steps. A run in turn and
+  the calibration have none.
 
   **What is true** is the machine's own state and no word that a reader reads (`followed.maxon`): each call that the machine makes, of
   the IR, a routine or a stub, leaves on its stack where it returns to, and each return takes the last one from there, so that a return
@@ -10070,7 +10065,7 @@ same routines and the same image.
   A walk has to be exactly those calls, in order: none missing, none twice and none besides, each with its address, its stack pointer and
   whether it is where the thread stands or where a call returns to, and, of a function of the IR that keeps a frame record, its frame
   pointer. Besides the frames it holds the reader to the place of the outermost frame, whose stack and how far below its high end, to the
-  green thread that a thread runs, to the thread that runs a green thread, and to have missed no frame. The debugger is held to the list
+  green thread that a thread runs, to the thread that runs a green thread, and to have missed no frame. It is held to the list
   of green threads too: each that `newGreen` has returned and that has not switched off its stack for the last time, once and by its id,
   and no other. A reader that sees nothing, or that says of every hold that it missed, is found at its first.
 
@@ -10078,15 +10073,13 @@ same routines and the same image.
   what `stackMoved` has stored in the system record: the old one until the store of the new stack pointer, and the new one, by the distance
   that the move goes, from then on.
 
-  **Where a reader is excused** is a closed set (`HoldMoment`) of four places. A reader is excused only where it says exactly what the
+  **Where a reader is excused** is a closed set (`HoldMoment`) of three places. A reader is excused only where it says exactly what the
   place has it say, and not what the machine has. The lane prints how often each was met.
 
   - In `newGreen`, before it returns: the debugger lists a green thread that is being made.
   - A green thread's stack before its first switch: the debugger shows the start of `rt.greenStart`, which the switch goes to, for one
     that has run nothing.
   - A finished green thread, from its last switch off its stack until its thread names another or none: the debugger still lists it.
-  - A stack of more frames than a sample holds: the profiler says the innermost ones, as many as it holds, and that it left some out. One
-    that says so of a stack that it could hold whole is found, and so is one that leaves frames out and does not say so.
 
   A thread before its first step in `rt.threadStart` and one past the return of its worker's main are held to what they run as any other.
 

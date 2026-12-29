@@ -1,34 +1,28 @@
 // The holds of a run: instants at which a reader from outside the program (Holder) has it stand, and what it then says is judged
 // (holdtrue.maxon). A run draws as many as its harness says, from a stream of their own, so that the schedule of a run draws what it draws
-// without them. A hold of every thread is one look, which changes nothing of the run. A hold of one thread, the one that runs, takes it
-// from the scheduler until the reader has read all that it goes by, a read at a time, with steps of the others between two of them.
+// without them. A hold is one look at every thread, which changes nothing of the run.
 
-// longestHoldDelay is the most steps that a hold comes after its switch point, and longestReadGap the most between two reads: a system call
-// takes as long as thousands of steps, in which another thread readies, runs and grows a green thread that the held one has parked.
+// longestHoldDelay is the most steps that a hold comes after its switch point.
 let longestHoldDelay = 1024 as LogBound
-
-let longestReadGap = 8192 as LogBound
 
 // noHold is a step and a switch point that no run reaches.
 let noHold = highestAddress
 
-// HoldDraw is a hold that a run draws: whether it is of every thread, and the switch point and the steps past it that it comes after.
+// HoldDraw is a hold that a run draws: the switch point and the steps past it that it comes after.
 type HoldDraw
-	var every as bool
 	var point as Count
 	var delay as Count
 
-	static function make(every bool, point Count, delay Count) returns HoldDraw
-		return HoldDraw{every: every, point: point, delay: delay}
+	static function make(point Count, delay Count) returns HoldDraw
+		return HoldDraw{point: point, delay: delay}
 	end 'make'
 
-	// drawn is a hold of either kind by a fair coin, at a switch point uniform among the calibrated ones, at the first boundary past it or,
-	// by a fair coin, a log-uniform count of steps later: most of a run's steps lie away from its switch points.
+	// drawn is a hold at a switch point uniform among the calibrated ones, at the first boundary past it or, by a fair coin, a log-uniform
+	// count of steps later: most of a run's steps lie away from its switch points.
 	static function drawn(mutates rng interp.Rng, calibrated Count) returns HoldDraw
-		let every = coin(rng, oneIn: fairOneIn)
 		let point = heldSum(rng.intN(calibrated), b: 1)
 		let delay = 0 if coin(rng, oneIn: fairOneIn) else logUniform(rng, least: 1, most: longestHoldDelay)
-		return HoldDraw.make(every, point: point, delay: delay)
+		return HoldDraw.make(point, delay: delay)
 	end 'drawn'
 end 'HoldDraw'
 
@@ -37,20 +31,10 @@ typealias HoldDraws = Array with HoldDraw
 function looksAtEach(calibrated Count) returns HoldDraws
 	var draws = HoldDraws.create(0)
 	for before in 0 upto calibrated 'points'
-		draws.push(HoldDraw.make(true, point: table.successor(before), delay: 0))
+		draws.push(HoldDraw.make(table.successor(before), delay: 0))
 	end 'points'
 	return draws
 end 'looksAtEach'
-
-// HeldThread is the thread that a reader holds, by its place, and how it stands.
-type HeldThread
-	var index as ThreadIndex
-	var stand as Stand
-
-	static function make(index ThreadIndex, consumes stand Stand) returns HeldThread
-		return HeldThread{index: index, stand: stand}
-	end 'make'
-end 'HeldThread'
 
 typealias HeldBy = Option with Holder
 
@@ -63,31 +47,27 @@ export union Holding
 end 'Holding'
 
 // Holds are the holds of a run: the reader, none for a run that has none; the holds still to come, the next one last; the switch point past
-// which the next is due, and the step at which something of a hold is due: the hold, or the next read of the thread that is held. Each is
-// noHold where nothing is, so that a step asks one compare. follows is whether the machine follows the run for the oracle (followed.maxon), from
-// its first step on, and greens are the green threads that it knows by that.
+// which the next is due, and the step at which it is. Each is noHold where no hold is, so that a step asks one compare. follows is whether the
+// machine follows the run for the oracle (followed.maxon), from its first step on, and greens are the green threads that it knows by that.
 type Holds
 	var holder as HeldBy
 	var draws as HoldDraws
-	var gaps as interp.Rng
 	var point as Count
 	var due as Count
-	var taken as Option with HeldThread
 	var tally as HoldTally
 	var follows as bool
 	var greens as GreensMade
 
 	static function none() returns Holds
-		return Holds{follows: false, greens: GreensMade.none(), holder: HeldBy.none, draws: HoldDraws.create(0), gaps: interp.Rng.stream(calibrationSeed, of: interp.DrawStream.holdGaps), point: noHold, due: noHold, taken: Option.none, tally: HoldTally.none()}
+		return Holds{follows: false, greens: GreensMade.none(), holder: HeldBy.none, draws: HoldDraws.create(0), point: noHold, due: noHold, tally: HoldTally.none()}
 	end 'none'
 
 	// of are the holds draws of a run by holder.
-	static function of(consumes holder Holder, consumes draws HoldDraws, seed ir.Word) returns Holds
+	static function of(consumes holder Holder, consumes draws HoldDraws) returns Holds
 		var holds = Holds.none()
 		holds.holder = HeldBy.some(holder)
 		holds.follows = true
-		holds.gaps = interp.Rng.stream(seed, of: interp.DrawStream.holdGaps)
-		holds.tally = HoldTally.ofDraws(draws)
+		holds.tally.drawn = draws.count()
 		holds.draws = draws
 		holds.draws.sortBy(function(a HoldDraw, b HoldDraw) gives b.point.compare(a.point))
 		holds.awaitNext()
@@ -99,7 +79,7 @@ type Holds
 		return match consumes holding 'holding'
 			nothing gives Holds.none()
 			holds(holder, count) gives Holds.drawn(holder, count: count, seed: seed, calibrated: calibrated)
-			looks(holder) gives Holds.of(holder, draws: looksAtEach(calibrated), seed: seed)
+			looks(holder) gives Holds.of(holder, draws: looksAtEach(calibrated))
 		end 'holding'
 	end 'ofRun'
 
@@ -111,7 +91,7 @@ type Holds
 				draws.push(HoldDraw.drawn(rng, calibrated: calibrated))
 			end 'holds'
 		end 'draws'
-		return Holds.of(holder, draws: draws, seed: seed)
+		return Holds.of(holder, draws: draws)
 	end 'drawn'
 
 	function awaitNext(mutates self)
@@ -124,29 +104,16 @@ type Holds
 		point = noHold
 		due = heldSum(step, b: table.itemAt(draws, at: table.predecessor(draws.count())).delay)
 	end 'passed'
-
-	function readLater(mutates self, step Count)
-		due = heldSum(step, b: logUniform(gaps, least: 1, most: longestReadGap))
-	end 'readLater'
 end 'Holds'
 
-// holdDue does what is due of the run's holds at a boundary between two steps, and says whether the running thread goes no further from it: it
-// was held, or the run ended. A probe's thread is none of the process's, and nothing is held while one runs.
+// holdDue makes the run's hold that is due at a boundary between two steps, and says whether the run ended by it. A probe's thread is none of
+// the process's, and nothing is held while one runs.
 function holdDue(mutates m Machine) returns bool
-	if m.probing then return false
-	if m.holding.taken.isSome() 'reading'
-		readFurther(m)
-		return m.ended()
-	end 'reading'
-	if not standsAtCode(m) then return false
-	let draw = try m.holding.draws.pop() otherwise panic("model: a hold is due that the run did not draw")
-	if draw.every 'every'
-		lookAtEvery(m)
-		m.holding.awaitNext()
-		return m.ended()
-	end 'every'
-	takeRunning(m)
-	return true
+	if m.probing or not standsAtCode(m) then return false
+	_ = try m.holding.draws.pop() otherwise panic("model: a hold is due that the run did not draw")
+	lookAtEvery(m)
+	m.holding.awaitNext()
+	return m.ended()
 end 'holdDue'
 
 // standsAtCode is whether the running thread stands at an address of its own code: at a place between two of its steps where the machine has
@@ -175,14 +142,6 @@ function stoppedThread(m Machine, index ThreadIndex) returns StoppedThread
 	return StoppedThread.of(threadAt(m.thread, slots: m.system.threads, current: m.current, index: index), pc: standingPc(m, index: index))
 end 'stoppedThread'
 
-// withoutHolder is the run's reader, which the caller gives back once it has asked it.
-function withoutHolder(mutates m Machine) returns Holder
-	return match consumes exchange(m.holding.holder, value: HeldBy.none) 'holder'
-		some(holder) gives holder
-		none gives panic("model: a hold of a run that has no holder")
-	end 'holder'
-end 'withoutHolder'
-
 // lookAtEvery has the reader look at every thread that lives, all of them where they stand, and judges what it says.
 function lookAtEvery(mutates m Machine)
 	var standing = StoppedThreads.create(0)
@@ -190,7 +149,10 @@ function lookAtEvery(mutates m Machine)
 		let index = placeOf(at)
 		if threadAt(m.thread, slots: m.system.threads, current: m.current, index: index).live() then standing.push(stoppedThread(m, index: index))
 	end 'threads'
-	var holder = withoutHolder(m)
+	var holder = match consumes exchange(m.holding.holder, value: HeldBy.none) 'holder'
+		some(reader) gives reader
+		none gives panic("model: a hold of a run that has no holder")
+	end 'holder'
 	let seen = holder.everyThread(m.memory, threads: standing)
 	m.holding.holder = HeldBy.some(holder)
 	m.holding.tally.looks = table.successor(m.holding.tally.looks)
@@ -198,75 +160,8 @@ function lookAtEvery(mutates m Machine)
 	if fault.isSome() then m.found(interp.Oracle.holdTrue, what: "a debugger that has stopped every thread is told {fault.unwrap()}")
 end 'lookAtEvery'
 
-// takeRunning holds the running thread for the reader, and gives the processor to another. Where no other can run, the reader reads all
-// that it goes by at once.
-function takeRunning(mutates m Machine)
-	let index = m.current
-	let standing = stoppedThread(m, index: index)
-	let stand = Stand.of(m, index: index)
-	var holder = withoutHolder(m)
-	holder.takes(standing)
-	m.holding.holder = HeldBy.some(holder)
-	m.holding.taken = Option.some(HeldThread.make(index, stand: stand))
-	m.holding.tally.taken = table.successor(m.holding.tally.taken)
-	m.stopRunning()
-	m.thread.held = true
-	if runnableOf(m.thread, slots: m.system.threads, current: m.current).isEmpty() 'alone'
-		readToEnd(m)
-		return
-	end 'alone'
-	m.holding.readLater(m.retired)
-	let next = m.picked()
-	m.switchTo(next)
-end 'takeRunning'
-
-// readFurther has the reader make its next read of the thread that it holds, and lets the thread go after the last.
-function readFurther(mutates m Machine)
-	var holder = withoutHolder(m)
-	let done = holder.readsOn(m.memory)
-	m.holding.holder = HeldBy.some(holder)
-	m.holding.tally.reads = table.successor(m.holding.tally.reads)
-	if done 'done'
-		letGo(m)
-	end 'done' else 'further'
-		m.holding.readLater(m.retired)
-	end 'further'
-end 'readFurther'
-
-function readToEnd(mutates m Machine)
-	while m.holding.taken.isSome() 'reads'
-		readFurther(m)
-	end 'reads'
-end 'readToEnd'
-
-// letGo judges what the reader says of the thread that it holds, which stands until then, and lets the thread run on.
-function letGo(mutates m Machine)
-	let taken = releaseTaken(m)
-	var holder = withoutHolder(m)
-	let seen = holder.lets()
-	m.holding.holder = HeldBy.some(holder)
-	m.holding.awaitNext()
-	m.holding.tally.judges(HoldReader.profiler)
-	let fault = threadFault(m, stand: taken.stand, seen: seen)
-	if fault.isSome() then m.found(interp.Oracle.holdTrue, what: "a profiler that holds the thread {taken.stand.tid} alone is told {fault.unwrap()}{seenText(m, seen: seen.frames, walk: taken.stand.walk)}")
-end 'letGo'
-
-function releaseTaken(mutates m Machine) returns HeldThread
-	let taken = match consumes exchange(m.holding.taken, value: Option.none as Option with HeldThread) 'taken'
-		some(held) gives held
-		none gives panic("model: no thread is held")
-	end 'taken'
-	var t = m.takeThread(taken.index)
-	t.held = false
-	m.putThread(taken.index, given: t)
-	return taken
-end 'releaseTaken'
-
-// endHolds ends the holds of a run that is over, or goes on only to write its dump: a thread that is held is let go with nothing judged.
+// endHolds ends the holds of a run that is over, or goes on only to write its dump.
 function endHolds(mutates m Machine)
 	m.holding.point = noHold
 	m.holding.due = noHold
-	if not m.holding.taken.isSome() then return
-	_ = releaseTaken(m)
-	m.holding.tally.unfinished = table.successor(m.holding.tally.unfinished)
 end 'endHolds'

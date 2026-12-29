@@ -196,40 +196,6 @@
 		return Option.some(SwitchPlace.make(registers.pc, switched: switched, ownCalls: threadCalls if thread == engine.host.processId else startedCalls, record: RunningRecord.of(engine), walk: engineWalk(engine)))
 	end 'switchPlace'
 
-	// leaveStopped lets the program go with every thread stopped where it stands: a SIGSTOP that waits for a thread is taken before the
-	// thread runs an instruction.
-	function leaveStopped(mutates engine DebugEngine with PtraceHost)
-		for thread in engine.host.threadList() 'threads'
-			if not engine.host.trace.signalThread(engine.host.processId as DebuggeeProcessId, thread: thread as DebuggeeThreadId, signal: signalOf(stopSignalName)) then panic("cannot stop thread {thread}")
-		end 'threads'
-		engine.host.holdThreads(Option.none)
-		if not engine.host.detach() then panic("the debugger did not let the program go")
-		engine.state = ProgramState.detached
-	end 'leaveStopped'
-
-	// sampledWalk is what the profile's sampler finds of a thread that stands at pc, by the walk it charges a sample to.
-	function sampledWalk(built BuiltProgram, pid Count, thread Count, textBase Count, pc Count) returns StackWalk
-		let reader = built.reader()
-		let process = try SampledProcess.open(try pid as Pid otherwise panic("a process id past its range")) otherwise (e) 'open'
-			panic("cannot sample the program: {e.name}")
-		end 'open'
-		let walk = FrameWalk.of(reader, imageBase: reader.imageBase(), textRva: FrameWalk.textRvaOf(reader))
-		var sampler = ProcessSampler.over(process, code: built.code.clone(), walk: walk, exitHold: false, deadline: RunDeadline.from(Clock.nowMs(), timeoutMs: deliveryBudgetMs as DurationMs))
-		_ = sampler.listed()
-		match consumes sampler.hold(thread) 'hold'
-			held then break
-			gone or
-			offProcessor or
-			waited or
-			unreadable then panic("the sampler did not hold the stopped thread")
-		end 'hold'
-		let walked = sampler.walked(thread)
-		sampler.resume(thread)
-		sampler.close()
-		if walked.pc != pc then panic("the sampler found the thread at {hexWord(walked.pc)}, not where the debugger left it, {hexWord(pc)}")
-		return StackWalk.of(reader, frames: walked.physical, textBase: textBase, identity: walked.outermost.clone().unwrap())
-	end 'sampledWalk'
-
 	function singleProcessor(built BuiltProgram) returns ProgramLaunch
 		var program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
 		if program.assign(oneProcessor).isSome() then panic("cannot set {oneProcessor}")
@@ -244,37 +210,29 @@
 		return program
 	end 'unpreempted'
 
-	// sampledSwitch samples a program at one instruction of a switch, in a run of its own, and is the place, none past the switch.
-	// A walk that differs from the debugger's joins wrong.
-	function sampledSwitch(built BuiltProgram, start Count, chosen ChosenSwitch, steps Count, mutates wrong StringArray) returns Option with SwitchPlace
+	// steppedSwitch takes a program to one instruction of a switch, in a run of its own, and is the place, none past the switch.
+	function steppedSwitch(built BuiltProgram, start Count, chosen ChosenSwitch, steps Count) returns Option with SwitchPlace
 		let reader = built.reader()
 		let textRva = FrameWalk.textRvaOf(reader)
 		var engine = launchedEngine(unpreempted(built), reader: reader)
 		let stood = switchPlace(engine, entry: codeEntryOf(built.exe.path, textRva: textRva).unwrap(), start: start, chosen: chosen, steps: steps)
-		if stood.isSome() 'stood'
-			let place = stood.clone().unwrap()
-			let thread = engine.thread
-			leaveStopped(engine)
-			let sampled = sampledWalk(built, pid: engine.host.processId, thread: thread, textBase: engine.frameWalk.textBase, pc: place.pc)
-			if sampled.names != place.walk.names or not sampled.identity.same(place.walk.identity) then wrong.push("{switchText(chosen)}, {steps} instructions in, at {hexWord(place.pc)}: {sampled.text()}, not {place.walk.text()}")
-		end 'stood'
 		engine.terminate()
 		return stood
-	end 'sampledSwitch'
+	end 'steppedSwitch'
 
 	// endsAStack is whether a walk is of the stack that calls ends, whole.
 	function endsAStack(names String, calls String) returns bool
 		return names == calls or " {names}".endsWith(calls)
 	end 'endsAStack'
 
-	// sampleSwitch samples every instruction of a switch, which goes off the stack that ends in left and on the one that ends in
-	// reached, where threadCalls stands for the own stack of the thread that makes it. The word for the running stack names the stack it stands on at each, but at the first past the load of the stack pointer: that
-	// is the switch's own, which sets the word there.
-	function sampleSwitch(built BuiltProgram, start Count, chosen ChosenSwitch, left String, reached String, mutates wrong StringArray)
+	// walkSwitch walks the thread at every instruction of a switch, which goes off the stack that ends in left and on the one that ends in
+	// reached, where threadCalls stands for the own stack of the thread that makes it. The word for the running stack names the stack that the
+	// thread stands on at each, but at the first past the load of the stack pointer: that is the switch's own, which sets the word there.
+	function walkSwitch(built BuiltProgram, start Count, chosen ChosenSwitch, left String, reached String)
 		var steps = 0 as Count
 		var onNew = false
 		while true 'instructions'
-			let stood = sampledSwitch(built, start: start, chosen: chosen, steps: steps, wrong: wrong)
+			let stood = steppedSwitch(built, start: start, chosen: chosen, steps: steps)
 			if not stood.isSome() then break
 			let place = stood.unwrap()
 			let calls = reached.clone() if place.switched else left.clone()
@@ -287,42 +245,34 @@
 			steps = table.successor(steps)
 		end 'instructions'
 		if not onNew then panic("{switchText(chosen)} left the runtime on the stack it began on")
-	end 'sampleSwitch'
+	end 'walkSwitch'
 
-	function sampleSwitchOffAnother()
+	function walkSwitchOffAnother()
 		let built = BuiltProgram.build("moving-switches", source: movingSource, options: StringArray.create(0))
-		var wrong = StringArray.create(0)
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		sampleSwitch(built, start: deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtStackSwitch)), chosen: ChosenSwitch.offAnother, left: greenCalls, reached: threadCalls, wrong: wrong)
+		walkSwitch(built, start: deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtStackSwitch)), chosen: ChosenSwitch.offAnother, left: greenCalls, reached: threadCalls)
 		Scheduler.unpinFromMachine()
 		built.discard()
-		requireNoWrong(wrong)
-	end 'sampleSwitchOffAnother'
+	end 'walkSwitchOffAnother'
 
-	function requireNoWrong(wrong StringArray)
-		if not wrong.isEmpty() then panic("{wrong.count()} walks of the sampler are of no one stack:\n{wrong.joined(separator: "\n")}")
-	end 'requireNoWrong'
-
-	function sampleEverySwitch()
+	function walkEverySwitch()
 		let built = BuiltProgram.build("switches", source: switchingSource, options: StringArray.create(0))
 		let start = deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtStackSwitch))
-		var wrong = StringArray.create(0)
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		sampleSwitch(built, start: start, chosen: ChosenSwitch.nth(1), left: threadCalls, reached: unrunCalls, wrong: wrong)
-		sampleSwitch(built, start: start, chosen: ChosenSwitch.nth(2), left: greenCalls, reached: threadCalls, wrong: wrong)
-		sampleSwitch(built, start: start, chosen: ChosenSwitch.nth(3), left: threadCalls, reached: greenCalls, wrong: wrong)
+		walkSwitch(built, start: start, chosen: ChosenSwitch.nth(1), left: threadCalls, reached: unrunCalls)
+		walkSwitch(built, start: start, chosen: ChosenSwitch.nth(2), left: greenCalls, reached: threadCalls)
+		walkSwitch(built, start: start, chosen: ChosenSwitch.nth(3), left: threadCalls, reached: greenCalls)
 		Scheduler.unpinFromMachine()
 		built.discard()
-		requireNoWrong(wrong)
-	end 'sampleEverySwitch'
+	end 'walkEverySwitch'
 
-	test 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on, which its word for the running stack names'
-		if ast.Target.host().system == ast.TargetSystem.linux then sampleEverySwitch()
-	end 'the sampler walks a thread at every instruction of a switch of stacks to the start of the stack it stands on, which its word for the running stack names'
+	test 'the debugger walks a thread at every instruction of a switch of stacks to the start of the stack it stands on, which its word for the running stack names'
+		if ast.Target.host().system == ast.TargetSystem.linux then walkEverySwitch()
+	end 'the debugger walks a thread at every instruction of a switch of stacks to the start of the stack it stands on, which its word for the running stack names'
 
-	test 'the sampler walks a thread that is not the first at every instruction of the switch by which main leaves it'
-		if ast.Target.host().system == ast.TargetSystem.linux then sampleSwitchOffAnother()
-	end 'the sampler walks a thread that is not the first at every instruction of the switch by which main leaves it'
+	test 'the debugger walks a thread that is not the first at every instruction of the switch by which main leaves it'
+		if ast.Target.host().system == ast.TargetSystem.linux then walkSwitchOffAnother()
+	end 'the debugger walks a thread that is not the first at every instruction of the switch by which main leaves it'
 
 	// stubbedSource runs routines of the stub: a wipe after a cipher, a long copy, the start of a thread, and a spin that the monitor
 	// stops. It watches SIGINT, whose handler it has only then. The runtime's copy of bytes makes a short copy itself and calls

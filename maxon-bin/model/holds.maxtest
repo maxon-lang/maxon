@@ -1,13 +1,11 @@
 // The holds of a run by a reader of the test's own, on a machine of one function that a test made by hand, and what a run draws.
 
-// OwnReader is a reader that takes a count of reads for a thread and then says one walk of it, and of a look at every thread that same one.
+// OwnReader is a reader that says one walk of each thread.
 type OwnReader implements Holder
 	var says as SeenThread
-	var wants as Count
-	var made as Count
 
-	static function saying(consumes says SeenThread, wants Count) returns OwnReader
-		return OwnReader{says: says, wants: wants, made: 0}
+	static function saying(consumes says SeenThread) returns OwnReader
+		return OwnReader{says: says}
 	end 'saying'
 
 	function everyThread(mutates self, mutates _ Memory, threads StoppedThreads) returns SeenProcess
@@ -17,70 +15,34 @@ type OwnReader implements Holder
 		end 'threads'
 		return SeenProcess.make(seen, greens: SeenGreens.create(0))
 	end 'everyThread'
-
-	function takes(mutates self, thread StoppedThread)
-		made = 0
-		says.tid = thread.tid
-	end 'takes'
-
-	function readsOn(mutates self, mutates _ Memory) returns bool
-		made = table.successor(made)
-		return made == wants
-	end 'readsOn'
-
-	function lets(mutates self) returns SeenThread
-		return says.clone()
-	end 'lets'
 end 'OwnReader'
-
-let readsWanted = 5 as Count
-
-// holdOf is the one hold of a run: at the first switch point, none passed yet.
-function holdOf(every bool) returns HoldDraws
-	return [HoldDraw.make(every, point: 1, delay: 0)] as HoldDraws
-end 'holdOf'
 
 // trueThread is what is so of the thread that stands in the mover: its one frame, which returns through a word that no code made.
 function trueThread(run OneFunction) returns SeenThread
 	let frame = SeenFrame.make(standingPc(run.m, index: run.m.current), sp: run.m.thread.regs.sp(), fp: run.m.thread.frames.base(), top: true)
-	return SeenThread.make(run.m.thread.tid, frames: [frame], place: Option.none, runs: Option.some(0 as Count), missed: false)
+	return SeenThread.make(run.m.thread.tid, frames: [frame], place: Option.none, runs: 0, missed: false)
 end 'trueThread'
 
-// holdOnce does the one hold of a run, by a reader that says says of its thread.
-function holdOnce(mutates run OneFunction, consumes says SeenThread, every bool)
-	run.m.holding = Holds.of(OwnReader.saying(says, wants: readsWanted), draws: holdOf(every), seed: 0)
-	run.m.holding.passed(run.m.retired)
-	_ = holdDue(run.m)
-end 'holdOnce'
-
-// expectReaderFault holds what a reader says of the mover's thread to be wrong by what, held alone and in a look at every thread.
+// expectReaderFault holds what a reader says of the mover's thread to be wrong by what, alone and in a look at every thread.
 function expectReaderFault(mutates run OneFunction, says SeenThread, what String) throws TestFailure
 	let alone = threadFault(run.m, stand: Stand.of(run.m, index: run.m.current), seen: says)
-	try Expect.isTrue(alone.isSome() and alone.clone().unwrap().contains(what), message: "held alone: {alone.clone().unwrap() if alone.isSome() else "no fault"}")
+	try Expect.isTrue(alone.isSome() and alone.clone().unwrap().contains(what), message: "alone: {alone.clone().unwrap() if alone.isSome() else "no fault"}")
 	let looked = processFault(run.m, seen: SeenProcess.make([says.clone()] as SeenThreads, greens: SeenGreens.create(0)))
 	try Expect.isTrue(looked.isSome() and looked.clone().unwrap().contains(what), message: "in a look: {looked.clone().unwrap() if looked.isSome() else "no fault"}")
 end 'expectReaderFault'
 
-test 'a thread that is held alone where no other can run is read to the end at once and runs on, and a look reads it where it stands'
-	var alone = Mover.idle()
-	let told = trueThread(alone)
-	holdOnce(alone, says: told, every: false)
-	Expect.isFalse(alone.m.ended())
-	Expect.isTrue(alone.m.thread.runnable())
-	Expect.equal(alone.m.holding.tally.taken, expected: 1)
-	Expect.equal(alone.m.holding.tally.reads, expected: readsWanted)
-	Expect.equal(alone.m.holding.tally.judgedBy(HoldReader.profiler), expected: 1)
-	Expect.equal(alone.m.holding.tally.judgedBy(HoldReader.debugger), expected: 0)
-	Expect.equal(alone.m.holding.due, expected: noHold)
+test 'a hold is one look at the thread where it stands, which runs on'
 	var looked = Mover.idle()
 	let seen = trueThread(looked)
-	holdOnce(looked, says: seen, every: true)
-	Expect.isFalse(looked.m.ended())
+	looked.m.holding = Holds.of(OwnReader.saying(seen), draws: [HoldDraw.make(1, delay: 0)])
+	looked.m.holding.passed(looked.m.retired)
+	Expect.isFalse(holdDue(looked.m))
+	Expect.isTrue(looked.m.thread.runnable())
 	Expect.equal(looked.m.holding.tally.looks, expected: 1)
-	Expect.equal(looked.m.holding.tally.reads, expected: 0)
-	Expect.equal(looked.m.holding.tally.judgedBy(HoldReader.debugger), expected: 1)
-	Expect.equal(looked.m.holding.tally.judgedBy(HoldReader.profiler), expected: 0)
-end 'a thread that is held alone where no other can run is read to the end at once and runs on, and a look reads it where it stands'
+	Expect.equal(looked.m.holding.tally.judged, expected: 1)
+	Expect.equal(looked.m.holding.due, expected: noHold)
+	Expect.equal(looked.m.holding.point, expected: noHold)
+end 'a hold is one look at the thread where it stands, which runs on'
 
 test 'each thing that a reader says wrong of a thread is a fault that says what'
 	var run = Mover.idle()
@@ -111,7 +73,7 @@ test 'each thing that a reader says wrong of a thread is a fault that says what'
 	missed.missed = true
 	expectReaderFault(run, says: missed, what: "that it missed a frame, where it has them all")
 	var runs = told.clone()
-	runs.runs = Option.some(leastCodeOfNothing)
+	runs.runs = leastCodeOfNothing
 	expectReaderFault(run, says: runs, what: "that it runs the green thread {leastCodeOfNothing:x}, where it runs 0")
 	run.m.thread.frames.note = Option.some(StackNote.make(0, number: run.m.thread.tid, span: StackSpan.none(), sp: 0))
 	expectReaderFault(run, says: told, what: "no place of its end, which is ")
@@ -168,7 +130,7 @@ test 'a thread that moves a stack is told on the old one until the place in its 
 	let standing = trueThread(run)
 	let sp = run.m.thread.regs.sp()
 	run.m.thread.frames.note = Option.some(StackNote.make(madeGreen, number: 0, span: StackSpan.make(ir.wrapSub(sp, b: 0x1000), high: ir.wrapAdd(sp, b: 0x1000)), sp: sp))
-	let unnamed = SeenThread.make(standing.tid, frames: standing.frames.clone(), place: Option.some(SeenPlace.make(StackOwner.unrecorded, below: ir.wrapSub(0, b: sp))), runs: Option.some(madeGreen), missed: false)
+	let unnamed = SeenThread.make(standing.tid, frames: standing.frames.clone(), place: Option.some(SeenPlace.make(StackOwner.unrecorded, below: ir.wrapSub(0, b: sp))), runs: madeGreen, missed: false)
 	run.m.thread.going = StackGoing.staying
 	let before = Stand.of(run.m, index: index)
 	Expect.isFalse(walkFault(run.m, seen: standing.frames, walk: before.walk).isSome(), message: "a move holds a reader to other frames before the thread has gone")
@@ -196,20 +158,15 @@ end 'a return is dropped as it is taken, stays as the place of rt.asyncPreempt w
 // leastCodeOfNothing is an address that the image of the mover has nothing at.
 let leastCodeOfNothing = 0x10 as Count
 
-test 'a thread that a reader holds cannot run, and one held as the run ends is let go and judged by nothing'
+test 'a hold that is still to come as the run ends is never made'
 	var run = Mover.idle()
-	let told = trueThread(run)
-	run.m.holding = Holds.of(OwnReader.saying(told, wants: readsWanted), draws: holdOf(false), seed: 0)
-	let stand = Stand.of(run.m, index: run.m.current)
-	run.m.thread.held = true
-	run.m.holding.taken = Option.some(HeldThread.make(run.m.current, stand: stand))
-	Expect.isFalse(run.m.thread.runnable())
+	run.m.holding = Holds.of(OwnReader.saying(trueThread(run)), draws: [HoldDraw.make(1, delay: 0)])
+	run.m.holding.passed(run.m.retired)
 	endHolds(run.m)
-	Expect.isTrue(run.m.thread.runnable())
-	Expect.equal(run.m.holding.tally.unfinished, expected: 1)
-	Expect.equal(run.m.holding.tally.judged, expected: 0)
+	Expect.equal(run.m.holding.tally.looks, expected: 0)
 	Expect.equal(run.m.holding.point, expected: noHold)
-end 'a thread that a reader holds cannot run, and one held as the run ends is let go and judged by nothing'
+	Expect.equal(run.m.holding.due, expected: noHold)
+end 'a hold that is still to come as the run ends is never made'
 
 test 'a note of whose stack one is goes with the stack, and with it the returns that lie in what moves'
 	var chain = FrameChain.none()
@@ -229,9 +186,8 @@ test 'a note of whose stack one is goes with the stack, and with it the returns 
 	Expect.equal(chain.heldReturns.get(1).slot, expected: 0x800)
 end 'a note of whose stack one is goes with the stack, and with it the returns that lie in what moves'
 
-test 'a seed draws the same holds every time, of both kinds and within the calibrated switch points, and none where nothing is calibrated'
+test 'a seed draws the same holds every time, within the calibrated switch points, and none where nothing is calibrated'
 	let calibrated = 500 as Count
-	var every = 0 as Count
 	var later = 0 as Count
 	let count = 400 as Count
 	var first = interp.Rng.stream(interp.seedOf(3), of: interp.DrawStream.holds)
@@ -239,24 +195,22 @@ test 'a seed draws the same holds every time, of both kinds and within the calib
 	for _ in 0 upto count 'draws'
 		let draw = HoldDraw.drawn(first, calibrated: calibrated)
 		let same = HoldDraw.drawn(again, calibrated: calibrated)
-		Expect.isTrue(draw.every == same.every and draw.point == same.point and draw.delay == same.delay, message: "one seed draws two holds")
+		Expect.isTrue(draw.point == same.point and draw.delay == same.delay, message: "one seed draws two holds")
 		Expect.isTrue(draw.point >= 1 and draw.point <= calibrated, message: "a hold at the switch point {draw.point}")
-		if draw.every then every = table.successor(every)
 		if draw.delay > 0 then later = table.successor(later)
 	end 'draws'
-	Expect.isTrue(every > count / 4 and every < count * 3 / 4, message: "{every} of {count} holds are of every thread")
 	Expect.isTrue(later > count / 4 and later < count * 3 / 4, message: "{later} of {count} holds come steps after their switch point")
 	var run = Mover.idle()
 	let says = trueThread(run)
-	let none = Holds.drawn(OwnReader.saying(says, wants: 1), count: 9, seed: 0, calibrated: 0)
+	let none = Holds.drawn(OwnReader.saying(says), count: 9, seed: 0, calibrated: 0)
 	Expect.equal(none.point, expected: noHold)
 	Expect.equal(none.tally.drawn, expected: 0)
-	let drawn = Holds.drawn(OwnReader.saying(trueThread(run), wants: 1), count: 9, seed: 0, calibrated: calibrated)
+	let drawn = Holds.drawn(OwnReader.saying(trueThread(run)), count: 9, seed: 0, calibrated: calibrated)
 	Expect.equal(drawn.draws.count(), expected: 9)
 	for i in 1 upto drawn.draws.count() 'order'
 		Expect.isTrue(drawn.draws.get(i).point <= drawn.draws.get(table.predecessor(i as Count)).point, message: "the next hold is not the last of the list")
 	end 'order'
-end 'a seed draws the same holds every time, of both kinds and within the calibrated switch points, and none where nothing is calibrated'
+end 'a seed draws the same holds every time, within the calibrated switch points, and none where nothing is calibrated'
 
 test 'the tallies of holds add, and say of each moment of the runtime how often it excused a reader, or never'
 	var tally = HoldTally.none()

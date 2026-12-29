@@ -1,5 +1,5 @@
-// A program that stands only to be read, by the two readers that hold one: a look at all of it (StoppedProgram), and the profiler's reads of
-// one thread (SteppedCapture), on the scene of the tests of which OS thread runs a green thread.
+// A program that stands only to be read, by a look at all of it (StoppedProgram), on the scene of the tests of which OS thread runs a green
+// thread.
 
 // ownParkFp is the frame record of runtime::park on thread a's own stack: the scene has its return into rt.threadStart there.
 let ownParkFp = aOwnRoot - 0x108
@@ -61,7 +61,7 @@ test 'a look at a program that stands says of its threads and of a green thread 
 		expectWalked("the thread on its own stack", names: walkedNames(sceneSidecar(), frames: a.frames), wanted: schedulerListing)
 		expectWalked("the thread on the green thread's stack", names: walkedNames(sceneSidecar(), frames: b.frames), wanted: runningListing)
 		expectWalked("the green thread", names: walkedNames(sceneSidecar(), frames: g.frames), wanted: runningListing)
-		if not a.runs.holds(0) or not b.runs.holds(sceneGreen) or not g.runner.holds(bThread) or g.id != 1 or g.record != sceneGreen then panic("stopped: the green thread runs on another thread")
+		if a.runs != 0 or b.runs != sceneGreen or not g.runner.holds(bThread) or g.id != 1 or g.record != sceneGreen then panic("stopped: the green thread runs on another thread")
 		let own = StackName.own(aThread).key()
 		if not greenPlace(a.outermost).startsWith("{own} ") then panic("stopped: the thread {aThread} ends at {greenPlace(a.outermost)}")
 		if greenPlace(b.outermost) != "{StackName.green(1).key()} {minus(greenHigh, by: greenMainFp + frameRecordBytes)}" then panic("stopped: the thread {bThread} ends at {greenPlace(b.outermost)}")
@@ -117,93 +117,11 @@ function standingDeep() returns StandingThread
 	return standingScene(aThread, sp: minus(deepRecordsAt, by: 0x18), fp: deepRecordsAt)
 end 'standingDeep'
 
-// deepCounts are a stack that the bound of a sample holds whole, the shallowest one that it cuts, and one far deeper.
-function deepCounts() returns project.CountList
-	return [mostFrames, table.successor(mostFrames), plus(mostFrames, by: 400)] as project.CountList
-end 'deepCounts'
-
 test 'a look says every frame of a stack, however deep it is'
-	for count in deepCounts() 'counts'
+	for count in [mostFrames, table.successor(mostFrames), plus(mostFrames, by: 400)] as project.CountList 'counts'
 		var program = StoppedProgram.of(sceneSidecar(), imageBase: 0) as StoppedProgram with WordMemory
 		program.stands(wholeScene(deepScene(count)), threads: [standingDeep(), standingOnGreen()])
 		let told = program.look().threads.get(0).clone()
 		if told.frames.count() != count or told.truncated then panic("a look tells {told.frames.count()} frames of {count}")
 	end 'counts'
 end 'a look says every frame of a stack, however deep it is'
-
-#if not os(Wasi)
-	test 'the profiler says that a stack is cut short where a frame of it is left out, and not of one that its bound just holds'
-		for count in deepCounts() 'counts'
-			var capture = SteppedCapture.of(sceneSidecar(), imageBase: 0, text: walkText(ast.TargetArch.x64)) as SteppedCapture with WordMemory
-			capture.takes(standingDeep())
-			// A stack is copied by whole chunks, so memory goes on past its end.
-			var words = deepScene(count)
-			words.append(project.CountList.filled(stackChunkBytes / wordBytes, value: 0))
-			_ = readsAll(capture, words: words)
-			let told = capture.lets()
-			if told.frames.count() != mostFrames then panic("the profiler: {told.frames.count()} frames are told of {count}")
-			if told.truncated != (count > mostFrames) then panic("the profiler: {count} frames are told as {"cut short" if told.truncated else "whole"}")
-		end 'counts'
-	end 'the profiler says that a stack is cut short where a frame of it is left out, and not of one that its bound just holds'
-
-	// steppedCapture is the profiler's reader of the scene, which has taken thread b.
-	function steppedCapture() returns SteppedCapture with WordMemory
-		var capture = SteppedCapture.of(sceneSidecar(), imageBase: 0, text: walkText(ast.TargetArch.x64)) as SteppedCapture with WordMemory
-		capture.takes(standingOnGreen())
-		return capture
-	end 'steppedCapture'
-
-	// readsAll makes the reads of a held thread over a memory of words, and is how many there are.
-	function readsAll(mutates capture SteppedCapture with WordMemory, words project.CountList) returns Count
-		var reads = 0 as Count
-		while true 'reads'
-			reads = table.successor(reads)
-			capture.stands(WordMemory.of(walkMemoryBase, words: words.clone()))
-			let done = capture.readsOn()
-			_ = capture.leaves()
-			if done then return reads
-		end 'reads'
-		panic("stopped: a capture with no end")
-	end 'readsAll'
-
-	test 'the profiler reads a held thread one read at a time, says of it what is there, and goes by what it read alone'
-		var capture = steppedCapture()
-		let words = sceneRunning()
-		let reads = readsAll(capture, words: words)
-		if reads < 8 then panic("stopped: a held thread is read by {reads} reads")
-		let told = capture.lets()
-		expectWalked("the held thread", names: walkedNames(sceneSidecar(), frames: told.frames), wanted: runningListing)
-		if told.id != bThread or told.truncated or told.runs.isSome() then panic("stopped: the held thread is told of wrongly")
-		if greenPlace(told.outermost) != "{StackName.green(1).key()} {minus(greenHigh, by: greenMainFp + frameRecordBytes)}" then panic("stopped: the held thread ends at {greenPlace(told.outermost)}")
-		capture.takes(standingOnGreen())
-		if readsAll(capture, words: words) != reads then panic("stopped: a thread taken again is not read anew")
-		_ = capture.lets()
-	end 'the profiler reads a held thread one read at a time, says of it what is there, and goes by what it read alone'
-
-	test 'a word that changes between two reads is the one that its own read met'
-		var changed = sceneRunning()
-		placeWalkWord(changed, address: plus(sceneGreen, by: contractLayout().stack), value: 0)
-		let whole = greenPlaceAfter(0, words: sceneRunning(), later: changed)
-		if whole == greenPlaceAfter(1000, words: sceneRunning(), later: changed) then panic("stopped: the stack word is no part of what is told: {whole}")
-		var told = StringArray.create(0)
-		for reads in 0 to 40 'at'
-			let place = greenPlaceAfter(reads as Count, words: sceneRunning(), later: changed)
-			if told.isEmpty() or told.get(table.predecessor(told.count())) != place then told.push(place)
-		end 'at'
-		if told.count() != 2 then panic("stopped: a change of one word at each read is told as {told.joined(separator: " | ")}")
-	end 'a word that changes between two reads is the one that its own read met'
-
-	// greenPlaceAfter is where a held thread ends whose memory is words for its first reads, reads of them, and later from then on.
-	function greenPlaceAfter(reads Count, words project.CountList, later project.CountList) returns String
-		var capture = steppedCapture()
-		var made = 0 as Count
-		while true 'reads'
-			capture.stands(WordMemory.of(walkMemoryBase, words: words.clone() if made < reads else later.clone()))
-			let done = capture.readsOn()
-			_ = capture.leaves()
-			if done then return greenPlace(capture.lets().outermost)
-			made = table.successor(made)
-		end 'reads'
-		panic("stopped: a capture with no end")
-	end 'greenPlaceAfter'
-#endif

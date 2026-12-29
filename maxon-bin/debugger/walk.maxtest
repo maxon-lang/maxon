@@ -977,70 +977,27 @@ end 'a thread off its green thread stack is walked on from the call that left it
 
 	let walkPreemptPageSp = 0x3000 as Count
 
-	function wordsToBytes(words project.CountList) returns ByteArray
-		var bytes = ByteArray.filled(try words.count() * wordBytes otherwise panic("wordsToBytes: overflow"), value: 0)
-		for i in 0 upto words.count() 'words'
-			putWord(bytes, at: try i * wordBytes otherwise panic("wordsToBytes: overflow"), value: table.itemAt(words, at: i))
-		end 'words'
-		return bytes
-	end 'wordsToBytes'
+	// SpannedMemory is the memory of a program's stacks and records, each readable at its own addresses.
+	type SpannedMemory implements ProgramMemory
+		var spans as Array with WordMemory
 
-	function copyFromStackSpan(mutates buffered ByteArray, spanBase Count, span ByteArray, address Count, count Count) returns Option with Count
-		if address < spanBase or address >= plus(spanBase, by: span.count()) then return Option.none
-		let offset = minus(address, by: spanBase)
-		let available = minus(span.count(), by: offset)
-		let copied = available if available < count else count
-		buffered = (try span.slice(offset, endIndex: plus(offset, by: copied)) otherwise panic("MultiStackReader: slice")).toArray()
-		return Option.some(copied)
-	end 'copyFromStackSpan'
-
-	type MultiStackReader implements HeldReader
-		var bases as project.CountList
-		var spans as Array with ByteArray
-		var records as WordMemory
-		var buffered as ByteArray
-
-		static function of(consumes bases project.CountList, consumes spans Array with ByteArray, consumes records WordMemory) returns MultiStackReader
-			return MultiStackReader{bases: bases, spans: spans, records: records, buffered: ByteArray.create(0)}
+		static function of(consumes spans Array with WordMemory) returns SpannedMemory
+			return SpannedMemory{spans: spans}
 		end 'of'
 
-		function copyPrefix(mutates self, address Count, count Count) returns Count
-			for i in 0 upto bases.count() 'spans'
-				let hit = copyFromStackSpan(buffered, spanBase: table.itemAt(bases, at: i), span: table.itemAt(spans, at: i), address: address, count: count)
-				if hit.isSome() then return hit.unwrap()
+		function readSystem(address Count, count Count) returns Option with ByteArray
+			for span in spans 'spans'
+				let read = span.readSystem(address, count: count)
+				if read.isSome() then return read
 			end 'spans'
-			buffered = ByteArray.create(0)
-			return 0
-		end 'copyPrefix'
+			return Option.none
+		end 'readSystem'
+	end 'SpannedMemory'
 
-		function copiedBytes(count Count) returns ByteArray
-			return buffered.clone()
-		end 'copiedBytes'
-
-		function readLimit() returns Count
-			return 0x4000
-		end 'readLimit'
-
-		function readWord(mutates self, address Count) returns Option with Count
-			for i in 0 upto bases.count() 'spans'
-				let hit = sliceSpan(table.itemAt(bases, at: i), span: table.itemAt(spans, at: i), address: address, count: wordBytes)
-				if hit.isSome() then return Option.some(word(hit.unwrap(), at: 0, width: wordBytes))
-			end 'spans'
-			return records.readWord(address)
-		end 'readWord'
-	end 'MultiStackReader'
-
-	function walkFrozenSnapshot(what String, code ImageCode, consumes bases project.CountList, consumes spans Array with ByteArray, consumes contextWords project.CountList, seed PhysicalFrame, base Count, expectSignal bool) returns String
-		var walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-		let reader = MultiStackReader.of(bases, spans: spans, records: WordMemory.of(walkMemoryBase, words: contextWords))
-		var capture = HeldCapture.begun(reader, walk: walk, code: code, seed: seed.clone(), base: Option.some(base))
-		if capture.stands.signalStack.isSome() != expectSignal then panic("{what}: the thread stands on its signal stack: {capture.stands.signalStack.isSome()}")
-		copyFurther(capture, walk: walk, code: code)
-		let frozen = FrozenWindow.of(capture.takeWindow())
-		let frames = walk.frames(frozen, code: code, seed: seed, base: Option.some(base)).frames.clone()
-		let missed = missedSnapshot(frozen, walk: walk, code: code, physical: frames, base: Option.some(base))
-		return "{walkedNames(code.sidecar(), frames: frames)}{" missed" if missed else ""}"
-	end 'walkFrozenSnapshot'
+	function spannedWalk(code ImageCode, consumes spans Array with WordMemory, seed PhysicalFrame, base Count) returns String
+		let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+		return walkedNames(code.sidecar(), frames: walk.frames(SpannedMemory.of(spans), code: code, seed: seed, base: Option.some(base)).frames)
+	end 'spannedWalk'
 
 	function workerStackWords() returns project.CountList
 		var words = project.CountList.filled(walkMemoryWords, value: 0)
@@ -1053,7 +1010,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 
 	function expectAltStackWalk(what String, code ImageCode, arch ast.TargetArch, consumes mainWords project.CountList, consumes altWords project.CountList, calleePc Count, calleeSp Count, calleeFp Count, base Count, wanted String)
 		let seed = contextSeed(stoppedRegisters(arch, pc: calleePc, sp: calleeSp, fp: calleeFp, link: 0))
-		let names = walkFrozenSnapshot(what, code: code, bases: [walkAltStackBase, walkMemoryBase], spans: [wordsToBytes(altWords), wordsToBytes(mainWords)], contextWords: mainWords, seed: seed, base: base, expectSignal: true)
+		let names = spannedWalk(code, spans: [WordMemory.of(walkAltStackBase, words: altWords), WordMemory.of(walkMemoryBase, words: mainWords)], seed: seed, base: base)
 		expectWalked(what, names: names, wanted: wanted)
 	end 'expectAltStackWalk'
 
@@ -1105,7 +1062,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		expectAltStackWalk("{triple} alternate stack callee, {deliveries} deliveries", code: code, arch: arch, mainWords: mainWords, altWords: altWords, calleePc: stopped.pc, calleeSp: stopped.sp, calleeFp: stopped.fp, base: walkLinuxBase(arch), wanted: wanted)
 	end 'expectDeliveriesWalk'
 
-	test 'a frozen snapshot of a signal handler or its callee on an alternate stack walks through to the interrupted stack'
+	test 'a signal handler or its callee on an alternate stack is walked through to the interrupted stack'
 		expectDeliveriesWalk("x64-linux", arch: ast.TargetArch.x64, deliveries: 1)
 		expectDeliveriesWalk("arm64-linux", arch: ast.TargetArch.arm64, deliveries: 1)
 		let macCode = walkCode("arm64-macos", arch: ast.TargetArch.arm64)
@@ -1120,16 +1077,16 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		placeWalkWord(macAlt, address: macCalleeFp, value: altTrampolineFp, base: walkAltStackBase)
 		placeWalkWord(macAlt, address: plus(macCalleeFp, by: wordBytes), value: plus(walkSigreturnStart, by: macosTrampolinePrologue as Count), base: walkAltStackBase)
 		expectAltStackWalk("arm64-macos alternate stack callee", code: macCode, arch: ast.TargetArch.arm64, mainWords: macMain, altWords: macAlt, calleePc: plus(walkFaultStart, by: 12), calleeSp: minus(macCalleeFp, by: 0x10), calleeFp: macCalleeFp, base: walkTsd, wanted: "runtime::fault rt.sigreturn runtime::wait main rt.entry")
-	end 'a frozen snapshot of a signal handler or its callee on an alternate stack walks through to the interrupted stack'
+	end 'a signal handler or its callee on an alternate stack is walked through to the interrupted stack'
 
-	test 'a frozen snapshot of a handler that a signal stopped the handler of another signal for walks through each to the stack below them all'
+	test 'a handler that a signal stopped the handler of another signal for is walked through each to the stack below them all'
 		for deliveries in 2 to mostDeliveries 'deliveries'
 			expectDeliveriesWalk("x64-linux", arch: ast.TargetArch.x64, deliveries: deliveries)
 			expectDeliveriesWalk("arm64-linux", arch: ast.TargetArch.arm64, deliveries: deliveries)
 		end 'deliveries'
-	end 'a frozen snapshot of a handler that a signal stopped the handler of another signal for walks through each to the stack below them all'
+	end 'a handler that a signal stopped the handler of another signal for is walked through each to the stack below them all'
 
-	function snapshotDoorWalk(triple String, arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count, nested bool = false) returns String
+	function spannedDoorWalk(triple String, arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count, nested bool = false) returns String
 		let code = workerDoorCode(triple, arch: arch, door: door)
 		let windows = triple == "x64-windows"
 		let windowsSlot = plus(walkTeb, by: plus(target.tebTlsSlotsOffset, by: walkWindowsKey))
@@ -1145,24 +1102,24 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			placeInnermostDoor(greenWords, door: at, low: walkWorkerStackBase, high: walkWorkerStackHigh)
 		end 'listed'
 		let seed = contextSeed(stoppedRegisters(arch, pc: pc, sp: at, fp: at, link: walkOutsideImage))
-		return walkFrozenSnapshot("{triple} {ir.rtSymbol(door)}", code: code, bases: [walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(workerWords), wordsToBytes(greenWords)], contextWords: greenWords, seed: seed, base: walkTeb if windows else walkLinuxBase(arch), expectSignal: false)
-	end 'snapshotDoorWalk'
+		return spannedWalk(code, spans: [WordMemory.of(walkWorkerStackBase, words: workerWords), WordMemory.of(walkMemoryBase, words: greenWords)], seed: seed, base: walkTeb if windows else walkLinuxBase(arch))
+	end 'spannedDoorWalk'
 
-	test 'a frozen snapshot of a thread off its green thread stack walks across the worker and green thread stacks'
+	test 'a thread off its green thread stack is walked across the worker and green thread stacks'
 		for triple in ["x64-linux", "arm64-linux", "x64-windows"] 'triples'
 			let arch = ast.TargetArch.arm64 if triple == "arm64-linux" else ast.TargetArch.x64
-			let inside = snapshotDoorWalk(triple, arch: arch, door: ir.Rt.rtOnWorkerStack, recorded: true, pc: plus(walkParkStart, by: 8), fp: walkWorkerRunFp)
+			let inside = spannedDoorWalk(triple, arch: arch, door: ir.Rt.rtOnWorkerStack, recorded: true, pc: plus(walkParkStart, by: 8), fp: walkWorkerRunFp)
 			expectWalked("{triple} in a function on the worker's stack", names: inside, wanted: "runtime::park rt.onWorkerStack runtime::wait main rt.entry")
 			for door in ir.workerStackDoors 'doors'
-				let off = snapshotDoorWalk(triple, arch: arch, door: door, recorded: true, pc: walkDoorReturn, fp: walkWorkerDoorFp)
+				let off = spannedDoorWalk(triple, arch: arch, door: door, recorded: true, pc: walkDoorReturn, fp: walkWorkerDoorFp)
 				expectWalked("{triple} in {ir.rtSymbol(door)} on the worker's stack", names: off, wanted: "runtime::wait main rt.entry")
-				let on = snapshotDoorWalk(triple, arch: arch, door: door, recorded: false, pc: walkDoorReturn, fp: walkDoorCalledFp)
+				let on = spannedDoorWalk(triple, arch: arch, door: door, recorded: false, pc: walkDoorReturn, fp: walkDoorCalledFp)
 				expectWalked("{triple} in {ir.rtSymbol(door)} with no record", names: on, wanted: "{ir.rtSymbol(door)} runtime::wait main rt.entry")
-				let nested = snapshotDoorWalk(triple, arch: arch, door: door, recorded: true, pc: walkDoorReturn, fp: 0, nested: true)
+				let nested = spannedDoorWalk(triple, arch: arch, door: door, recorded: true, pc: walkDoorReturn, fp: 0, nested: true)
 				expectWalked("{triple} in {ir.rtSymbol(door)} used in its own call", names: nested, wanted: "{ir.rtSymbol(door)} runtime::fault {ir.rtSymbol(door)} runtime::wait main rt.entry")
 			end 'doors'
 		end 'triples'
-	end 'a frozen snapshot of a thread off its green thread stack walks across the worker and green thread stacks'
+	end 'a thread off its green thread stack is walked across the worker and green thread stacks'
 
 	// SystemHold is a thread held in the system's code that a door on its own stack called, in one of two calls of the same door nested in the
 	// one that left the green thread's stack: the program, its context and green thread's stack, the thread's own, and the frames of the two
@@ -1199,7 +1156,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		// placeOf is where a stack pointer of the held thread stands.
 		function placeOf(sp Count) returns StackPlace
 			let walk = FrameWalk.of(workerDoorCode(triple, arch: arch, door: door).sidecar(), imageBase: 0, textRva: 0)
-			return walk.placeOf(FrozenWindow.of(HeldWindow.of(walkMemoryBase, bytes: wordsToBytes(greenWords))), base: Option.some(self.base()), thread: walkStacksThread, sp: sp)
+			return walk.placeOf(WordMemory.of(walkMemoryBase, words: greenWords.clone()), base: Option.some(self.base()), thread: walkStacksThread, sp: sp)
 		end 'placeOf'
 
 		// unlisted has no door on the thread's list.
@@ -1236,28 +1193,23 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		end 'handlerWords'
 
 		// handlerNames is the walk of the thread in the system's code that handlerDoor called.
-		function handlerNames(mutates self, what String, words project.CountList) returns String
+		function handlerNames(mutates self, words project.CountList) returns String
 			placeWalkWord(greenWords, address: plus(walkContext, by: figureNamed(mxdbg.ContextSignalStackOffsetFigureName)), value: walkAltStackBase)
 			let code = workerDoorCode(triple, arch: arch, door: door)
 			let seed = contextSeed(stoppedRegisters(arch, pc: walkOutsideImage, sp: minus(self.handlerDoor(), by: 0x80), fp: walkSystemFp, link: walkOutsideImage))
-			return walkFrozenSnapshot(what, code: code, bases: [walkAltStackBase, walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(words), wordsToBytes(workerWords), wordsToBytes(greenWords)], contextWords: greenWords.clone(), seed: seed, base: self.base(), expectSignal: true)
+			return spannedWalk(code, spans: [WordMemory.of(walkAltStackBase, words: words.clone()), WordMemory.of(walkWorkerStackBase, words: workerWords.clone()), WordMemory.of(walkMemoryBase, words: greenWords.clone())], seed: seed, base: self.base())
 		end 'handlerNames'
 
 		// names is the walk of the hold from a stack pointer. The system's code keeps in the frame pointer and in the link register what it likes.
-		function names(what String, sp Count, link Count = walkOutsideImage) returns String
-			return self.walked(what, pc: walkOutsideImage, sp: sp, fp: walkSystemFp, link: link)
+		function names(sp Count, link Count = walkOutsideImage) returns String
+			return self.walked(walkOutsideImage, sp: sp, fp: walkSystemFp, link: link)
 		end 'names'
 
-		// walked is the walk of the hold from registers, by the memory as it stands and by a snapshot of it, which have to say the same.
-		function walked(what String, pc Count, sp Count, fp Count, link Count = walkOutsideImage) returns String
+		// walked is the walk of the hold from registers.
+		function walked(pc Count, sp Count, fp Count, link Count = walkOutsideImage) returns String
 			let code = workerDoorCode(triple, arch: arch, door: door)
 			let seed = contextSeed(stoppedRegisters(arch, pc: pc, sp: sp, fp: fp, link: link))
-			var memory = HeldWindow.of(walkMemoryBase, bytes: wordsToBytes(greenWords))
-			memory.withExtra(walkWorkerStackBase, extra: wordsToBytes(workerWords))
-			let live = walkedNames(code.sidecar(), frames: FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0).frames(FrozenWindow.of(memory), code: code, seed: seed, base: Option.some(self.base())).frames)
-			let held = walkFrozenSnapshot(what, code: code, bases: [walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(workerWords), wordsToBytes(greenWords)], contextWords: greenWords.clone(), seed: seed, base: self.base(), expectSignal: false)
-			if held != live then panic("{what}: the walk of the snapshot is '{held}', and that of the memory '{live}'")
-			return live
+			return spannedWalk(code, spans: [WordMemory.of(walkWorkerStackBase, words: workerWords.clone()), WordMemory.of(walkMemoryBase, words: greenWords.clone())], seed: seed, base: self.base())
 		end 'walked'
 	end 'SystemHold'
 
@@ -1270,9 +1222,9 @@ end 'a thread off its green thread stack is walked on from the call that left it
 				let hold = SystemHold.of(triple, door: door)
 				let inner = table.itemAt(hold.doors, at: 0)
 				let outer = table.itemAt(hold.doors, at: 1)
-				expectWalked("{triple} in the system by {name}, twice nested", names: hold.names("{triple} {name} twice", sp: minus(inner, by: 0x80)), wanted: "runtime::fault {name} runtime::fault {name} runtime::wait main rt.entry")
-				expectWalked("{triple} in the system by {name}, below another's", names: hold.names("{triple} {name} once", sp: minus(outer, by: 0x40)), wanted: "runtime::fault {name} runtime::wait main rt.entry")
-				expectWalked("{triple} in the system above both", names: hold.names("{triple} {name} above", sp: plus(outer, by: 0x40)), wanted: "runtime::wait main rt.entry")
+				expectWalked("{triple} in the system by {name}, twice nested", names: hold.names(minus(inner, by: 0x80)), wanted: "runtime::fault {name} runtime::fault {name} runtime::wait main rt.entry")
+				expectWalked("{triple} in the system by {name}, below another's", names: hold.names(minus(outer, by: 0x40)), wanted: "runtime::fault {name} runtime::wait main rt.entry")
+				expectWalked("{triple} in the system above both", names: hold.names(plus(outer, by: 0x40)), wanted: "runtime::wait main rt.entry")
 			end 'doors'
 		end 'triples'
 	end 'a thread in the system is walked from the call of the innermost door that its stack pointer is below, whichever left the green thread stack'
@@ -1288,7 +1240,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 					let inner = table.itemAt(hold.doors, at: 1)
 					hold.calledOnOwn(walkWorkerDoorFp, fp: walkEntryFp, pc: walkEntryReturn, green: green)
 					placeWorkerFrame(hold.greenWords, arch: hold.arch, fp: inner)
-					let names = hold.walked("{triple} {name} on the thread's own stack", pc: walkDoorReturn, sp: inner, fp: inner)
+					let names = hold.walked(walkDoorReturn, sp: inner, fp: inner)
 					expectWalked("{triple} in {name} used on the thread's own stack in another's call, green thread {hexWord(green)}", names: names, wanted: "{name} runtime::fault {name} rt.entry")
 				end 'named'
 			end 'doors'
@@ -1305,7 +1257,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 				hold.unlisted()
 				placeWalkWord(hold.greenWords, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: 0)
 				placeGreenSpans(hold.greenWords, green: green, stack: stack)
-				let names = hold.walked("{triple} {what}", pc: plus(walkParkStart, by: 8), sp: walkWorkerRunFp, fp: walkWorkerRunFp)
+				let names = hold.walked(plus(walkParkStart, by: 8), sp: walkWorkerRunFp, fp: walkWorkerRunFp)
 				expectWalked("{triple} in a move {what}", names: names, wanted: "runtime::park rt.moveStack runtime::wait main rt.entry")
 				let place = hold.placeOf(minus(walkWaitFp, by: frameRecordBytes))
 				if kindOfStack(place.stack) != StackKind.green then panic("{triple}: a frame of the green thread is on {place.key()} {what}")
@@ -1324,11 +1276,11 @@ end 'a thread off its green thread stack is walked on from the call that left it
 				if what == "leads to no memory" 'cut'
 					torn.workerWords.resize(minus(minus(walkWorkerStackHigh, by: 0x100), by: walkWorkerStackBase) / wordBytes)
 				end 'cut'
-				expectWalked("{triple} with a list that {what}", names: torn.names("{triple} {what}", sp: plus(inner, by: 0x20), link: walkMainReturn), wanted: "")
+				expectWalked("{triple} with a list that {what}", names: torn.names(plus(inner, by: 0x20), link: walkMainReturn), wanted: "")
 			end 'links'
 			var stray = SystemHold.of(triple, door: ir.Rt.rtHostCall)
 			placeInnermostDoor(stray.greenWords, door: 0x123450, low: walkWorkerStackBase, high: walkWorkerStackHigh)
-			expectWalked("{triple} with a list that begins outside the stack", names: stray.names("{triple} stray", sp: minus(inner, by: 0x80), link: walkMainReturn), wanted: "")
+			expectWalked("{triple} with a list that begins outside the stack", names: stray.names(minus(inner, by: 0x80), link: walkMainReturn), wanted: "")
 		end 'triples'
 	end 'a thread in the system whose list of doors is torn has no walk'
 
@@ -1341,7 +1293,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 				let inner = table.itemAt(hold.doors, at: 0)
 				placeDoorList(hold.workerWords, arch: hold.arch, doors: [inner, at], base: walkWorkerStackBase)
 				placeDoorOfFault(hold.workerWords, door: at, caller: table.itemAt(hold.doors, at: 1), base: walkWorkerStackBase)
-				expectWalked("{triple} with a door at {hexWord(at)}", names: hold.names("{triple} door at {hexWord(at)}", sp: plus(inner, by: 0x20)), wanted: "")
+				expectWalked("{triple} with a door at {hexWord(at)}", names: hold.names(plus(inner, by: 0x20)), wanted: "")
 			end 'places'
 		end 'triples'
 	end 'a list with a door between the frame of the call that left the green thread and the bound of the stack is torn'
@@ -1351,7 +1303,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		for triple in ["x64-linux", "arm64-macos", "arm64-linux"] 'triples'
 			let hold = SystemHold.of(triple, door: ir.Rt.rtHostCall)
 			let past = minus(walkWorkerStackBase, by: 0x100)
-			expectWalked("{triple} past the guard", names: hold.names("{triple} past the guard", sp: past), wanted: "runtime::fault rt.hostCall runtime::fault rt.hostCall runtime::wait main rt.entry")
+			expectWalked("{triple} past the guard", names: hold.names(past), wanted: "runtime::fault rt.hostCall runtime::fault rt.hostCall runtime::wait main rt.entry")
 			if kindOfStack(hold.placeOf(past).stack) != StackKind.own then panic("{triple}: a stack pointer past the guard is on {hold.placeOf(past).key()}")
 			var handler = SystemHold.of(triple, door: ir.Rt.rtHostCall)
 			placeWalkWord(handler.greenWords, address: plus(walkContext, by: figureNamed(mxdbg.ContextSignalStackOffsetFigureName)), value: minus(past, by: 0x100))
@@ -1392,7 +1344,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			let below = figureNamed(mxdbg.NestedDoorBelowX64FigureName if hold.arch == ast.TargetArch.x64 else mxdbg.NestedDoorBelowArm64FigureName)
 			placeWalkWord(altWords, address: minus(handlerDoor, by: below), value: inner, base: walkAltStackBase)
 			placeInnermostDoor(hold.greenWords, door: handlerDoor, low: walkWorkerStackBase, high: walkWorkerStackHigh)
-			expectWalked("{triple} handler in the system", names: hold.handlerNames("{triple} handler in the system", words: altWords), wanted: "runtime::fault rt.sigreturn runtime::fault rt.hostCall runtime::fault rt.hostCall runtime::wait main rt.entry")
+			expectWalked("{triple} handler in the system", names: hold.handlerNames(altWords), wanted: "runtime::fault rt.sigreturn runtime::fault rt.hostCall runtime::fault rt.hostCall runtime::wait main rt.entry")
 		end 'triples'
 	end 'a signal handler in the system over a thread in the system is walked from the door of each'
 
@@ -1402,11 +1354,11 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			var hold = SystemHold.of(triple, door: ir.Rt.rtHostCall)
 			hold.calledOnOwn(hold.handlerDoor(), fp: hold.handlerFp(), pc: plus(walkFaultStart, by: 0x0C), green: 0)
 			let altWords = hold.handlerWords(minus(walkWorkerDoorFp, by: 0x80), fp: walkWorkerDoorFp, link: walkMainReturn)
-			expectWalked("{triple} handler over no door", names: hold.handlerNames("{triple} handler over no door", words: altWords), wanted: wanted)
+			expectWalked("{triple} handler over no door", names: hold.handlerNames(altWords), wanted: wanted)
 		end 'triples'
 	end 'code outside the program that a signal stopped in no door is not walked from the door of the handler'
 
-	test 'a frozen snapshot of a signal handler over a worker-stack call walks across all three stacks'
+	test 'a signal handler over a worker-stack call is walked across all three stacks'
 		for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
 			let x64 = arch == ast.TargetArch.x64
 			let triple = "x64-linux" if x64 else "arm64-linux"
@@ -1417,12 +1369,12 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			let handlerFp = minus(walkAltSignalFrame, by: walkX64RecordBytes if x64 else walkFrameBytes as Count)
 			placeWalkWord(altWords, address: plus(handlerFp, by: wordBytes), value: walkSigreturnStart, base: walkAltStackBase)
 			let seed = contextSeed(stoppedRegisters(arch, pc: plus(walkFaultStart, by: 8), sp: handlerFp, fp: handlerFp, link: walkSigreturnStart))
-			let names = walkFrozenSnapshot("{triple} 3-stack", code: code, bases: [walkAltStackBase, walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(altWords), wordsToBytes(workerStackWords()), wordsToBytes(greenWords)], contextWords: greenWords, seed: seed, base: walkLinuxBase(arch), expectSignal: true)
+			let names = spannedWalk(code, spans: [WordMemory.of(walkAltStackBase, words: altWords), WordMemory.of(walkWorkerStackBase, words: workerStackWords()), WordMemory.of(walkMemoryBase, words: greenWords)], seed: seed, base: walkLinuxBase(arch))
 			expectWalked("{triple} signal over worker stack", names: names, wanted: "runtime::fault rt.sigreturn runtime::park rt.onWorkerStack runtime::wait main rt.entry")
 		end 'arches'
-	end 'a frozen snapshot of a signal handler over a worker-stack call walks across all three stacks'
+	end 'a signal handler over a worker-stack call is walked across all three stacks'
 
-	test 'a frozen snapshot at rt.asyncPreempt entry with a page-aligned sp keeps the word below sp'
+	test 'a thread at rt.asyncPreempt entry with a page-aligned sp is walked by the word below sp'
 		for triple in ["x64-linux", "arm64-linux", "arm64-macos"] 'triples'
 			let arch = ast.TargetArch.x64 if triple == "x64-linux" else ast.TargetArch.arm64
 			let code = walkCode(triple, arch: arch)
@@ -1436,10 +1388,10 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			placeWalkWord(words, address: mainFp, value: walkEntryFp if macos else 0)
 			placeWalkWord(words, address: plus(mainFp, by: wordBytes), value: walkEntryReturn)
 			let seed = contextSeed(stoppedRegisters(arch, pc: walkPreemptStart, sp: walkPreemptPageSp, fp: waitFp, link: walkMainReturn))
-			let names = walkFrozenSnapshot("{triple} page-aligned rt.asyncPreempt", code: code, bases: [walkMemoryBase], spans: [wordsToBytes(words)], contextWords: words, seed: seed, base: walkTsd if macos else walkLinuxBase(arch), expectSignal: false)
+			let names = spannedWalk(code, spans: [WordMemory.of(walkMemoryBase, words: words)], seed: seed, base: walkTsd if macos else walkLinuxBase(arch))
 			expectWalked("{triple} page-aligned rt.asyncPreempt", names: names, wanted: "rt.asyncPreempt runtime::wait main rt.entry")
 		end 'triples'
-	end 'a frozen snapshot at rt.asyncPreempt entry with a page-aligned sp keeps the word below sp'
+	end 'a thread at rt.asyncPreempt entry with a page-aligned sp is walked by the word below sp'
 
 	// The stacks of the case, outside the records' page. The green thread's has the size of its span's low bit.
 	let walkGreenHigh = 0x90000 as Count
@@ -1454,8 +1406,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 
 	let walkStacksThread = 1 as Count
 
-	// No copy holds a record of the program here, so each word that the ends are found by is one that the capture recorded.
-	test 'a frozen snapshot of a thread on any of its stacks finds whose it is in the words it recorded'
+	test 'whose stack a thread stands on is found of each of its stacks by the words of its records'
 		for triple in ["x64-linux", "arm64-linux", "arm64-macos"] 'triples'
 			let arch = ast.TargetArch.x64 if triple == "x64-linux" else ast.TargetArch.arm64
 			let macos = triple == "arm64-macos"
@@ -1467,14 +1418,60 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), value: walkOwnLow)
 			placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), value: walkOwnHigh)
 			let base = Option.some(walkTsd if macos else walkLinuxBase(arch))
+			let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+			let memory = WordMemory.of(walkMemoryBase, words: words)
 			for (sp, stack) in [(walkGreenHigh, StackName.green(walkGreenNumber)), (walkAltStackBase, StackName.signal(walkStacksThread)), (walkOwnHigh, StackName.own(walkStacksThread)), (walkGreenHigh + wordBytes, StackName.unrecorded)] 'stacks'
-				var walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-				let seed = contextSeed(stoppedRegisters(arch, pc: walkSpinStart, sp: sp, fp: 0, link: walkOutsideImage))
-				let reader = MultiStackReader.of(project.CountList.create(0), spans: Array.create(0), records: WordMemory.of(walkMemoryBase, words: words.clone()))
-				var capture = HeldCapture.begun(reader, walk: walk, code: code, seed: seed, base: base.clone())
-				let found = walk.placeOf(FrozenWindow.of(capture.takeWindow()), base: base, thread: walkStacksThread, sp: sp).stack.key()
+				let found = walk.placeOf(memory, base: base, thread: walkStacksThread, sp: sp).stack.key()
 				if found != stack.key() then panic("{triple}: the stack of {hexWord(sp)} is {found}, not {stack.key()}")
 			end 'stacks'
 		end 'triples'
-	end 'a frozen snapshot of a thread on any of its stacks finds whose it is in the words it recorded'
+	end 'whose stack a thread stands on is found of each of its stacks by the words of its records'
 #endif
+
+// The high ends of two stacks that the green thread of walkWords' context has in the cases below, with the thread's own stack between the two.
+let firstGreenStack = 0x10000 as Count
+
+let betweenLow = 0x18000 as Count
+
+let betweenHigh = 0x1C000 as Count
+
+let movedGreenStack = 0x20000 as Count
+
+// movingStackClass is how often the size of a stack is doubled for the two, over the smallest.
+let movingStackClass = 1 as Count
+
+let outermostThread = 9 as Count
+
+// outermostKeyAt is where a walk of one frame whose stack pointer is sp ends, where the thread names green thread id, whose stack runs down from
+// high.
+function outermostKeyAt(id Count, high Count, sp Count) returns String
+	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: walkRecordAt)
+	placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenIdOffsetFigureName)), value: id)
+	placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenStackOffsetFigureName)), value: plus(high, by: movingStackClass))
+	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), value: betweenLow)
+	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), value: betweenHigh)
+	let frame = PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: sp, fp: 0, link: Option.none, top: true)
+	let walk = FrameWalk.of(walkCode("x64-linux", arch: ast.TargetArch.x64).sidecar(), imageBase: 0, textRva: 0)
+	return walk.outermostPlace(WordMemory.of(walkMemoryBase, words: words), base: Option.some(walkTsdSlot()), thread: outermostThread, physical: [frame]).unwrap().key()
+end 'outermostKeyAt'
+
+test 'the walks of one green thread\'s stack before and after it moved are of one stack, and a later green thread\'s on its memory of another'
+	let first = outermostKeyAt(5, high: firstGreenStack, sp: minus(firstGreenStack, by: wordBytes))
+	table.assertEqStr(outermostKeyAt(5, high: movedGreenStack, sp: minus(movedGreenStack, by: wordBytes)), expected: first, label: "the stack once it moved")
+	let later = outermostKeyAt(6, high: firstGreenStack, sp: minus(firstGreenStack, by: wordBytes))
+	if later == first then panic("green thread 6's stack is named as green thread 5's: '{later}'")
+end 'the walks of one green thread\'s stack before and after it moved are of one stack, and a later green thread\'s on its memory of another'
+
+test 'a thread that stands on its own stack, between two that the green thread it still names goes over to, is told by its own'
+	let below = 8 * wordBytes
+	let own = StackPlace.of(StackEnds.make(StackName.own(outermostThread), low: betweenLow, high: betweenHigh), sp: minus(betweenHigh, by: below))
+	for high in [firstGreenStack, movedGreenStack] as project.CountList 'stacks'
+		let named = outermostKeyAt(5, high: high, sp: minus(betweenHigh, by: below))
+		if named != own.key() then panic("the thread's own stack is named '{named}'")
+	end 'stacks'
+	// The smallest address of the stack is of it, and the one below is not.
+	let lowest = minus(movedGreenStack, by: 2 * figureNamed(mxdbg.StackClassUnitFigureName))
+	if not outermostKeyAt(5, high: movedGreenStack, sp: lowest).contains("green thread 5") then panic("the low end of a stack is not of it")
+	if outermostKeyAt(5, high: movedGreenStack, sp: minus(lowest, by: wordBytes)).contains("green thread 5") then panic("what lies below a stack is of it")
+end 'a thread that stands on its own stack, between two that the green thread it still names goes over to, is told by its own'

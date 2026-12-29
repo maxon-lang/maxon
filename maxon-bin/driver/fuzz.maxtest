@@ -849,17 +849,13 @@ test 'the tally of a harness counts a gap apart from a failure, fails for either
 	if summary != "scheduler: 4 runs, 1 failures, 1 gaps, mean 100 steps (largest 100 of the limit 400) and 1.5 ms per run; probes: 0 judged, 0 of them past work left to the monitor, 0 skipped; stops: 0 judged, 0 taken, 0 excused; moves: 5, 1 of them forced" then panic("fuzz: the summary of a harness is {summary}")
 	var held = model.HoldTally.none()
 	held.drawn = 5
-	held.drawnLooks = 2
-	held.looks = 1
-	held.taken = 2
-	held.reads = 30
-	held.unfinished = 1
+	held.looks = 3
 	held.judged = 9
 	var looked = HarnessTally.new()
 	countRun(looked, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
-	let excused = "excused never in newGreen before it returns, never in a green thread's stack before its first switch, never in a finished green thread before its thread lets go of it, never in a stack of more frames than a sample holds"
+	let excused = "excused never in newGreen before it returns, never in a green thread's stack before its first switch, never in a finished green thread before its thread lets go of it"
 	let looks = looked.summary("held", directive: harnessRead("processors 1, steps 100, holds 5"))
-	if not looks.endsWith("moves: 0, 0 of them forced; holds: 5 drawn, 2 never made; the debugger's 2 drawn, 1 made, 0 threads judged; the profiler's 3 drawn, 2 made by 30 reads, 1 cut short, 9 threads judged; {excused}") then panic("fuzz: the summary of a harness whose runs are held is {looks}")
+	if not looks.endsWith("moves: 0, 0 of them forced; holds: 5 drawn, 2 never made, 9 threads judged; {excused}") then panic("fuzz: the summary of a harness whose runs are held is {looks}")
 	countRun(tally, kind: ModelVerdictKind.passed, steps: 250, nanos: 1500000)
 	countRun(tally, kind: ModelVerdictKind.passed, steps: 7, nanos: 1500000)
 	if tally.largestSteps != 250 then panic("fuzz: the largest run of a harness is {tally.largestSteps}")
@@ -1010,13 +1006,6 @@ test 'a malformed model-harness directive is a refusal that names its line, and 
 	requireRefusal(twice, fragments: fragmentsOf("// model-harness: processors 2", second: "one"), what: "a second model-harness line")
 end 'a malformed model-harness directive is a refusal that names its line, and never a panic'
 
-// heldJudging is what the holds of a run came to in which one thread was judged by what reader said of it.
-function heldJudging(reader model.HoldReader) returns model.HoldTally
-	var held = model.HoldTally.none()
-	held.judges(reader)
-	return held
-end 'heldJudging'
-
 // requireUnjudged has a tally fail the harness that says value, for a reason with part.
 function requireUnjudged(tally HarnessTally, value String, part String)
 	let why = tally.unjudged(harnessRead(value))
@@ -1052,12 +1041,9 @@ test 'a harness fails where a word of its directive asks for what none of its ru
 		requireJudged(settled, value: "processors 1, stops")
 		requireUnjudged(settled, value: "processors 1, holds 1", part: "the oracle of what holds a run")
 	end 'ways'
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: heldJudging(model.HoldReader.profiler))
-	requireUnjudged(tally, value: "processors 1, holds 1", part: "what the debugger is told")
-	var debugged = HarnessTally.new()
-	countRun(debugged, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: heldJudging(model.HoldReader.debugger))
-	requireUnjudged(debugged, value: "processors 1, holds 1", part: "what the profiler is told")
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: heldJudging(model.HoldReader.debugger))
+	var held = model.HoldTally.none()
+	held.judges()
+	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
 	requireJudged(tally, value: "processors 1, holds 1")
 	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 3)
 	requireUnjudged(tally, value: "processors 1, moves 1", part: "forced a move")

@@ -1,30 +1,23 @@
-// The debugger and the profiler as the reader that holds the threads of a run on the machine model (model.Holder). What it says is what the
-// walks that ship say: it hands them the model's memory and registers in place of a stopped process's, and what they say back to the model.
+// The debugger as the reader that holds the threads of a run on the machine model (model.Holder). What it says is what the walks that ship
+// say: it hands them the model's memory and registers in place of a stopped process's, and what they say back to the model.
 
-// HeldImage is what a reader goes by that holds the threads of a program, as a debugger takes it of the program's files: the debug info,
-// with the image's base, and the image's code.
-type HeldImage
-	var sidecar as mxdbg.MxdbgReader
-	var text as ByteArray
-
-	static function of(p ast.Project, linked backend.Linked) returns HeldImage
-		let sidecar = match consumes mxdbg.MxdbgReader.parse(backend.linkedSidecar(p, linked: linked), targets: target.debugInfoTargets()) 'parsed'
-			read(reader) gives reader
-			refused(reason) gives panic("driver: the debug info of a harness cannot be read: {reason}")
-		end 'parsed'
-		let text = linkedCode(linked, sidecar: sidecar)
-		return HeldImage{sidecar: sidecar, text: text}
-	end 'of'
-end 'HeldImage'
+// heldSidecar is what a reader goes by that holds the threads of a program, as a debugger takes it of the program's files: the debug info,
+// with the image's base.
+function heldSidecar(p ast.Project, linked backend.Linked) returns mxdbg.MxdbgReader
+	return match consumes mxdbg.MxdbgReader.parse(backend.linkedSidecar(p, linked: linked), targets: target.debugInfoTargets()) 'parsed'
+		read(reader) gives reader
+		refused(reason) gives panic("driver: the debug info of a harness cannot be read: {reason}")
+	end 'parsed'
+end 'heldSidecar'
 
 // PlannedHolds are the holds of the runs of a harness that says `holds`: how many each run draws, and what its reader goes by.
 type PlannedHolds
 	var count as Count
-	var image as frozen with HeldImage
+	var sidecar as frozen with mxdbg.MxdbgReader
 
 	static function of(program ModelProgram, count HoldsPerRun) returns PlannedHolds
 		return match program.held 'held'
-			some(image) gives PlannedHolds{count: count as Count, image: share(image)}
+			some(sidecar) gives PlannedHolds{count: count as Count, sidecar: share(sidecar)}
 			none gives panic("driver: holds of a program that was not compiled to be held")
 		end 'held'
 	end 'of'
@@ -34,23 +27,12 @@ type PlannedHolds
 		#if os(Wasi)
 			panic("driver: a compiler on Wasi has no debugger to hold a run for (heldHere)")
 		#else
-			return model.Holding.holds(ShippedReaders.of(self), count: count)
+			return model.Holding.holds(ShippedReader.of(self), count: count)
 		#endif
 	end 'holding'
 end 'PlannedHolds'
 
-// linkedCode is what the segment of an image's code holds from where the sidecar places the code.
-function linkedCode(linked backend.Linked, sidecar mxdbg.MxdbgReader) returns ByteArray
-	let placed = target.sum(sidecar.imageBase(), b: sidecar.figureCountNamed(mxdbg.ImageTextRvaFigureName).unwrap())
-	for segment in linked.segments() 'segments'
-		if not segment.access.executable or placed < segment.address then continue 'segments'
-		let from = placed - segment.address
-		if from < segment.bytes.count() then return table.itemsFrom(segment.bytes, from: from)
-	end 'segments'
-	panic("driver: no segment of a harness's image holds its code where its debug info places it")
-end 'linkedCode'
-
-// heldHere is whether this compiler has the debugger and the profiler, which hold a run's threads.
+// heldHere is whether this compiler has the debugger, which holds a run's threads.
 function heldHere() returns bool
 	#if os(Wasi)
 		return false
@@ -73,14 +55,12 @@ end 'heldHere'
 		end 'readSystem'
 	end 'ModelBytes'
 
-	// ShippedReaders are the debugger, which looks at every thread at once, and the profiler, which holds one.
-	type ShippedReaders implements model.Holder
+	// ShippedReader is the debugger, which looks at every thread at once.
+	type ShippedReader implements model.Holder
 		var stopped as debugger.StoppedProgram with ModelBytes
-		var profiled as debugger.SteppedCapture with ModelBytes
 
-		static function of(holds PlannedHolds) returns ShippedReaders
-			let base = holds.image.sidecar.imageBase()
-			return ShippedReaders{stopped: debugger.StoppedProgram.of(holds.image.sidecar.clone(), imageBase: base), profiled: debugger.SteppedCapture.of(holds.image.sidecar.clone(), imageBase: base, text: holds.image.text.clone())}
+		static function of(holds PlannedHolds) returns ShippedReader
+			return ShippedReader{stopped: debugger.StoppedProgram.of(thaw(holds.sidecar), imageBase: holds.sidecar.imageBase())}
 		end 'of'
 
 		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
@@ -98,27 +78,7 @@ end 'heldHere'
 			memory = exchange(left.memory, value: model.Memory.new())
 			return told
 		end 'look'
-
-		function takes(mutates self, thread model.StoppedThread)
-			profiled.takes(standingOf(thread))
-		end 'takes'
-
-		function readsOn(mutates self, mutates memory model.Memory) returns bool
-			profiled.stands(ModelBytes.of(exchange(memory, value: model.Memory.new())))
-			let done = profiled.readsOn()
-			var left = profiled.leaves()
-			memory = exchange(left.memory, value: model.Memory.new())
-			return done
-		end 'readsOn'
-
-		function lets(mutates self) returns model.SeenThread
-			return seenThread(self.toldAlone())
-		end 'lets'
-
-		function toldAlone(mutates self) returns debugger.ToldThread
-			return profiled.lets()
-		end 'toldAlone'
-	end 'ShippedReaders'
+	end 'ShippedReader'
 
 	// standingOf is a thread of the machine as a host reads it. The system shows a thread pointer of 0 until the program gives the thread one.
 	function standingOf(thread model.StoppedThread) returns debugger.StandingThread
@@ -143,7 +103,7 @@ end 'heldHere'
 			some(at) gives Option.some(model.SeenPlace.make(ownerOf(at.stack), below: at.below))
 			none gives Option.none as Option with model.SeenPlace
 		end 'outermost'
-		return model.SeenThread.make(look.id, frames: seenFrames(look.frames), place: place, runs: look.runs.clone(), missed: look.truncated)
+		return model.SeenThread.make(look.id, frames: seenFrames(look.frames), place: place, runs: look.runs, missed: look.truncated)
 	end 'seenThread'
 
 	function ownerOf(stack debugger.StackName) returns model.StackOwner

@@ -257,25 +257,9 @@ function placeFault(place Option with SeenPlace, walk TrueWalk) returns Option w
 	return Option.some("its end {said.text()}, which is {known.text()}")
 end 'placeFault'
 
-// sampleFrames are the frames that a profiler has to say of a stack that has more. The figure is the oracle's own, so that a reader which
-// stops earlier is found.
-let sampleFrames = 100 as Count
-
-// isFullSample is whether a profiler, which says nothing of what a thread runs, says of a stack that it left frames out, and has the
-// innermost sampleFrames of its frames right.
-function isFullSample(m Machine, seen SeenThread, walk TrueWalk) returns bool
-	if seen.runs.isSome() or not seen.missed or walk.frames.count() <= sampleFrames then return false
-	let held = walk.frames.slice(0, endIndex: sampleFrames)
-	return not walkFault(m, seen: seen.frames, walk: TrueWalk.make(held.toArray(), note: Option.none)).isSome()
-end 'isFullSample'
-
-// threadFault is what is wrong with what a reader says of a thread that stands as stand says, none where it is right or excused.
-function threadFault(mutates m Machine, stand Stand, seen SeenThread) returns Option with String
-	if seen.runs.isSome() and not seen.runs.holds(stand.green) then return Option.some("that it runs the green thread {seen.runs.clone().unwrap():x}, where it runs {stand.green:x}")
-	if isFullSample(m, seen: seen, walk: stand.walk) 'full'
-		m.holding.tally.met(HoldMoment.sampleFull)
-		return Option.none
-	end 'full'
+// threadFault is what is wrong with what a reader says of a thread that stands as stand says, none where it is right.
+function threadFault(m Machine, stand Stand, seen SeenThread) returns Option with String
+	if seen.runs != stand.green then return Option.some("that it runs the green thread {seen.runs:x}, where it runs {stand.green:x}")
 	var fault = walkFault(m, seen: seen.frames, walk: stand.walk)
 	if not fault.isSome() then fault = placeFault(seen.place, walk: stand.walk)
 	if not fault.isSome() and seen.missed then fault = Option.some("that it missed a frame, where it has them all")
@@ -324,8 +308,7 @@ function processFault(mutates m Machine, seen SeenProcess) returns Option with S
 		for thread in seen.threads 'seen'
 			if thread.tid != stand.tid then continue 'seen'
 			said = true
-			if not thread.runs.isSome() then return Option.some("nothing of what the thread {stand.tid} runs")
-			m.holding.tally.judges(HoldReader.debugger)
+			m.holding.tally.judges()
 			let fault = threadFault(m, stand: stand, seen: thread)
 			if fault.isSome() then return Option.some("of the thread {stand.tid} {fault.unwrap()}{seenText(m, seen: thread.frames, walk: stand.walk)}")
 		end 'seen'
@@ -335,7 +318,7 @@ function processFault(mutates m Machine, seen SeenProcess) returns Option with S
 	let listed = listFault(m, seen: seen.greens)
 	if listed.isSome() then return listed
 	for green in seen.greens 'greens'
-		m.holding.tally.judges(HoldReader.debugger)
+		m.holding.tally.judges()
 		let fault = greenFault(m, seen: green)
 		if fault.isSome() then return Option.some("of the green thread {green.id} at {green.record:x} {fault.unwrap()}{seenText(m, seen: green.frames, walk: TrueWalk.none())}")
 	end 'greens'

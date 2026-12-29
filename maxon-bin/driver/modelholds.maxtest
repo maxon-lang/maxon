@@ -1,7 +1,7 @@
 #if not os(Wasi)
-	// What the oracle holdTrue holds a debugger and a profiler to, by readers that say one thing wrong (Bend) of what the shipped ones say: each
-	// is found, and the shipped ones are not.
-	// Bend is what a reader says wrong. A bend of what only a debugger says leaves a profiler as it is.
+	// What the oracle holdTrue holds a debugger to, by readers that say one thing wrong (Bend) of what the shipped one says: each is found, and
+	// the shipped one is not.
+	// Bend is what a reader says wrong.
 	enum Bend
 		nothing
 		noFrame
@@ -23,7 +23,6 @@
 		offGreenPlace
 		missed
 		otherGreen
-		noGreen
 		noThread
 		threadTwice
 		otherRunner
@@ -61,7 +60,6 @@
 			offGreenPlace gives " bytes below the high end of "
 			missed gives "that it missed a frame, where it has them all"
 			otherGreen gives "that it runs the green thread "
-			noGreen gives "nothing of what the thread "
 			noThread gives "is told nothing of the thread "
 			threadTwice gives " threads, where "
 			otherRunner gives " runs it, where "
@@ -74,53 +72,16 @@
 		end 'bend'
 	end 'wordsOfBend'
 
-	// isOfDebugger is whether only what a debugger says has a word for the bend.
-	function isOfDebugger(bend Bend) returns bool
-		return match bend 'bend'
-			nothing or
-			noFrame or
-			noInnerFrame or
-			innerTwice or
-			strayInner or
-			noCaller or
-			callerTwice or
-			otherFunction or
-			offPc or
-			offCallerPc or
-			notTop or
-			offFrame or
-			offFramePointer or
-			noEnd or
-			offEnd or
-			noPlace or
-			offPlace or
-			offGreenPlace or
-			missed gives false
-			otherGreen or
-			noGreen or
-			noThread or
-			threadTwice or
-			otherRunner or
-			greenNoFrame or
-			noGreens or
-			noFirstGreen or
-			greenTwice or
-			strayGreen or
-			otherId gives true
-		end 'bend'
-	end 'isOfDebugger'
-
-	// BentReaders are the shipped readers with the bend in what the debugger says, or in what the profiler does. With inRoutines they bend
-	// what they say of a thread alone that stands in code that no IR has.
-	type BentReaders implements model.Holder
-		var shipped as ShippedReaders
+	// BentReader is the shipped reader with the bend in what it says. With inRoutines it bends what it says of a thread alone that stands in code
+	// that no IR has.
+	type BentReader implements model.Holder
+		var shipped as ShippedReader
 		var bend as Bend
-		var ofDebugger as bool
 		var inRoutines as bool
 		var sidecar as mxdbg.MxdbgReader
 
-		static function of(holds PlannedHolds, bend Bend, ofDebugger bool, inRoutines bool) returns BentReaders
-			return BentReaders{shipped: ShippedReaders.of(holds), bend: bend, ofDebugger: ofDebugger, inRoutines: inRoutines, sidecar: holds.image.sidecar.clone()}
+		static function of(holds PlannedHolds, bend Bend, inRoutines bool) returns BentReader
+			return BentReader{shipped: ShippedReader.of(holds), bend: bend, inRoutines: inRoutines, sidecar: thaw(holds.sidecar)}
 		end 'of'
 
 		function bends(told debugger.ToldThread) returns bool
@@ -130,7 +91,6 @@
 
 		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
 			var look = shipped.look(memory, threads: threads)
-			if not ofDebugger then return seenProcess(look)
 			for mutates thread in look.threads 'threads'
 				if self.bends(thread) then bendThread(thread, bend: bend)
 			end 'threads'
@@ -153,21 +113,7 @@
 			if bend == Bend.strayGreen then first.record = target.sum(first.record, b: offBy)
 			if bend == Bend.greenTwice or bend == Bend.strayGreen or bend == Bend.otherId then look.greens.push(first)
 		end 'bendList'
-
-		function takes(mutates self, thread model.StoppedThread)
-			shipped.takes(thread)
-		end 'takes'
-
-		function readsOn(mutates self, mutates memory model.Memory) returns bool
-			return shipped.readsOn(memory)
-		end 'readsOn'
-
-		function lets(mutates self) returns model.SeenThread
-			var told = shipped.toldAlone()
-			if not ofDebugger and self.bends(told) then bendThread(told, bend: bend)
-			return seenThread(told)
-		end 'lets'
-	end 'BentReaders'
+	end 'BentReader'
 
 	// nameAt is the function that the debug info has at pc, empty where it has none.
 	function nameAt(sidecar mxdbg.MxdbgReader, pc Count) returns String
@@ -204,8 +150,7 @@
 			offPlace then bendPlace(told, greensOnly: false)
 			offGreenPlace then bendPlace(told, greensOnly: true)
 			missed then told.truncated = true
-			otherGreen then told.runs = Option.some(target.sum(told.runs.clone().unwrap(), b: offBy)) if told.runs.isSome() else Option.none
-			noGreen then told.runs = Option.none
+			otherGreen then told.runs = target.sum(told.runs, b: offBy)
 			nothing or
 			noThread or
 			threadTwice or
@@ -284,8 +229,8 @@
 			return program.run([name.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: interp.seedOf(seed), schedule: schedule, steps: model.stepBound, races: model.RaceMode.ends, holding: holding)
 		end 'run'
 
-		function bent(seed Count, bend Bend, ofDebugger bool) returns model.ModelOutcome
-			return self.run(seed, holding: model.Holding.holds(BentReaders.of(planned, bend: bend, ofDebugger: ofDebugger, inRoutines: false), count: holdsPerTest as Count))
+		function bent(seed Count, bend Bend) returns model.ModelOutcome
+			return self.run(seed, holding: model.Holding.holds(BentReader.of(planned, bend: bend, inRoutines: false), count: holdsPerTest as Count))
 		end 'bent'
 	end 'HeldProgram'
 
@@ -321,11 +266,11 @@
 	// Two green threads that call down a few levels, park at the deepest and are readied again, while main waits for them.
 	let callersSource = "let testRounds = 6 as Count\n\nfunction main() returns ExitCode\n\tlet one = greenSpawn(__Raw.codeAddress(\"testRuns\"))\n\tlet two = greenSpawn(__Raw.codeAddress(\"testRuns\"))\n\tgreenReady(one)\n\tgreenReady(two)\n\tlet sum = __Raw.wrappingAdd(greenAwait(one), right: greenAwait(two))\n\treturn 0 if sum == 2 * testRounds * 6 else 1\nend 'main'\n\nfunction testRuns(_ Count) returns Count\n\tvar sum = 0 as Count\n\tfor _ in 0 upto testRounds 'rounds'\n\t\tsum = __Raw.wrappingAdd(sum, right: testDown(6))\n\tend 'rounds'\n\treturn sum\nend 'testRuns'\n\nfunction testDown(level Count) returns Count\n\tif level == 0 'deepest'\n\t\tgreenYield()\n\t\treturn 0\n\tend 'deepest'\n\tlet below = testDown(__Raw.wrappingSub(level, right: 1))\n\treturn __Raw.wrappingAdd(below, right: 1)\nend 'testDown'\n"
 
-	// expectBendFound holds a bend of one of the readers to be found in one of the seeds, by a finding that says it.
-	function expectBendFound(held HeldProgram, bend Bend, ofDebugger bool)
-		let reader = "a debugger that has stopped every thread is told " if ofDebugger else "a profiler that holds the thread "
+	// expectBendFound holds a bend of the reader to be found in one of the seeds, by a finding that says it.
+	function expectBendFound(held HeldProgram, bend Bend)
+		let reader = "a debugger that has stopped every thread is told "
 		for seed in 0 upto testSeeds 'seeds'
-			let outcome = held.bent(seed, bend: bend, ofDebugger: ofDebugger)
+			let outcome = held.bent(seed, bend: bend)
 			let found = foundTrue(outcome, what: "a reader bent by {bend.name}")
 			if not found.isSome() then continue 'seeds'
 			let said = found.unwrap()
@@ -333,117 +278,57 @@
 			if not said.contains(wordsOfBend(bend)) then panic("model holds: {bend.name} is found as \"{said}\", which does not say \"{wordsOfBend(bend)}\"")
 			return
 		end 'seeds'
-		panic("model holds: {bend.name} of {reader} is found in none of {testSeeds} seeds")
+		panic("model holds: {bend.name} is found in none of {testSeeds} seeds")
 	end 'expectBendFound'
 
-	test 'what the debugger and the profiler say of a program that stands is what the model runs, and each thing said wrong of it is found'
+	test 'what the debugger says of a program that stands is what the model runs, and each thing said wrong of it is found'
 		let held = HeldProgram.of("holds-callers", source: callersSource)
 		var tally = model.HoldTally.none()
 		for seed in 0 upto testSeeds 'honest'
-			let outcome = held.bent(seed, bend: Bend.nothing, ofDebugger: true)
-			let found = foundTrue(outcome, what: "the shipped readers")
-			if found.isSome() then panic("model holds: the seed {seed} of the shipped readers: {found.unwrap()}")
+			let outcome = held.bent(seed, bend: Bend.nothing)
+			let found = foundTrue(outcome, what: "the shipped reader")
+			if found.isSome() then panic("model holds: the seed {seed} of the shipped reader: {found.unwrap()}")
 			tally.add(outcome.holds)
 		end 'honest'
 		if tally.drawn != testSeeds * holdsPerTest as Count then panic("model holds: {tally.drawn} holds are drawn")
-		if tally.looks == 0 or tally.reads <= tally.taken or tally.judgedBy(model.HoldReader.debugger) <= tally.looks or tally.judgedBy(model.HoldReader.profiler) == 0 then panic("model holds: the readers judged too little{tally.text()}")
+		if tally.looks == 0 or tally.judged <= tally.looks then panic("model holds: the reader judged too little{tally.text()}")
 		for bend in Bend.allCases 'bends'
 			if bend == Bend.nothing then continue 'bends'
-			expectBendFound(held, bend: bend, ofDebugger: true)
-			if not isOfDebugger(bend) then expectBendFound(held, bend: bend, ofDebugger: false)
+			expectBendFound(held, bend: bend)
 		end 'bends'
-	end 'what the debugger and the profiler say of a program that stands is what the model runs, and each thing said wrong of it is found'
+	end 'what the debugger says of a program that stands is what the model runs, and each thing said wrong of it is found'
 
 	// expectFoundInRoutine holds a bend of the innermost frame to be found of a thread that stands in code that no IR has.
-	function expectFoundInRoutine(held HeldProgram, bend Bend, ofDebugger bool)
+	function expectFoundInRoutine(held HeldProgram, bend Bend)
 		for seed in 0 upto rareSeeds 'seeds'
-			let readers = BentReaders.of(held.planned, bend: bend, ofDebugger: ofDebugger, inRoutines: true)
-			let said = foundTrue(held.run(seed, holding: model.Holding.holds(readers, count: rareHolds)), what: "a reader bent by {bend.name}")
+			let reader = BentReader.of(held.planned, bend: bend, inRoutines: true)
+			let said = foundTrue(held.run(seed, holding: model.Holding.holds(reader, count: rareHolds)), what: "a reader bent by {bend.name}")
 			if not said.isSome() then continue 'seeds'
 			if not said.clone().unwrap().contains(wordsOfBend(bend)) or not said.clone().unwrap().contains(", the frames are [rt.") then panic("model holds: {bend.name} in a routine is found as \"{said.unwrap()}\"")
 			return
 		end 'seeds'
-		panic("model holds: {bend.name} is found of no thread that stands in a routine, of the debugger {ofDebugger}")
+		panic("model holds: {bend.name} is found of no thread that stands in a routine")
 	end 'expectFoundInRoutine'
 
 	test 'a frame of a routine that is the innermost one is found missing, twice and in another\'s place, as one of a function is'
 		let held = HeldProgram.of("holds-routines", source: callersSource)
 		for bend in [Bend.noInnerFrame, Bend.innerTwice, Bend.strayInner] 'bends'
-			expectFoundInRoutine(held, bend: bend, ofDebugger: true)
-			expectFoundInRoutine(held, bend: bend, ofDebugger: false)
+			expectFoundInRoutine(held, bend: bend)
 		end 'bends'
 	end 'a frame of a routine that is the innermost one is found missing, twice and in another\'s place, as one of a function is'
-
-	// A program whose main calls down further than a sample holds, and yields to a green thread at the deepest.
-	let sunkSource = "let testRounds = 3 as Count\n\nfunction main() returns ExitCode\n\tlet other = greenSpawn(__Raw.codeAddress(\"testRuns\"))\n\tgreenReady(other)\n\tlet sum = testRuns(0)\n\treturn 0 if greenAwait(other) == sum else 1\nend 'main'\n\nfunction testRuns(_ Count) returns Count\n\tvar sum = 0 as Count\n\tfor _ in 0 upto testRounds 'rounds'\n\t\tsum = __Raw.wrappingAdd(sum, right: testDown(130))\n\tend 'rounds'\n\treturn sum\nend 'testRuns'\n\nfunction testDown(level Count) returns Count\n\tif level == 0 'deepest'\n\t\tgreenYield()\n\t\treturn 0\n\tend 'deepest'\n\tlet below = testDown(__Raw.wrappingSub(level, right: 1))\n\treturn __Raw.wrappingAdd(below, right: 1)\nend 'testDown'\n"
-
-	// CutReaders are the shipped readers, but that the profiler says at most a count of frames of a stack, and of one that it cuts, that it missed
-	// some where says is so.
-	type CutReaders implements model.Holder
-		var shipped as ShippedReaders
-		var most as Count
-		var says as bool
-
-		static function of(holds PlannedHolds, most Count, says bool) returns CutReaders
-			return CutReaders{shipped: ShippedReaders.of(holds), most: most, says: says}
-		end 'of'
-
-		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
-			return shipped.everyThread(memory, threads: threads)
-		end 'everyThread'
-
-		function takes(mutates self, thread model.StoppedThread)
-			shipped.takes(thread)
-		end 'takes'
-
-		function readsOn(mutates self, mutates memory model.Memory) returns bool
-			return shipped.readsOn(memory)
-		end 'readsOn'
-
-		function lets(mutates self) returns model.SeenThread
-			var told = shipped.toldAlone()
-			if told.frames.count() < most then return seenThread(told)
-			while told.frames.count() > most 'cuts'
-				_ = told.frames.pop()
-			end 'cuts'
-			told.truncated = says
-			return seenThread(told)
-		end 'lets'
-	end 'CutReaders'
-
-	test 'a profiler may leave frames out of a stack that has more than a sample holds, where it says so and has all that fit'
-		let held = HeldProgram.of("holds-deep", source: sunkSource)
-		let bound = debugger.mostFrames
-		for (most, says) in [(bound, true), (bound, false), (table.predecessor(bound), true)] 'readers'
-			var full = 0 as Count
-			var found = Option.none as Option with String
-			for seed in 0 upto rareSeeds 'seeds'
-				let outcome = held.run(seed, holding: model.Holding.holds(CutReaders.of(held.planned, most: most, says: says), count: rareHolds))
-				full = target.sum(full, b: outcome.holds.metAt(model.HoldMoment.sampleFull))
-				found = foundTrue(outcome, what: "a reader of {most} frames")
-				if found.isSome() or full > 0 then break 'seeds'
-			end 'seeds'
-			if says and most == bound 'shipped'
-				if found.isSome() then panic("model holds: of a stack of more frames than a sample: {found.unwrap()}")
-				if full == 0 then panic("model holds: no sample is full")
-				continue 'readers'
-			end 'shipped'
-			if not found.isSome() or not found.clone().unwrap().contains(", past {most} others") then panic("model holds: a sample of {most} frames, which says {says}, is found as \"{found.unwrap() if found.isSome() else "right"}\"")
-		end 'readers'
-	end 'a profiler may leave frames out of a stack that has more than a sample holds, where it says so and has all that fit'
 
 	// A program whose main compares two long runs of bytes in the runtime's code until a green thread behind it has answered, so that a stop of
 	// main changes the return of a compare.
 	let comparedSource = "let testBytes = 4096 as Count\n\nfunction main() returns ExitCode\n\tlet one = testFilled()\n\tlet other = testFilled()\n\tlet answered = alloc(wordBytes)\n\t__Raw.storeWord(answered, offset: 0, value: unset)\n\tlet answerer = greenSpawn(__Raw.codeAddress(\"testAnswerer\"))\n\tgreenSetArgument(answerer, index: 0, value: answered)\n\tgreenReady(answerer)\n\twhile __Raw.loadAcquire(answered, offset: 0) == unset 'compare'\n\t\tif not bytesEqual(one, other: other, count: testBytes) then panic(\"two runs of one byte differ\")\n\tend 'compare'\n\t_ = greenAwait(answerer)\n\tfree(one)\n\tfree(other)\n\tfree(answered)\n\treturn 0\nend 'main'\n\nfunction testFilled() returns Count\n\tlet bytes = alloc(testBytes)\n\tfillBytes(bytes, count: testBytes, value: 7 as Byte)\n\treturn bytes\nend 'testFilled'\n\nfunction testAnswerer(g Count) returns Count\n\t__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: set)\n\treturn 0\nend 'testAnswerer'\n"
 
-	// ChangedReaders are the shipped readers, but that a debugger says of a frame which returns through the word that the runtime changed, the
+	// ChangedReader is the shipped reader, but that it says of a frame which returns through the word that the runtime changed, the
 	// address at, that it goes back a byte past where it does.
-	type ChangedReaders implements model.Holder
-		var shipped as ShippedReaders
+	type ChangedReader implements model.Holder
+		var shipped as ShippedReader
 		var at as Count
 
-		static function of(holds PlannedHolds, at Count) returns ChangedReaders
-			return ChangedReaders{shipped: ShippedReaders.of(holds), at: at}
+		static function of(holds PlannedHolds, at Count) returns ChangedReader
+			return ChangedReader{shipped: ShippedReader.of(holds), at: at}
 		end 'of'
 
 		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
@@ -464,19 +349,7 @@
 				none gives 0
 			end 'word' == at
 		end 'isChanged'
-
-		function takes(mutates self, thread model.StoppedThread)
-			shipped.takes(thread)
-		end 'takes'
-
-		function readsOn(mutates self, mutates memory model.Memory) returns bool
-			return shipped.readsOn(memory)
-		end 'readsOn'
-
-		function lets(mutates self) returns model.SeenThread
-			return shipped.lets()
-		end 'lets'
-	end 'ChangedReaders'
+	end 'ChangedReader'
 
 	test 'a frame below a return that the runtime changed goes back to where the call was made, and a byte past it is found'
 		var one = model.ProcessorChoices.empty()
@@ -485,9 +358,9 @@
 		let stub = held.program.image.linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt)).unwrap()
 		var bent = false
 		for seed in 0 upto rareSeeds 'seeds'
-			let honest = foundTrue(held.run(seed, holding: model.Holding.holds(ShippedReaders.of(held.planned), count: rareHolds)), what: "a program with a changed return")
+			let honest = foundTrue(held.run(seed, holding: model.Holding.holds(ShippedReader.of(held.planned), count: rareHolds)), what: "a program with a changed return")
 			if honest.isSome() then panic("model holds: the seed {seed} of a changed return: {honest.unwrap()}")
-			let said = foundTrue(held.run(seed, holding: model.Holding.holds(ChangedReaders.of(held.planned, at: stub), count: rareHolds)), what: "a reader of a changed return")
+			let said = foundTrue(held.run(seed, holding: model.Holding.holds(ChangedReader.of(held.planned, at: stub), count: rareHolds)), what: "a reader of a changed return")
 			if not said.isSome() then continue 'seeds'
 			if not said.clone().unwrap().contains(", where the frame above it returns at ") then panic("model holds: a byte past a changed return is found as \"{said.unwrap()}\"")
 			bent = true
@@ -499,16 +372,16 @@
 	// A program whose one green thread outgrows its stack once.
 	let grownOnceSource = "function main() returns ExitCode\n\tlet diver = greenSpawn(__Raw.codeAddress(\"testDiver\"))\n\tgreenReady(diver)\n\treturn 0 if greenAwait(diver) == 3240 else 1\nend 'main'\n\nfunction testDiver(_ Count) returns Count\n\treturn testDive(80)\nend 'testDiver'\n\nfunction testDive(level Count) returns Count\n\tif level == 0 then return 0\n\tlet below = testDive(__Raw.wrappingSub(level, right: 1))\n\treturn __Raw.wrappingAdd(below, right: level)\nend 'testDive'\n"
 
-	// MovedReaders are the shipped readers, but that the debugger has what a thread left on a green thread's stack lie further up in one look at a
+	// MovedReader is the shipped reader, but that it has what a thread left on a green thread's stack lie further up in one look at a
 	// move of that stack, the one of the number at among such looks: every frame under rt.moveStack, whose call returns to door, by as much.
-	type MovedReaders implements model.Holder
-		var shipped as ShippedReaders
+	type MovedReader implements model.Holder
+		var shipped as ShippedReader
 		var door as Count
 		var at as Count
 		var met as Count
 
-		static function of(holds PlannedHolds, door Count, at Count) returns MovedReaders
-			return MovedReaders{shipped: ShippedReaders.of(holds), door: door, at: at, met: 0}
+		static function of(holds PlannedHolds, door Count, at Count) returns MovedReader
+			return MovedReader{shipped: ShippedReader.of(holds), door: door, at: at, met: 0}
 		end 'of'
 
 		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
@@ -531,19 +404,7 @@
 				return
 			end 'frames'
 		end 'moves'
-
-		function takes(mutates self, thread model.StoppedThread)
-			shipped.takes(thread)
-		end 'takes'
-
-		function readsOn(mutates self, mutates memory model.Memory) returns bool
-			return shipped.readsOn(memory)
-		end 'readsOn'
-
-		function lets(mutates self) returns model.SeenThread
-			return shipped.lets()
-		end 'lets'
-	end 'MovedReaders'
+	end 'MovedReader'
 
 	// mostMoveLooks is more switch points than one move of a stack has.
 	let mostMoveLooks = 200 as Count
@@ -551,13 +412,13 @@
 	test 'at each instant of a move of a stack the frames lie on the one that the move is at, and all of them as far off is found'
 		let held = HeldProgram.of("holds-moved", source: grownOnceSource)
 		let door = target.sum(held.program.image.linked.resolve(ir.rtSymbol(ir.Rt.rtMoveStack)).unwrap(), b: model.doorFunctionReturned)
-		let honest = held.run(0, holding: model.Holding.looks(ShippedReaders.of(held.planned)))
+		let honest = held.run(0, holding: model.Holding.looks(ShippedReader.of(held.planned)))
 		let wrong = foundTrue(honest, what: "a program whose stack moves")
 		if wrong.isSome() then panic("model holds: of a stack that moves: {wrong.unwrap()}")
 		if honest.moves == 0 then panic("model holds: no stack of the program moved")
 		var looks = 0 as Count
 		while looks < mostMoveLooks 'looks'
-			let said = foundTrue(held.run(0, holding: model.Holding.looks(MovedReaders.of(held.planned, door: door, at: looks))), what: "a reader of a move that is off")
+			let said = foundTrue(held.run(0, holding: model.Holding.looks(MovedReader.of(held.planned, door: door, at: looks))), what: "a reader of a move that is off")
 			if not said.isSome() then break 'looks'
 			let text = said.unwrap()
 			if not text.contains(" with the stack pointer ") then panic("model holds: frames that lie off a move are found as \"{text}\"")
@@ -575,22 +436,22 @@
 
 	typealias ThreadIds = Array with Count
 
-	// StrayReaders are the shipped readers, but for a frame more that they say of a thread that stands at an address: of any, or only of one
+	// StrayReader is the shipped reader, but for a frame more that it says of a thread that stands at an address: of any, or only of one
 	// whose context another thread has too and runs a green thread by.
-	type StrayReaders implements model.Holder
-		var shipped as ShippedReaders
+	type StrayReader implements model.Holder
+		var shipped as ShippedReader
 		var at as Count
 		var shares as bool
 
-		static function of(holds PlannedHolds, at Count, shares bool) returns StrayReaders
-			return StrayReaders{shipped: ShippedReaders.of(holds), at: at, shares: shares}
+		static function of(holds PlannedHolds, at Count, shares bool) returns StrayReader
+			return StrayReader{shipped: ShippedReader.of(holds), at: at, shares: shares}
 		end 'of'
 
 		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
 			var look = shipped.look(memory, threads: threads)
 			var running = ThreadIds.create(0)
 			for told in look.threads 'runs'
-				if told.runs.isSome() and not told.runs.holds(0) then running.push(told.id)
+				if told.runs != 0 then running.push(told.id)
 			end 'runs'
 			for mutates told in look.threads 'threads'
 				if not self.strays(told.id, threads: threads, running: running) then continue 'threads'
@@ -611,67 +472,48 @@
 			end 'standing'
 			return false
 		end 'strays'
-
-		function takes(mutates self, thread model.StoppedThread)
-			shipped.takes(thread)
-		end 'takes'
-
-		function readsOn(mutates self, mutates memory model.Memory) returns bool
-			return shipped.readsOn(memory)
-		end 'readsOn'
-
-		function lets(mutates self) returns model.SeenThread
-			return shipped.lets()
-		end 'lets'
-	end 'StrayReaders'
+	end 'StrayReader'
 
 	test 'a thread before its first step and one whose context is a new thread\'s are told as they stand, and a frame too many of either is found'
 		let held = HeldProgram.of("holds-ended", source: endedSource, lingers: true)
 		let start = held.program.image.linked.resolve(ir.rtSymbol(ir.Rt.rtThreadStart)).unwrap()
-		let honest = held.run(0, holding: model.Holding.looks(ShippedReaders.of(held.planned)))
+		let honest = held.run(0, holding: model.Holding.looks(ShippedReader.of(held.planned)))
 		let found = foundTrue(honest, what: "a program whose threads end")
 		if found.isSome() then panic("model holds: of threads that end: {found.unwrap()}")
 		for (step, shares) in [(model.threadChildStep, false), (model.threadGone, true)] 'moments'
-			let strayed = foundTrue(held.run(0, holding: model.Holding.looks(StrayReaders.of(held.planned, at: target.sum(start, b: step), shares: shares))), what: "a reader with a stray frame")
+			let strayed = foundTrue(held.run(0, holding: model.Holding.looks(StrayReader.of(held.planned, at: target.sum(start, b: step), shares: shares))), what: "a reader with a stray frame")
 			if not strayed.isSome() then panic("model holds: no reader is judged on a thread at step {step} of its start")
 			let said = strayed.unwrap()
 			if not said.contains(" {strayPc:x}, ") or not said.contains("rt.threadStart+{step:x}") then panic("model holds: a frame at {strayPc:x} of a thread at step {step} of its start is found as \"{said}\"")
 		end 'moments'
 	end 'a thread before its first step and one whose context is a new thread\'s are told as they stand, and a frame too many of either is found'
 
-	// NoLook is a reader that looks at nothing and takes a thread for one read.
+	// NoLook is a reader that looks at nothing: it tells of no thread, or, with misses, of each no frame and that it missed some.
 	type NoLook implements model.Holder
-		var tid as Count
+		var misses as bool
 
-		static function new() returns NoLook
-			return NoLook{tid: 0}
-		end 'new'
+		static function make(misses bool) returns NoLook
+			return NoLook{misses: misses}
+		end 'make'
 
 		function everyThread(mutates self, mutates _ model.Memory, threads model.StoppedThreads) returns model.SeenProcess
-			tid = threads.count()
-			return model.SeenProcess.make(model.SeenThreads.create(0), greens: model.SeenGreens.create(0))
+			var seen = model.SeenThreads.create(0)
+			for thread in threads 'threads'
+				if misses then seen.push(model.SeenThread.make(thread.tid, frames: model.SeenFrames.create(0), place: Option.none, runs: 0, missed: true))
+			end 'threads'
+			return model.SeenProcess.make(seen, greens: model.SeenGreens.create(0))
 		end 'everyThread'
-
-		function takes(mutates self, thread model.StoppedThread)
-			tid = thread.tid
-		end 'takes'
-
-		function readsOn(mutates self, mutates _ model.Memory) returns bool
-			return true
-		end 'readsOn'
-
-		function lets(mutates self) returns model.SeenThread
-			return model.SeenThread.make(tid, frames: model.SeenFrames.create(0), place: Option.none, runs: Option.none, missed: true)
-		end 'lets'
 	end 'NoLook'
 
 	test 'a reader that sees nothing, and one that always says that it missed, is found at its first hold'
 		let held = HeldProgram.of("holds-nothing", source: callersSource)
-		for seed in 0 upto testSeeds 'seeds'
-			let outcome = held.run(seed, holding: model.Holding.holds(NoLook.new(), count: holdsPerTest as Count))
-			if not foundTrue(outcome, what: "a reader that sees nothing").isSome() then panic("model holds: the seed {seed} of a reader that sees nothing ends well{outcome.holds.text()}")
-			if outcome.holds.looks + outcome.holds.taken != 1 then panic("model holds: a reader that sees nothing is held to{outcome.holds.text()}")
-		end 'seeds'
+		for misses in [false, true] 'readers'
+			for seed in 0 upto testSeeds 'seeds'
+				let outcome = held.run(seed, holding: model.Holding.holds(NoLook.make(misses), count: holdsPerTest as Count))
+				if not foundTrue(outcome, what: "a reader that sees nothing").isSome() then panic("model holds: the seed {seed} of a reader that sees nothing ends well{outcome.holds.text()}")
+				if outcome.holds.looks != 1 then panic("model holds: a reader that sees nothing is held to{outcome.holds.text()}")
+			end 'seeds'
+		end 'readers'
 	end 'a reader that sees nothing, and one that always says that it missed, is found at its first hold'
 
 	// A program whose main has green threads run one after another on one stack, each for a while, and which fails where the stack is not the same.
@@ -680,15 +522,15 @@
 	// reusedOwners are the green threads whose places are bent in turn: main, on a stack of its own, and the first two of those on one stack.
 	let reusedOwners = 3 as Count
 
-	// LaterReaders are the shipped readers, but that the debugger has the place of a thread's outermost frame off where that is on the stack of a
+	// LaterReader is the shipped reader, but that it has the place of a thread's outermost frame off where that is on the stack of a
 	// green thread that comes after right others.
-	type LaterReaders implements model.Holder
-		var shipped as ShippedReaders
+	type LaterReader implements model.Holder
+		var shipped as ShippedReader
 		var right as Count
 		var met as ThreadIds
 
-		static function of(holds PlannedHolds, right Count) returns LaterReaders
-			return LaterReaders{shipped: ShippedReaders.of(holds), right: right, met: ThreadIds.create(0)}
+		static function of(holds PlannedHolds, right Count) returns LaterReader
+			return LaterReader{shipped: ShippedReader.of(holds), right: right, met: ThreadIds.create(0)}
 		end 'of'
 
 		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
@@ -701,19 +543,7 @@
 			end 'threads'
 			return seenProcess(look)
 		end 'everyThread'
-
-		function takes(mutates self, thread model.StoppedThread)
-			shipped.takes(thread)
-		end 'takes'
-
-		function readsOn(mutates self, mutates memory model.Memory) returns bool
-			return shipped.readsOn(memory)
-		end 'readsOn'
-
-		function lets(mutates self) returns model.SeenThread
-			return shipped.lets()
-		end 'lets'
-	end 'LaterReaders'
+	end 'LaterReader'
 
 	// trueOwner is whose stack a finding of a wrong place says that the true one is on.
 	function trueOwner(said String) returns String
@@ -728,15 +558,15 @@
 		if not one.add(1) then panic("model holds: one processor is no choice")
 		let held = HeldProgram.of("holds-reused", source: reusedSource, processors: one)
 		for seed in 0 upto testSeeds 'seeds'
-			let found = foundTrue(held.bent(seed, bend: Bend.nothing, ofDebugger: true), what: "a program whose green threads run on one stack")
+			let found = foundTrue(held.bent(seed, bend: Bend.nothing), what: "a program whose green threads run on one stack")
 			if found.isSome() then panic("model holds: the seed {seed} of a stack used again: {found.unwrap()}")
 		end 'seeds'
-		let honest = foundTrue(held.run(0, holding: model.Holding.looks(ShippedReaders.of(held.planned))), what: "a program whose green threads run on one stack")
+		let honest = foundTrue(held.run(0, holding: model.Holding.looks(ShippedReader.of(held.planned))), what: "a program whose green threads run on one stack")
 		if honest.isSome() then panic("model holds: a look at a stack used again: {honest.unwrap()}")
 		// Looks at each switch point meet every green thread, where the few holds that a seed draws may meet none.
 		var owners = ast.StringList.create(0)
 		for right in 0 upto reusedOwners 'greens'
-			let said = foundTrue(held.run(0, holding: model.Holding.looks(LaterReaders.of(held.planned, right: right))), what: "a reader bent by a later place")
+			let said = foundTrue(held.run(0, holding: model.Holding.looks(LaterReader.of(held.planned, right: right))), what: "a reader bent by a later place")
 			if not said.isSome() then panic("model holds: no look meets a green thread on the stack after {right} others: {owners.joined(separator: " | ")}")
 			let owner = trueOwner(said.unwrap())
 			if not owner.startsWith("the green thread ") or owners.contains(owner) then panic("model holds: the true place of the green thread after {right} others is on {owner}, and before it on {owners.joined(separator: " | ")}")
@@ -749,7 +579,7 @@
 		var compared = 0 as Count
 		for seed in 0 upto testSeeds * testSeeds 'seeds'
 			let bare = held.run(seed, holding: model.Holding.nothing)
-			let looked = held.run(seed, holding: model.Holding.holds(ShippedReaders.of(held.planned), count: 1))
+			let looked = held.run(seed, holding: model.Holding.holds(ShippedReader.of(held.planned), count: 1))
 			if bare.holds.drawn != 0 or bare.holds.text() != "" then panic("model holds: a run that nothing holds has{bare.holds.text()}")
 			if looked.holds.looks == 0 then continue 'seeds'
 			if looked.steps != bare.steps or looked.scheduleDigest != bare.scheduleDigest then panic("model holds: the seed {seed} takes {bare.steps} steps, and {looked.steps} with a look at every thread")
@@ -757,7 +587,7 @@
 			if compared == testSeeds then break 'seeds'
 		end 'seeds'
 		if compared < testSeeds then panic("model holds: only {compared} runs had a look at every thread")
-		let inTurn = held.program.run([held.name.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, schedule: model.Schedule.roundRobin, steps: model.stepBound, races: model.RaceMode.ends, holding: model.Holding.holds(NoLook.new(), count: 5))
+		let inTurn = held.program.run([held.name.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, schedule: model.Schedule.roundRobin, steps: model.stepBound, races: model.RaceMode.ends, holding: model.Holding.holds(NoLook.make(false), count: 5))
 		if not exitedWell(inTurn) or inTurn.holds.drawn != 0 then panic("model holds: a run in turn ended as {inTurn.text()}{inTurn.holds.text()}")
 	end 'a look at every thread leaves the steps of a run as they are, and a run in turn is held for nothing'
 #endif
