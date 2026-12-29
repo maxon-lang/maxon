@@ -17,6 +17,10 @@ let RelayAskVersionKey = "protocol"
 
 let RelayAskReplayKey = "replay"
 
+let RelayAskMarksKey = "marks"
+
+let RelayAskPlantKey = "plant"
+
 let WorkBeginsKey = "begins"
 
 let WorkEndsKey = "ends"
@@ -37,6 +41,24 @@ enum RelayAsk
 	notices
 	replay
 end 'RelayAsk'
+
+// RelayMarks is how a server that replays records on its standard error what it is at (table.Mark): with one task at a time, and goes on
+// so; or so first, and then once more as the compiler usually runs.
+enum RelayMarks
+	alone
+	both
+end 'RelayMarks'
+
+// RelayRecord is what the relay asks of the record: how the server makes it, none where it makes none, and where a test has the server
+// die (toolchild.WorkPlant), as an entry writes it.
+type RelayRecord
+	var marks as Option with RelayMarks
+	var plant as Option with String
+
+	static function of(consumes marks Option with RelayMarks, consumes plant Option with String) returns RelayRecord
+		return RelayRecord{marks: marks, plant: plant}
+	end 'of'
+end 'RelayRecord'
 
 // WorkKind is what a piece of work does: takes in a message or an event and places documents; the first check of a project, which
 // reads it from the disk; a later one; a run of a project file; a reading of C headers; or the answer of a request, a compile to IR
@@ -130,21 +152,49 @@ end 'workNumberAt'
 // relayAskIn is what the relay asks in the params of an `initialize`, none where it asks for nothing, or for a version that is not
 // spoken here.
 function relayAskIn(doc JsonDoc, params JsonNodeId) returns Option with RelayAsk
-	let options = try doc.getChild(params, key: RelayAskHolderKey) otherwise return Option.none
-	let asked = try doc.getChild(options, key: RelayAskKey) otherwise return Option.none
-	let version = try doc.getInt(asked, key: RelayAskVersionKey) otherwise return Option.none
-	if version != RelayProtocolVersion then return Option.none
+	let asked = try askIn(doc, params: params) otherwise return Option.none
 	let replays = try doc.getBool(asked, key: RelayAskReplayKey) otherwise return Option.none
 	return Option.some(RelayAsk.replay if replays else RelayAsk.notices)
 end 'relayAskIn'
 
-// askingInitializeText is the client's `initialize` request of doc, asking ask of the server as well, in place of whatever the client
+// relayRecordIn is what the relay asks of the record in the params of an `initialize`. A word that is not known here asks for nothing.
+function relayRecordIn(doc JsonDoc, params JsonNodeId) returns RelayRecord
+	let asked = try askIn(doc, params: params) otherwise return RelayRecord.of(Option.none, plant: Option.none)
+	return RelayRecord.of(marksIn(doc, asked: asked), plant: textIn(doc, asked: asked, key: RelayAskPlantKey))
+end 'relayRecordIn'
+
+function marksIn(doc JsonDoc, asked JsonNodeId) returns Option with RelayMarks
+	return match consumes textIn(doc, asked: asked, key: RelayAskMarksKey) 'word'
+		some(word) gives try Option.some(RelayMarks.fromName(word)) otherwise Option.none
+		none gives Option.none
+	end 'word'
+end 'marksIn'
+
+function textIn(doc JsonDoc, asked JsonNodeId, key String) returns Option with String
+	if not doc.hasChild(asked, key: key) then return Option.none
+	return try Option.some(doc.getString(asked, key: key)) otherwise Option.none
+end 'textIn'
+
+// askIn is the relay's own member of the params of an `initialize`, of the version spoken here.
+function askIn(doc JsonDoc, params JsonNodeId) returns JsonNodeId throws JsonAccessError
+	let options = try doc.getChild(params, key: RelayAskHolderKey)
+	let asked = try doc.getChild(options, key: RelayAskKey)
+	if (try doc.getInt(asked, key: RelayAskVersionKey)) != RelayProtocolVersion then throw JsonAccessError.missingKey
+	return asked
+end 'askIn'
+
+// askingInitializeText is the client's `initialize` request of doc, asking ask and record of the server as well, in place of whatever the client
 // wrote there. Every other member goes on as the client wrote it.
-function askingInitializeText(id jsonrpc.RequestId, doc JsonDoc, params JsonNodeId, ask RelayAsk) returns String
+function askingInitializeText(id jsonrpc.RequestId, doc JsonDoc, params JsonNodeId, ask RelayAsk, record RelayRecord) returns String
 	var asking = JsonDoc.create()
 	var members = jsonrpc.ObjectBuilder.create()
 	members.putNumber(asking, key: RelayAskVersionKey, number: RelayProtocolVersion)
 	members.putBool(asking, key: RelayAskReplayKey, flag: ask == RelayAsk.replay)
+	match record.marks 'marks'
+		some(marks) then members.putText(asking, key: RelayAskMarksKey, text: marks.name)
+		none then break
+	end 'marks'
+	members.putOptionalText(asking, key: RelayAskPlantKey, text: record.plant)
 	let asked = members.finish(asking)
 	var options = jsonrpc.ObjectBuilder.create()
 	if doc.hasChild(params, key: RelayAskHolderKey) 'options'

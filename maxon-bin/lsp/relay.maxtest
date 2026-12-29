@@ -365,3 +365,75 @@ test 'a start past the bound of an episode is not made: everything is held, and 
 	input.stop()
 	_ = Directory.removeTree(root)
 end 'a start past the bound of an episode is not made: everything is held, and a change begins one new episode'
+
+// recordingAt is the record of a compiler that is no process, which said that it records and then that it lowers f, saidAt.
+function recordingAt(saidAt InstantMs) returns RelayCompiler
+	var compiler = compilerOf(1, stage: ChildEnding.none)
+	for mark in [table.Mark.asked, table.Mark.stageBegan(1, doing: "lowering", module: "a", subject: ""), table.Mark.functionBegan("a", name: Option.some("f"), place: Option.none, elsewhere: false)] 'marks'
+		_ = compiler.child.errorsRead(toolchild.ErrorPiece.line(mark.line()))
+	end 'marks'
+	compiler.child.saidAt = saidAt
+	return compiler
+end 'recordingAt'
+
+test 'the marks of a compiler are kept apart from what it writes to its error output'
+	var compiler = recordingAt(0)
+	let mark = table.Mark.stageEnded(1).line()
+	_ = compiler.child.errorsRead(toolchild.ErrorPiece.line("panic at a.maxon:1: x"))
+	_ = compiler.child.errorsRead(toolchild.ErrorPiece.part("a long line, ".toByteArray()))
+	_ = compiler.child.errorsRead(toolchild.ErrorPiece.line(mark.clone()))
+	let kept = compiler.child.stderr.take()
+	expectTrue(kept.contains("panic at a.maxon:1: x") and kept.contains("a long line, {mark}"), what: "that what is no mark is kept, the rest of a long line among it: {kept}")
+	expectTrue(kept.split(mark).count() == 2 and not kept.contains(table.Mark.asked.line()), what: "that no mark is kept: {kept}")
+	expectText(compiler.place().unwrap(), expected: "lowering `f` for the module `a`", what: "what the compiler is at")
+	let manner = compiler.mannerOf(toolchild.ChildEnd.lost("no status"))
+	expectText(manner.place.clone().unwrap(), expected: "lowering `f` for the module `a`", what: "what it died at")
+	expectTrue(not compiler.diedTogether(), what: "that it died in the first pass")
+	_ = compiler.child.errorsRead(toolchild.ErrorPiece.line(table.Mark.passBegan.line()))
+	expectTrue(compiler.diedTogether(), what: "that it died in the second")
+	compiler.stage = CompilerStage.settled
+	expectTrue(not compiler.place().isSome() and not compiler.diedTogether(), what: "that a compiler which has settled is at nothing that a replay is")
+end 'the marks of a compiler are kept apart from what it writes to its error output'
+
+// lookedAt has a relay whose one compiler is compiler look at its silence, and is what came of that: it was `ended`, is looked at `again`, or is
+// `left` alone.
+function lookedAt(consumes compiler RelayCompiler) returns String
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	var relay = relayAt(input.handle, slot: scratchRoot("relay-silence"))
+	expectTrue(relay.silenceMs == table.silentChildBound as DurationMs, what: "that the bound is the one of every child that records")
+	relay.compilers.push(compiler)
+	relay.silenceIsDue(1)
+	// One that is gone is no more looked at.
+	relay.silenceIsDue(2)
+	let looked = try relay.compilers.get(0) otherwise panic("the relay lost its compiler")
+	let isEnded = looked.child.ends()
+	if isEnded then expectText(looked.mannerOf(toolchild.ChildEnd.lost("no status")).words, expected: "did not answer for 120 s and was ended", what: "how it ended")
+	// The end of one whose tool a write holds is awaited, as the next look at one that goes on is.
+	let after = "ended" if isEnded else "again" if relay.arrivals.count() == 1 else "left"
+	relay.releaseCompilers()
+	input.stop()
+	return after
+end 'lookedAt'
+
+test 'a compiler that replays is ended once it is silent for the bound, and not before'
+	expectText(lookedAt(recordingAt(0)), expected: "ended", what: "one which was silent for the bound")
+	expectText(lookedAt(recordingAt(Clock.nowMs())), expected: "again", what: "one which wrote something")
+	expectText(lookedAt(compilerOf(1, stage: ChildEnding.none)), expected: "again", what: "one which never said that it records")
+	var settled = recordingAt(0)
+	settled.stage = CompilerStage.settled
+	expectText(lookedAt(settled), expected: "left", what: "one which has settled")
+end 'a compiler that replays is ended once it is silent for the bound, and not before'
+
+test 'a compiler is asked to record after a death alone, and for one task at a time once one died only as it ran as usual'
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	var relay = relayAt(input.handle, slot: scratchRoot("relay-marks"))
+	expectTrue(not relay.marksAsked(false).isSome(), what: "that a start which no death brought is asked nothing")
+	relay.episode = Option.some(spentEpisode())
+	expectTrue(relay.marksAsked(false).holds(RelayMarks.both), what: "that a replay is asked for both passes")
+	relay.oneTaskAtATime = true
+	expectTrue(relay.marksAsked(false).holds(RelayMarks.alone), what: "that a later one is asked for one task at a time")
+	expectTrue(not relay.marksAsked(true).isSome(), what: "that a new version of the binary is asked nothing")
+	relay.forgetDeaths()
+	expectTrue(not relay.oneTaskAtATime, what: "that a new version runs as usual")
+	input.stop()
+end 'a compiler is asked to record after a death alone, and for one task at a time once one died only as it ran as usual'

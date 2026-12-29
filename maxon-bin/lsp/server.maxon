@@ -369,6 +369,14 @@ type ProjectEntry
 		end 'held'
 	end 'readPlaces'
 
+	// recordsNoMore has the checks from now on record nothing. No check holds the checker of a session that has settled.
+	function recordsNoMore(mutates self)
+		match checker 'held'
+			some(mutates held) then held.recordsNoMore()
+			none panic("ProjectEntry.recordsNoMore: a running check holds the checker")
+		end 'held'
+	end 'recordsNoMore'
+
 	// begin takes the checker for a check of the files, the project's texts as they are now, which request stops.
 	function begin(mutates self, consumes files project.SourceFiles, request projectfile.StopRequest.handle, records DiskRecords.handle) returns PendingCheck
 		version = table.successor(version)
@@ -690,9 +698,13 @@ type Session
 	var inHand as HeldWork
 	var workNumber as Count
 	var heldBack as HeldEvents
+	// record is what the relay asked of the record, and togetherIsDue whether a replay settles its documents once more, as the
+	// compiler usually runs.
+	var record as RelayRecord
+	var togetherIsDue as bool
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle, consumes gates project.WorkGates) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0), watches: WatchSupport.unsupported, watched: ast.StringList.create(0), pace: RelayedPace.unasked, inHand: HeldWork.none, workNumber: 0, heldBack: HeldEvents.create(0)}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0), watches: WatchSupport.unsupported, watched: ast.StringList.create(0), pace: RelayedPace.unasked, inHand: HeldWork.none, workNumber: 0, heldBack: HeldEvents.create(0), record: RelayRecord.of(Option.none, plant: Option.none), togetherIsDue: false}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -2549,6 +2561,7 @@ function answerInitialize(mutates session Session, call jsonrpc.Call) returns js
 	session.trusted = isTrusted(call.doc)
 	session.watches = watchSupportOf(call.doc)
 	session.pace = RelayedPace.askedBy(relayAskIn(call.doc, params: call.params))
+	session.recordBegins(relayRecordIn(call.doc, params: call.params))
 	var doc = JsonDoc.create()
 	let resultNode = initializeResult(doc, capabilities: session.capabilities)
 	return jsonrpc.Reply.answered(doc, result: resultNode)

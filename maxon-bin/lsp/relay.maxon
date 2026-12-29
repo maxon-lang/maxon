@@ -50,6 +50,9 @@ let TextIdLead = "s"
 
 let ReapDeadlineMs = 3000 as DurationMs
 
+// SilenceSettingName names the file of a test's gates that holds how long a compiler which replays may be silent, in milliseconds.
+let SilenceSettingName = "silence"
+
 let SpawnHeldReason = "its spawn gate holds it"
 
 typealias InFlightRequests = Array with InFlightRequest
@@ -267,6 +270,13 @@ type Relay
 	var episode as Option with Episode
 	// Whether the session goes on without the disk cache.
 	var cacheless as bool
+	// Whether each compiler is asked to run one task at a time, since one died only as it ran as usual, and what the user is still to be
+	// told of that.
+	var oneTaskAtATime as bool
+	var oneTaskUntold as Option with String
+	// Where a test has each compiler die (toolchild.WorkPlant), as an entry writes it.
+	var plant as Option with String
+	let silenceMs as DurationMs
 	var heldAll as Option with HeldAll
 	// How many of the last episodes in a row a file alone began, where everything is held.
 	var fileStarts as Count
@@ -280,7 +290,7 @@ type Relay
 	var triedLast as Option with InstantMs
 
 	static function make(input jsonrpc.ClientInput.handle, source ChildSource, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport, gates project.WorkGates) returns Relay
-		return Self{input: input.clone(), source: source.clone(), slot: source.executable(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializeKey: Option.none, nextAsk: 0, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), compilers: RelayCompilers.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, toldGone: false, unreadableTold: Option.none, slotWrite: Option.none, retry: RetryWait.none, recheckArmed: false, restartDue: false, startWaits: false, shutdownRequested: false, shutsDown: false, arrivals: RelayArrivals.create(0), changes: 0, closeChange: 0, fileChange: 0, documentChange: 0, episode: Option.none, cacheless: false, heldAll: Option.none, fileStarts: 0, holds: Holds.create(0), counts: DeathCounts.create(), keptFindings: KeptFindings.create(0), shown: ShownDocuments.create(0), trial: Option.none, trialPause: RetryWait.none, trialArmed: false, triedLast: Option.none}
+		return Self{input: input.clone(), source: source.clone(), slot: source.executable(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializeKey: Option.none, nextAsk: 0, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), compilers: RelayCompilers.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, toldGone: false, unreadableTold: Option.none, slotWrite: Option.none, retry: RetryWait.none, recheckArmed: false, restartDue: false, startWaits: false, shutdownRequested: false, shutsDown: false, arrivals: RelayArrivals.create(0), changes: 0, closeChange: 0, fileChange: 0, documentChange: 0, episode: Option.none, cacheless: false, oneTaskAtATime: false, oneTaskUntold: Option.none, plant: Option.none, silenceMs: silenceOf(gates), heldAll: Option.none, fileStarts: 0, holds: Holds.create(0), counts: DeathCounts.create(), keptFindings: KeptFindings.create(0), shown: ShownDocuments.create(0), trial: Option.none, trialPause: RetryWait.none, trialArmed: false, triedLast: Option.none}
 	end 'make'
 
 	function report(reason String)
@@ -342,6 +352,7 @@ type Relay
 			// The end of its output tells of the end of a compiler that the system tells nothing of.
 			unwatched then break
 			writeStuck(generation) then self.childStuck(generation)
+			silenceDue(generation) then self.silenceIsDue(generation)
 			ended(generation, tool, ending) then self.childEnded(generation, tool: tool, ending: ending)
 			recheck then self.recheckDue()
 			trialDue then self.trialIsDue()
@@ -744,6 +755,7 @@ type Relay
 			if not self.startRefused(stamp) then return AttachOutcome.refusedAgain
 			return AttachOutcome.failed(self.unstartedText(failure))
 		end 'unspawned'
+		let marks = self.marksAsked(isNew)
 		if isNew then self.forgetDeaths()
 		self.toldGone = false
 		self.heldAll = Option.none
@@ -755,9 +767,17 @@ type Relay
 		let unheld = self.unheldDocuments()
 		let generation = self.begun(tool, role: CompilerRole.serves, cached: cached, replaces: replaces)
 		self.current = Option.some(generation)
-		self.replay(generation, given: unheld, initial: initial)
+		self.replay(generation, given: unheld, marks: marks, initial: initial)
 		return AttachOutcome.attached
 	end 'attach'
+
+	// marksAsked is how the next compiler that serves records what it is at, none for a version of the binary that no compiler died of
+	// (isNew) and for a start that no death brought.
+	function marksAsked(isNew bool) returns Option with RelayMarks
+		if isNew then return Option.none
+		if self.oneTaskAtATime then return Option.some(RelayMarks.alone)
+		return Option.some(RelayMarks.both) if self.episode.isSome() else Option.none
+	end 'marksAsked'
 
 	function unstartedText(failure MxSubprocessError) returns String
 		return "could not start the compiler at {self.slot.path}: {failure.displayReason()}"
@@ -852,9 +872,9 @@ type Relay
 	end 'spawnSlot'
 
 	// replay gives the compiler of generation the session as it is, but of the open documents only those given, and asks it to say when
-	// it has settled them. The first compiler of a session (initial), or one that answers its `initialize` still, that has nothing to
-	// replay is given the client's own messages.
-	function replay(mutates self, generation Generation, given StringArray, initial bool = false)
+	// it has settled them, and to record what it is at as marks says. The first compiler of a session (initial), or one that answers its
+	// `initialize` still, that has nothing to replay is given the client's own messages.
+	function replay(mutates self, generation Generation, given StringArray, marks Option with RelayMarks, initial bool = false)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.replay: the compiler was just found")
 		let isFirst = (initial or not self.initializeAnswered) and self.documents.isEmpty()
@@ -866,7 +886,8 @@ type Relay
 			self.initializeKey = Option.some(idKey(asked))
 			self.inFlight.push(InFlightRequest.of(asked, id: self.initializeId, method: jsonrpc.InitializeMethod))
 		end 'forwarded'
-		self.sendTo(generation, body: self.initializeAsking(asked, ask: RelayAsk.notices if isFirst else RelayAsk.replay))
+		let record = RelayRecord.of(Option.none if isFirst else marks.clone(), plant: self.plant.clone())
+		self.sendTo(generation, body: self.initializeAsking(asked, ask: RelayAsk.notices if isFirst else RelayAsk.replay, record: record))
 		match self.initializedBody.clone() 'initialized'
 			some(body) then self.sendTo(generation, body: body)
 			none then break
@@ -883,6 +904,7 @@ type Relay
 			return
 		end 'nothingReplayed'
 		self.ask(generation, question: RelayQuestion.documents)
+		if marks.isSome() then self.watchSilence(generation, since: Clock.nowMs())
 	end 'replay'
 
 	// takeInitialize takes the client's initialize request off those that a compiler is to answer.
@@ -905,9 +927,9 @@ type Relay
 		self.compilers.get(at).stage = CompilerStage.settled
 	end 'compilerSettled'
 
-	function initializeAsking(id jsonrpc.RequestId, ask RelayAsk) returns String
+	function initializeAsking(id jsonrpc.RequestId, ask RelayAsk, record RelayRecord) returns String
 		match consumes jsonrpc.parse(self.initializeBody) 'parsed'
-			accepted(doc, message) then return firstRequestAsking(id, doc: doc, message: message, ask: ask)
+			accepted(doc, message) then return firstRequestAsking(id, doc: doc, message: message, ask: ask, record: record)
 			refused panic("Relay.initializeAsking: the relay begins only with an initialize request it has parsed")
 		end 'parsed'
 	end 'initializeAsking'
@@ -998,6 +1020,7 @@ type Relay
 			writeStuck(generation) then self.childStuck(generation)
 			exited or
 			unwatched or
+			silenceDue or
 			recheck or
 			trialDue then break
 			reapDeadline then return false
@@ -1018,6 +1041,14 @@ type Relay
 		end 'releasing'
 	end 'releaseCompilers'
 end 'Relay'
+
+// silenceOf is how long a compiler that replays and records what it is at may be silent before it is taken for hung.
+function silenceOf(gates project.WorkGates) returns DurationMs
+	match gates.settingNamed(SilenceSettingName) 'setting'
+		some(written) then return try (try int.fromString(written.trim()) otherwise panic("relay: the gates' silence is '{written}'")) as DurationMs otherwise panic("relay: the gates' silence is '{written}'")
+		none then return table.silentChildBound as DurationMs
+	end 'setting'
+end 'silenceOf'
 
 // reapBoundMs is what the end of every compiler takes at most: that of a write it does not read, its own, and the last that it wrote.
 function reapBoundMs() returns DurationMs
@@ -1060,9 +1091,9 @@ function isDocumentNotice(method String) returns bool
 	return method == MethodDidOpen or method == MethodDidChange or method == MethodDidClose
 end 'isDocumentNotice'
 
-function firstRequestAsking(id jsonrpc.RequestId, doc JsonDoc, consumes message jsonrpc.Message, ask RelayAsk) returns String
+function firstRequestAsking(id jsonrpc.RequestId, doc JsonDoc, consumes message jsonrpc.Message, ask RelayAsk, record RelayRecord) returns String
 	match consumes message 'message'
-		request(_, _, params) then return askingInitializeText(id, doc: doc, params: params, ask: ask)
+		request(_, _, params) then return askingInitializeText(id, doc: doc, params: params, ask: ask, record: record)
 		notification or
 		result or
 		failure panic("firstRequestAsking: the relay begins only with an initialize request")
@@ -1151,6 +1182,10 @@ function relaySource(input jsonrpc.ClientInput.handle, source ChildSource, initi
 	let id = requestIdOf(message)
 	var relay = Relay.make(input, source: source, childArguments: relayedArguments(), initializeBody: initializeBody, initializeId: id, inProcessAnswer: initializeAnswerText(id), watch: watchSupportOf(doc), gates: project.WorkGates.ofEnvironment())
 	relay.cacheless = commandline.cacheIsOff()
+	match toolchild.plantedDeaths().atStage 'planted'
+		some(plant) then relay.plant = Option.some(plant.entry())
+		none then break
+	end 'planted'
 	relay.shutdownRequested = shutdownRequested
 	relay.begin()
 	return relay.run()

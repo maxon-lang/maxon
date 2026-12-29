@@ -101,6 +101,21 @@ let RelayExitOnCheckText = "exit-on-check"
 
 let RelayLoadsText = "loads"
 
+let RelaySilentInReplayText = "silent-in-replay"
+
+let RelayPanicTogetherText = "panic-together"
+
+let RelayAsksRecordName = "asks"
+
+// RelaySilenceSettingName is the file of the server's gates that holds how long a compiler which replays may be silent.
+let RelaySilenceSettingName = "silence"
+
+// RelaySilentEnd is how a compiler ended that the relay ended for its silence, and RelayNeverAgain what is said of a death that a replay
+// which recorded what it was at did not come to.
+let RelaySilentEnd = "did not answer for 120 s and was ended"
+
+let RelayNeverAgain = " It did not come again, so no module can be named."
+
 // RelayPanicEnd and RelayCrashEnd are how a compiler ended that panicked, and one that exited by itself with no word of why.
 let RelayPanicEnd = "exited with 2"
 
@@ -438,9 +453,14 @@ public function writeWholeRelaySlot(caseDir FilePath, generation RelayGeneration
 end 'writeWholeRelaySlot'
 
 // relayHeldText is what a document says while its project, at root, is held for compilers that ended as manner says.
-public function relayHeldText(root String, manner String = RelayPanicEnd) returns String
-	return "maxon's compiler ended ({manner}) each time it checked {root}, so that project is not checked until one of its files changes. {RelayDefectSentence}"
+public function relayHeldText(root String, manner String = RelayPanicEnd, place String = "") returns String
+	return "maxon's compiler ended ({manner}) each time it checked {root}{relayLastPlaceText(place)}, so that project is not checked until one of its files changes. {RelayDefectSentence}"
 end 'relayHeldText'
+
+// relayLastPlaceText is what a text of several deaths says of what the last compiler was at, place, where it recorded that.
+function relayLastPlaceText(place String) returns String
+	return "" if place.isEmpty() else ", the last time while {place}"
+end 'relayLastPlaceText'
 
 public function relayHeldAllText(manner String) returns String
 	return "maxon's compiler ended ({manner}) each time it started on this session, so nothing is checked until a file changes. {RelayDefectSentence}"
@@ -457,9 +477,33 @@ public function relayCeasedRequestText(method String) returns String
 end 'relayCeasedRequestText'
 
 // relayToldOnceText is the message of a death at doing that did not come again.
-public function relayToldOnceText(doing String, manner String = RelayPanicEnd) returns String
-	return "maxon lsp: the compiler ended ({manner}) while {doing}; the session was replayed in a new compiler, which did not end, so the service goes on. {RelayDefectSentence}"
+public function relayToldOnceText(doing String, manner String = RelayPanicEnd, recorded bool = false) returns String
+	return "maxon lsp: the compiler ended ({manner}) while {doing}; the session was replayed in a new compiler, which did not end, so the service goes on.{RelayNeverAgain if recorded else ""} {RelayDefectSentence}"
 end 'relayToldOnceText'
+
+// relayOneTaskText is the message of a death at doing that came again only where the compiler ran as it usually does, with the stages open
+// then.
+public function relayOneTaskText(doing String, open String) returns String
+	return "maxon lsp: the compiler ended ({RelayPanicEnd}) while {doing}, as the session was replayed in a new compiler. It did not come again with one task at a time, and did as the compiler usually runs, so it may be a fault of order; open were: {open}. So this session runs one task at a time, which is slower, until another version of the compiler is started. {RelayDefectSentence}"
+end 'relayOneTaskText'
+
+// relayEndedText is the log's line of the end of a compiler at doing, from the word that says it on: it names the compiler's file ahead.
+public function relayEndedText(doing String, manner String = RelayPanicEnd) returns String
+	return "ended ({manner}) while {doing}."
+end 'relayEndedText'
+
+// awaitRelayEnd waits for the log's next line of the end of a compiler, and is what relayEndedText makes of it.
+public function awaitRelayEnd(mutates client LspClient) returns String throws LspClientError
+	let line = try client.awaitLogMessage(RelayDeathNeedle)
+	let parts = line.split(RelayDeathNeedle)
+	if parts.count() != 2 then throw LspClientError.malformedResponse("the log's line of a compiler's end is not one: {line}")
+	return "ended ({parts.get(1)}"
+end 'awaitRelayEnd'
+
+// relayAsksText is what the relay asked each compiler so far of the record of what it is at, in order.
+public function relayAsksText(caseDir FilePath) returns String
+	return harness.fileText(relaySlotDirectory(caseDir).join(RelayAsksRecordName)).trim().split("\n").joined(separator: " ")
+end 'relayAsksText'
 
 // RelayCase is a session whose client may be passed to the first generation of a slot compiler of the case's own, and the rendezvous
 // that the programs which the case holds come to.

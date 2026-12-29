@@ -314,6 +314,49 @@ extension Session
 		let isReading = projects.containsWhere(function(entry ProjectEntry) gives entry.wantsReading or entry.reading.isSome())
 		return isPlaced and not isReading and not self.runInProgress() and not keptPrompt.isSome()
 	end 'documentsSettled'
+
+	// recordBegins has the session's compiles recorded as the relay asks of a replay, whose settle ends the record.
+	function recordBegins(mutates self, consumes asked RelayRecord)
+		record = asked
+		if not pace.isReplay() then record.marks = Option.none
+		let isRecorded = record.marks.isSome()
+		if isRecorded then table.Mark.asked.write()
+		togetherIsDue = record.marks.holds(RelayMarks.both)
+		if isRecorded or record.plant.isSome() then self.compilesAs(toolchild.WorkPass.alone if isRecorded else toolchild.WorkPass.none)
+	end 'recordBegins'
+
+	// compilesAs has what the session compiles from now on run as pass says, and die where a test plants a death.
+	function compilesAs(mutates self, pass toolchild.WorkPass)
+		var plant = Option.none as Option with toolchild.WorkPlant
+		match record.plant 'planted'
+			some(entry) then plant = toolchild.WorkPlant.parsed(entry)
+			none then break
+		end 'planted'
+		// The first pass runs the program of a project file, whose build no check can be made without.
+		match consumes compiler.worksAs(toolchild.WorkAsk.make(pass, runsProjectPrograms: true, plant: plant)) 'refusal'
+			some(reason) then panic("{reason}")
+			none then return
+		end 'refusal'
+	end 'compilesAs'
+
+	// settledTwice is whether the documents are settled, and where the relay asks for both passes, settled again as the compiler usually
+	// runs: every project they are in is checked afresh, since what the first pass kept would have the second compile nothing.
+	function settledTwice(mutates self) returns bool
+		if not self.documentsSettled() then return false
+		if not exchange(togetherIsDue, value: false) then return true
+		table.Mark.passBegan.write()
+		self.compilesAs(toolchild.WorkPass.together)
+		self.dropProjects()
+		return self.documentsSettled()
+	end 'settledTwice'
+
+	// recordEnds has the session go on as any other, but for how many tasks it runs at once.
+	function recordEnds(mutates self)
+		compiler.recordsNoMore()
+		for mutates entry in projects 'projects'
+			entry.recordsNoMore()
+		end 'projects'
+	end 'recordEnds'
 end 'Session'
 
 // endReplay ends a replay with its session: each request held back is refused as cancelled, and what a judge said is taken in.
@@ -339,10 +382,11 @@ end 'endReplay'
 function answerRelaySettled(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	if not session.pace.isAsked() then return jsonrpc.Reply.refused(jsonrpc.ErrorCode.methodNotFound, text: jsonrpc.methodNotFoundText(call.method))
 	if session.pace.isReplay() then session.pace = RelayedPace.replaying(ReplayStage.settling)
-	if not session.documentsSettled() 'unsettled'
+	if not session.settledTwice() 'unsettled'
 		session.park(call, on: ParkedOn.session, waits: ProjectRoots.create(0))
 		return jsonrpc.Reply.deferred
 	end 'unsettled'
+	if session.pace.isReplay() then session.recordEnds()
 	session.pace = RelayedPace.free
 	return jsonrpc.Reply.nothing()
 end 'answerRelaySettled'

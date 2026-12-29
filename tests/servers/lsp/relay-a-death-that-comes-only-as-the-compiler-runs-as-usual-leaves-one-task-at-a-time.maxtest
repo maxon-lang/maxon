@@ -1,0 +1,71 @@
+// A death of the compiler that comes only as it runs as usual, and one that does not come again, with the compiler under test behind its own
+// relay, which makes both passes of a replay in one compiler.
+
+let OrderTogetherPlant = "@order:the program=panic+together"
+
+let LowerTogetherPlant = "@lower:plantedTarget=panic+together"
+
+let OneTaskEnd = ". So this session runs one task at a time, which is slower, until another version of the compiler is started."
+
+test 'relay: a death that comes only as the compiler runs as usual leaves the session with one task at a time, on every processor'
+	try expectOneTask("lsp-together-order", processors: "")
+end 'relay: a death that comes only as the compiler runs as usual leaves the session with one task at a time, on every processor'
+
+test 'relay: a death that comes only as the compiler runs as usual leaves the session with one task at a time, on one processor'
+	try expectOneTask("lsp-together-order1", processors: "1")
+end 'relay: a death that comes only as the compiler runs as usual leaves the session with one task at a time, on one processor'
+
+// expectOneTask holds a session whose compiler dies as it runs as usual alone, at a stage that no other is open beside, to one replay, one
+// start more, and what the user is told. A start past it that ran as usual would die too.
+function expectOneTask(caseDirName String, processors String) throws TestFailure
+	var session = PlantedSession.begun(caseDirName, plant: OrderTogetherPlant, processors: processors)
+	let doing = "checking {session.path()}"
+	let open = "ordering the modules of the program"
+	if let observed = try leftWithOneTask(session) 'observed'
+		session.ended()
+		try expectRelay(observed, expected: [relayEndedText(doing), relayEndedText("{doing}, {open}"), relayOneTaskText(doing, open: open), "0", "0"], otherwiseMeans: ["the log does not tell of the death of the compiler that served.", "the log does not say what the replay was at in its second pass.", "the user was not told why the session runs one task at a time.", "a compiler was started that ran as usual, or an edit ended one.", "the user was told more than once."])
+	end 'observed' else (e) 'failed'
+		try session.abandoned(e)
+	end 'failed'
+end 'expectOneTask'
+
+function leftWithOneTask(mutates session PlantedSession) returns StringArray throws LspClientError
+	try session.opens()
+	let first = try awaitRelayEnd(session.client)
+	let second = try awaitRelayEnd(session.client)
+	let told = try session.client.awaitWarning()
+	// The check of the edit is by the compiler that is left.
+	try session.client.changeDocument(session.uri, content: "{PlantedSource}\n", version: 2)
+	_ = try session.client.documentSymbols(session.uri)
+	return [first, second, told, "{(try session.client.takeLogMessages(RelayDeathNeedle)).count()}", "{(try session.client.takeWarnings()).count()}"]
+end 'leftWithOneTask'
+
+test 'relay: the modules open at a death that comes only as the compiler runs as usual are named'
+	var session = PlantedSession.begun("lsp-together-lower", plant: LowerTogetherPlant)
+	if let told = try toldAtOpen(session) 'told'
+		session.ended()
+		try Expect.contains(told, needle: "open were: ", message: "the user was not told what was open")
+		try Expect.contains(told, needle: "lowering `{PlantedModule}`", message: "the module that the compiler died in is not among those open")
+		try Expect.contains(told, needle: OneTaskEnd, message: "the user was not told that the session runs one task at a time")
+	end 'told' else (e) 'failed'
+		try session.abandoned(e)
+	end 'failed'
+end 'relay: the modules open at a death that comes only as the compiler runs as usual are named'
+
+function toldAtOpen(mutates session PlantedSession) returns String throws LspClientError
+	try session.opens()
+	return try session.client.awaitWarning()
+end 'toldAtOpen'
+
+// The runner of a project file is compiled by the first pass alone, whose run the second keeps, so a death planted there as the compiler runs
+// as usual comes to the compiler that serves and to no replay.
+test 'relay: a death that does not come again says that no module can be named'
+	var session = PlantedSession.begun("lsp-never-again", plant: "@link:the program=panic+together", projectFile: true)
+	let root = session.root()
+	if let told = try toldAtOpen(session) 'told'
+		session.ended()
+		try Expect.equal(told, expected: relayToldOnceText("checking {root}", recorded: true), message: "a death that neither pass came to is not told of so")
+	end 'told' else (e) 'failed'
+		try session.abandoned(e)
+	end 'failed'
+end 'relay: a death that does not come again says that no module can be named'

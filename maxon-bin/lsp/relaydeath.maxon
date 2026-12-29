@@ -38,14 +38,24 @@ typealias WorkTest = function(RelayedWork) returns bool
 
 typealias KeptFindings = Array with KeptFinding
 
-// DeathManner is how a compiler ended, for a sentence that names it, and whether something else ended it (target.endedBy).
+// DeathManner is how a compiler ended, for a sentence that names it, whether something else ended it (target.endedBy), and what it was at
+// in what it compiled, none where nothing was recorded of that.
 type DeathManner
 	var words as String
 	var isFromOutside as bool
+	var place as Option with String
 
 	static function of(consumes words String, isFromOutside bool) returns DeathManner
-		return DeathManner{words: words, isFromOutside: isFromOutside}
+		return DeathManner{words: words, isFromOutside: isFromOutside, place: Option.none}
 	end 'of'
+
+	// lastPlaceText is what a sentence of the deaths of several compilers says of the place of the last.
+	function lastPlaceText() returns String
+		return match self.place 'place'
+			some(last) gives ", the last time while {last}"
+			none gives ""
+		end 'place'
+	end 'lastPlaceText'
 
 	// defectText is the sentence that ends what is told of a death, none of one that is not the compiler's own.
 	function defectText() returns String
@@ -64,11 +74,18 @@ type DeathNote
 
 	// doing is what the compiler was at, for the message that tells of the death.
 	function doing() returns String
+		return match self.manner.place 'place'
+			some(place) gives "{self.workText()}, {place}"
+			none gives self.workText()
+		end 'place'
+	end 'doing'
+
+	function workText() returns String
 		return match self.work 'work'
 			some(last) gives doingOf(last)
 			none gives "serving"
 		end 'work'
-	end 'doing'
+	end 'workText'
 end 'DeathNote'
 
 function doingOf(work RelayedWork) returns String
@@ -192,7 +209,7 @@ type HeldAll
 	end 'of'
 
 	function text() returns String
-		return "maxon's compiler ended ({self.manner.words}) each time it started on this session, so nothing is checked until a file changes.{self.manner.defectText()}"
+		return "maxon's compiler ended ({self.manner.words}) each time it started on this session{self.manner.lastPlaceText()}, so nothing is checked until a file changes.{self.manner.defectText()}"
 	end 'text'
 end 'HeldAll'
 
@@ -283,7 +300,7 @@ type Hold
 	function text() returns String
 		let place = self.place()
 		let checked = "an edit of {place}" if self.byEdit else place
-		return "maxon's compiler ended ({self.manner.words}) each time it checked {checked}, so that project is not checked until one of its files changes.{self.manner.defectText()}"
+		return "maxon's compiler ended ({self.manner.words}) each time it checked {checked}{self.manner.lastPlaceText()}, so that project is not checked until one of its files changes.{self.manner.defectText()}"
 	end 'text'
 end 'Hold'
 
@@ -303,14 +320,22 @@ function cacheText(note DeathNote) returns String
 	return "{LogLead}the compiler ended ({note.manner.words}) each time it {checked} with maxon's disk cache, and not without it, so this session runs without the cache: project files' runs are not kept and projects' release records are not read. `maxon cache clear` empties the cache."
 end 'cacheText'
 
-// toldOnceText tells of a death that did not come again, and of what is asked no more since it (ceased).
-function toldOnceText(note DeathNote, ceased StringArray) returns String
+// toldOnceText tells of a death that did not come again, and of what is asked no more since it (ceased). recorded is whether the replay
+// recorded what it was at, which then would have named the module.
+function toldOnceText(note DeathNote, ceased StringArray, recorded bool) returns String
 	var told = "{LogLead}the compiler ended ({note.manner.words}) while {note.doing()}; the session was replayed in a new compiler, which did not end, so the service goes on."
+	if recorded then told = "{told} {table.neverAgainWords}"
 	for text in ceased 'ceased'
 		told = "{told} But {text}."
 	end 'ceased'
 	return "{told}{note.manner.defectText()}"
 end 'toldOnceText'
+
+// oneTaskText tells of a death that came again only where the compiler ran as it usually does, as why says, and that the session goes on
+// with one task at a time.
+function oneTaskText(note DeathNote, why String) returns String
+	return "{LogLead}the compiler ended ({note.manner.words}) while {note.workText()}, as the session was replayed in a new compiler. {why} So this session runs one task at a time, which is slower, until another version of the compiler is started.{note.manner.defectText()}"
+end 'oneTaskText'
 
 function waitsForAnEditText(place String) returns String
 	return "the compiler ended at {place} after each of the last three changes of files on the disk; it is not started again for a file that changes on the disk, until a document of {place} is edited, opened or closed."
@@ -376,7 +401,8 @@ extension Relay
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.outputOver: the compiler was just found")
 		self.compilers.get(at).child.stdoutOpen = false
-		self.compilers.get(at).brokenBy = broken
+		// One that the relay ended for its silence ends its output as well.
+		if not self.compilers.get(at).brokenBy.isSome() then self.compilers.get(at).brokenBy = broken
 		self.endAt(at)
 		if self.current.holds(generation) then self.currentLost(generation)
 		self.releaseIfOver(generation)
@@ -424,6 +450,12 @@ extension Relay
 	end 'servingDied'
 
 	function replayDied(mutates self, compiler RelayCompiler, death DeathNote, consumes begun Episode)
+		if compiler.diedTogether() 'together'
+			self.oneTaskAtATime = true
+			self.oneTaskUntold = Option.some(oneTaskText(death, why: compiler.child.marks.togetherWords()))
+			self.episode = self.counts.togetherDied(begun).episode.clone()
+			return
+		end 'together'
 		let given = compiler.given.clone()
 		let pieces = self.piecesOf(compiler, isHoldable: function(work RelayedWork) gives work.documents.containsWhere(function(uri String) gives namesDocument(given, uri: uri)))
 		let verdict = self.counts.replayDied(begun, death: death, pieces: pieces)
@@ -723,8 +755,9 @@ extension Relay
 		end 'tried'
 		self.counts.replaySettled()
 		self.fileStarts = 0
+		let recorded = self.compilers.get(at).child.marks.asked()
 		match consumes exchange(self.episode, value: HeldEpisode.none) 'episode'
-			some(settled) then self.tellOf(settled)
+			some(settled) then self.tellOf(settled, recorded: recorded)
 			none then break
 		end 'episode'
 		self.clearStale(generation)
@@ -733,7 +766,12 @@ extension Relay
 	end 'replaySettled'
 
 	// tellOf tells the user, once, what an episode that ended came to, where no diagnostic says it.
-	function tellOf(mutates self, consumes over Episode)
+	function tellOf(mutates self, consumes over Episode, recorded bool)
+		let oneTask = exchange(self.oneTaskUntold, value: Option.none as Option with String)
+		match oneTask 'oneTask'
+			some(text) then warnReader(text)
+			none then break
+		end 'oneTask'
 		if over.startsCacheless 'cacheless'
 			self.cacheless = true
 			match over.cachedDeath 'death'
@@ -742,7 +780,7 @@ extension Relay
 			end 'death'
 		end 'cacheless'
 		match over.death 'death'
-			some(note) then tellOfDeath(note, ceased: over.ceased, isShown: over.startsCacheless or over.showsHold)
+			some(note) then tellOfDeath(note, ceased: over.ceased, isShown: over.startsCacheless or over.showsHold or oneTask.isSome(), recorded: recorded)
 			none then return
 		end 'death'
 	end 'tellOf'
@@ -827,7 +865,7 @@ extension Relay
 		end 'unspawned'
 		let generation = self.begun(tool, role: CompilerRole.tries, cached: cached, replaces: false)
 		self.trial = Option.some(generation)
-		self.replay(generation, given: uris)
+		self.replay(generation, given: uris, marks: Option.some(RelayMarks.alone))
 	end 'trialIsDue'
 
 	function trialRefused(mutates self, failure MxSubprocessError)
@@ -949,6 +987,8 @@ extension Relay
 		self.keptFindings = KeptFindings.create(0)
 		self.counts = DeathCounts.create()
 		self.episode = Option.none
+		self.oneTaskAtATime = false
+		self.oneTaskUntold = Option.none
 	end 'forgetDeaths'
 end 'Relay'
 
@@ -972,9 +1012,9 @@ end 'namesDocument'
 
 // tellOfDeath tells of the death that began an episode, and of what is asked no more. Where the user is shown the death already
 // (isShown), only of the latter.
-function tellOfDeath(note DeathNote, ceased StringArray, isShown bool)
+function tellOfDeath(note DeathNote, ceased StringArray, isShown bool, recorded bool)
 	if not isShown 'untold'
-		warnReader(toldOnceText(note, ceased: ceased))
+		warnReader(toldOnceText(note, ceased: ceased, recorded: recorded))
 		return
 	end 'untold'
 	for text in ceased 'ceased'

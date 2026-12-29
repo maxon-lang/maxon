@@ -1,0 +1,229 @@
+// A death of the compiler planted at each stage of what a session compiles, with the compiler under test behind its own relay: the compiler
+// that serves dies with no record of it, and each replay with one, which the log and the diagnostic of the held project tell.
+
+let PlantedDocumentName = "main.maxon"
+
+let PlantedProjectFileName = "app.maxproj"
+
+// The line of PlantedSource that declares plantedTarget.
+let PlantedTargetLine = 3
+
+let PlantedSource = "typealias Shown = int(0 to 1000)\n\nfunction plantedTarget(n Shown) returns Shown\n\treturn n\nend 'plantedTarget'\n\nfunction main() returns ExitCode\n\tprint(\"\{plantedTarget(2)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let PlantedProjectSource = "export function app() returns ExitCode\n\tBuild.build(\".\")\n\treturn 0\nend 'app'\n"
+
+// RunnerStages are the stages that a check has none of, and that the compile of a project file's program comes to.
+let RunnerStages = ["inline", "emit", "link", "keep", "kept"]
+
+let MaxProcsVariable = "MAXON_MAX_PROCS"
+
+// A whole program that is one file is one module, the root's.
+let PlantedModule = "root module"
+
+// PlantedPlace stands for the declaration of plantedTarget in the table, whose document is known only once its case is staged.
+let PlantedPlace = "<target>"
+
+function sessionStageTable() returns harness.PlantedStageTable
+	return [harness.PlantedStage.at("scan", plant: "@scan:the program=panic", said: "scanning the library for the program"), harness.PlantedStage.at("parse", plant: "@parse:{PlantedModule}=panic", said: "parsing `{PlantedModule}`"), harness.PlantedStage.at("reach", plant: "@reach:the program=panic", said: "reaching the library of the program"), harness.PlantedStage.at("parsed", plant: "@parsed:the program=panic", said: "joining the parses of the program"), harness.PlantedStage.at("resolve", plant: "@resolve:plantedTarget=panic", said: "resolving {PlantedPlace}"), harness.PlantedStage.at("resolveSet", plant: "@resolveSet:the program=panic", said: "choosing the library modules to resolve for the program"), harness.PlantedStage.at("order", plant: "@order:the program=panic", said: "ordering the modules of the program"), harness.PlantedStage.never("settle", why: "it is a stage of the check of a later target, and a session checks a project for one"), harness.PlantedStage.at("aliases", plant: "@aliases:{PlantedModule}=panic", said: "typing the aliases of `{PlantedModule}`"), harness.PlantedStage.at("declare", plant: "@declare:{PlantedModule}=panic", said: "declaring `{PlantedModule}`"), harness.PlantedStage.at("entry", plant: "@entry:the program=panic", said: "finding the entry of the program"), harness.PlantedStage.at("constantOrder", plant: "@constantOrder:{PlantedModule}=panic", said: "ordering the constants of `{PlantedModule}`"), harness.PlantedStage.at("constants", plant: "@constants:{PlantedModule}=panic", said: "evaluating the constants of `{PlantedModule}`"), harness.PlantedStage.at("bodies", plant: "@bodies:plantedTarget=panic", said: "checking {PlantedPlace}"), harness.PlantedStage.at("verify", plant: "@verify:plantedTarget=panic", said: "verifying {PlantedPlace}"), harness.PlantedStage.at("endCheck", plant: "@endCheck:the program=panic", said: "ending the check of the program"), harness.PlantedStage.at("lower", plant: "@lower:plantedTarget=panic", said: "lowering {PlantedPlace}"), harness.PlantedStage.at("inline", plant: "@inline:{PlantedModule}=panic", said: "inlining `{PlantedModule}`"), harness.PlantedStage.at("program", plant: "@program:the program=panic", said: "preparing the code of the program"), harness.PlantedStage.at("emit", plant: "@emit:{PlantedModule}=panic", said: "emitting `{PlantedModule}`"), harness.PlantedStage.at("link", plant: "@link:the program=panic", said: "linking the program"), harness.PlantedStage.at("keep", plant: "@keep:{PlantedModule}=panic", said: "caching `{PlantedModule}`"), harness.PlantedStage.at("kept", plant: "@kept:the program=panic", said: "ending the cache writes of the program")]
+end 'sessionStageTable'
+
+// PlantedSession is a session of the compiler under test, each of whose compilers dies as plant says, on a document of a directory of its
+// own, which holds a project file where projectFile.
+type PlantedSession
+	let dir as FilePath
+	let uri as String
+	var client as LspClient
+
+	static function begun(caseDirName String, plant String, projectFile bool = false, processors String = "") returns PlantedSession
+		let dir = harness.freshOutsideCheckoutDir(caseDirName)
+		let document = dir.join(PlantedDocumentName)
+		harness.writeStagedFile(document, content: PlantedSource)
+		if projectFile then harness.writeStagedFile(dir.join(PlantedProjectFileName), content: PlantedProjectSource)
+		var overrides = harness.pinnedHashOverrides()
+		overrides.upsert(harness.WorkerDeathVariable, value: plant.clone())
+		overrides.upsert(MaxProcsVariable, value: processors.clone())
+		return Self{dir: dir, uri: fileUriOf(document), client: LspClient.start(environment: Environment.inheritUpdating(overrides), routing: SessionRouting.routedOnInitialize)}
+	end 'begun'
+
+	function opens(mutates self) throws LspClientError
+		_ = try self.client.initializeAtRoot(self.dir)
+		try self.client.initialized()
+		try self.client.openDocument(self.uri, content: PlantedSource)
+	end 'opens'
+
+	// path is the document's, as the server spells it from its uri.
+	function path() returns String
+		return (try FilePath.from(self.uri) otherwise panic("the gate could not run — the document has no path")).path.clone()
+	end 'path'
+
+	function root() returns String
+		let document = try FilePath.from(self.path()) otherwise panic("the gate could not run — the document has no path")
+		return (try document.parent() otherwise panic("the gate could not run — the document lies in no directory")).path.clone()
+	end 'root'
+
+	function placeIn(said String) returns String
+		return said.replace(PlantedPlace, with: "`plantedTarget`, {self.path()}:{PlantedTargetLine}")
+	end 'placeIn'
+
+	function ended(consumes self)
+		var own = self
+		own.client.release()
+		harness.discardStagedDir(own.dir)
+	end 'ended'
+
+	function abandoned(consumes self, failure LspClientError) throws TestFailure
+		var own = self
+		try abandonedStagedSession(own.client, staged: own.dir, failure: failure, doing: IncompleteSessionDoing)
+	end 'abandoned'
+end 'PlantedSession'
+
+// expectSessionStage holds the deaths at the row of stage to its words, in the log and in the diagnostic of the held document, on so many
+// processors. A project file's program is compiled ahead of any check, and slowly without the disk cache, so the second death ends its case.
+function expectSessionStage(stage String, processors String = "") throws TestFailure
+	let row = harness.plantedStageRow(sessionStageTable(), stage: stage)
+	let isRunner = RunnerStages.contains(stage)
+	var session = PlantedSession.begun("lsp-stage-{stage}{processors}", plant: row.plant, projectFile: isRunner, processors: processors)
+	let doing = "checking {session.root() if isRunner else session.path()}"
+	let first = relayEndedText(doing)
+	let later = relayEndedText("{doing}, {session.placeIn(row.said)}")
+	var expected = [first, later.clone()]
+	if not isRunner then expected.append([later, relayHeldText(session.path(), place: session.placeIn(row.said))])
+	if let observed = try diedAtStage(session, untilHeld: not isRunner) 'observed'
+		session.ended()
+		try Expect.equal(observed.joined(separator: "\n"), expected: expected.joined(separator: "\n"), message: "a death planted by {row.plant} is not told of as one at its stage")
+	end 'observed' else (e) 'failed'
+		try session.abandoned(e)
+	end 'failed'
+end 'expectSessionStage'
+
+function diedAtStage(mutates session PlantedSession, untilHeld bool) returns StringArray throws LspClientError
+	try session.opens()
+	var seen = StringArray.create(0)
+	for _ in 0 upto (3 if untilHeld else 2) 'deaths'
+		seen.push(try awaitRelayEnd(session.client))
+	end 'deaths'
+	if untilHeld then seen.push(try heldMessage(session.client, uri: session.uri))
+	return seen
+end 'diedAtStage'
+
+// heldMessage is the first message published for uri that says why it is not checked.
+function heldMessage(mutates client LspClient, uri String) returns String throws LspClientError
+	return match try client.awaitPublishWhere(uri, wanted: function(published) gives not published.items.isEmpty(), within: RelayWaitBoundMs) 'publish'
+		found(published) gives relayFirstMessage(published)
+		none gives "nothing"
+	end 'publish'
+end 'heldMessage'
+
+test 'the table of a session has a row for each stage of the compiler'
+	harness.expectRowsAreStages(sessionStageTable())
+end 'the table of a session has a row for each stage of the compiler'
+
+test 'a session names what was compiled at a death in scan'
+	try expectSessionStage("scan")
+end 'a session names what was compiled at a death in scan'
+
+test 'a session names what was compiled at a death in parse'
+	try expectSessionStage("parse")
+end 'a session names what was compiled at a death in parse'
+
+test 'a session names what was compiled at a death in reach'
+	try expectSessionStage("reach")
+end 'a session names what was compiled at a death in reach'
+
+test 'a session names what was compiled at a death in parsed'
+	try expectSessionStage("parsed")
+end 'a session names what was compiled at a death in parsed'
+
+test 'a session names what was compiled at a death in resolve'
+	try expectSessionStage("resolve")
+end 'a session names what was compiled at a death in resolve'
+
+test 'a session names what was compiled at a death in resolveSet'
+	try expectSessionStage("resolveSet")
+end 'a session names what was compiled at a death in resolveSet'
+
+test 'a session names what was compiled at a death in order'
+	try expectSessionStage("order")
+end 'a session names what was compiled at a death in order'
+
+test 'a session comes to no settle'
+	let row = harness.plantedStageRow(sessionStageTable(), stage: "settle")
+	var session = PlantedSession.begun("lsp-stage-settle", plant: row.plant)
+	if let ends = try endsOnceServed(session) 'ends'
+		session.ended()
+		try Expect.equal(ends, expected: 0, message: "a session comes to the stage settle, though {row.said}")
+	end 'ends' else (e) 'failed'
+		try session.abandoned(e)
+	end 'failed'
+end 'a session comes to no settle'
+
+// endsOnceServed is how many compilers have ended once the document is answered on.
+function endsOnceServed(mutates session PlantedSession) returns ElementIndex throws LspClientError
+	try session.opens()
+	_ = try session.client.documentSymbols(session.uri)
+	return (try session.client.takeLogMessages(RelayDeathNeedle)).count()
+end 'endsOnceServed'
+
+test 'a session names what was compiled at a death in aliases'
+	try expectSessionStage("aliases")
+end 'a session names what was compiled at a death in aliases'
+
+test 'a session names what was compiled at a death in declare'
+	try expectSessionStage("declare")
+end 'a session names what was compiled at a death in declare'
+
+test 'a session names what was compiled at a death in entry'
+	try expectSessionStage("entry")
+end 'a session names what was compiled at a death in entry'
+
+test 'a session names what was compiled at a death in constantOrder'
+	try expectSessionStage("constantOrder")
+end 'a session names what was compiled at a death in constantOrder'
+
+test 'a session names what was compiled at a death in constants'
+	try expectSessionStage("constants")
+end 'a session names what was compiled at a death in constants'
+
+test 'a session names what was compiled at a death in bodies'
+	try expectSessionStage("bodies")
+end 'a session names what was compiled at a death in bodies'
+
+test 'a session names what was compiled at a death in verify'
+	try expectSessionStage("verify")
+end 'a session names what was compiled at a death in verify'
+
+test 'a session names what was compiled at a death in endCheck'
+	try expectSessionStage("endCheck")
+end 'a session names what was compiled at a death in endCheck'
+
+test 'a session names what was compiled at a death in lower'
+	try expectSessionStage("lower")
+end 'a session names what was compiled at a death in lower'
+
+test 'a session names what was compiled at a death in inline'
+	try expectSessionStage("inline")
+end 'a session names what was compiled at a death in inline'
+
+test 'a session names what was compiled at a death in program'
+	try expectSessionStage("program")
+end 'a session names what was compiled at a death in program'
+
+test 'a session names what was compiled at a death in emit'
+	try expectSessionStage("emit")
+end 'a session names what was compiled at a death in emit'
+
+test 'a session names what was compiled at a death in link'
+	try expectSessionStage("link")
+end 'a session names what was compiled at a death in link'
+
+test 'a session names what was compiled at a death in keep'
+	try expectSessionStage("keep")
+end 'a session names what was compiled at a death in keep'
+
+test 'a session names what was compiled at a death in kept'
+	try expectSessionStage("kept")
+end 'a session names what was compiled at a death in kept'
+
+test 'a session names what was compiled on one processor too'
+	try expectSessionStage("lower", processors: "1")
+end 'a session names what was compiled on one processor too'

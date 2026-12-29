@@ -1,0 +1,150 @@
+// What the relay asks each compiler it starts of the record of what it is at, and what it makes of the record, with the fake slot
+// compiler, which writes marks only where a document's text has it do so: any other time it is a compiler that ignores the ask.
+
+let AskedOtherDocument = "other/two.maxon"
+
+// AskedSilenceMs is how long a compiler that replays may be silent here, and AskedWaitMs what one that never said it records stays so.
+let AskedSilenceMs = 200
+
+let AskedWaitMs = 1000
+
+// AskedRoot and AskedOtherRoot stand for the roots of the two documents' projects in what a case saw.
+let AskedRoot = "<root>"
+
+let AskedOtherRoot = "<other>"
+
+let AskedStuckPlace = "lowering `stuck`, a.maxon:3"
+
+// AskedWork is what the client of a case does, by the name of the function that does it.
+enum AskedWork
+	diedTogether
+	fellSilent
+	neverSaidSo
+	triedHold
+
+	// isOfSilence is whether its case shortens how long a compiler that replays may be silent. In any other a slow report of a panic would
+	// be a silence.
+	function isOfSilence() returns bool
+		return match self 'work'
+			fellSilent or
+			neverSaidSo gives true
+			diedTogether or
+			triedHold gives false
+		end 'work'
+	end 'isOfSilence'
+end 'AskedWork'
+
+function askedSeen(work AskedWork, mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	return match work 'work'
+		diedTogether gives try diedTogether(client, caseDir: caseDir)
+		fellSilent gives try fellSilent(client, caseDir: caseDir)
+		neverSaidSo gives try neverSaidSo(client, caseDir: caseDir, waiting: waiting)
+		triedHold gives try triedHold(client, caseDir: caseDir)
+	end 'work'
+end 'askedSeen'
+
+// askedCase does work in a session at a slot compiler of a case of its own.
+function askedCase(caseDirName String, work AskedWork, expected StringArray, otherwiseMeans StringArray) throws TestFailure
+	let caseDir = stagedRelayCase(caseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	let root = relayRoot(caseDir, document: harness.OneFileName)
+	let other = relayRoot(caseDir, document: AskedOtherDocument)
+	let gate = WorkGate.openOnSpawnOf(relaySlotPath(caseDir), gatesDirName: "{caseDirName}-gates")
+	if work.isOfSilence() then harness.writeCorpusFile(gate.gates, fileName: RelaySilenceSettingName, content: "{AskedSilenceMs}")
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	var waiting = harness.Rendezvous.open()
+	if let observed = try askedSeen(work, client: client, caseDir: caseDir, waiting: waiting) 'observed'
+		waiting.close()
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(caseDir)
+		let seen = observed.map(function(text String) gives text.replace(other, with: AskedOtherRoot).replace(root, with: AskedRoot))
+		try expectRelay(seen, expected: expected, otherwiseMeans: otherwiseMeans)
+	end 'observed' else (e) 'failed'
+		waiting.close()
+		gate.discard()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'askedCase'
+
+test 'relay: a compiler that dies only as it runs as usual is started once more with one task at a time, and each later one too until the binary changes'
+	let told = relayOneTaskText("checking {AskedRoot}", open: "lowering `a`, lowering `b`")
+	try askedCase("relay-asked-together", work: AskedWork.diedTogether, expected: [told, "0", "none both alone", relayToldOnceText("checking {AskedRoot}"), "none both alone alone", "none both alone alone none both", "cached cached cached cached cached cached"], otherwiseMeans: ["the user was not told that the session runs one task at a time, and why.", "the user was told more than once of one death.", "the compiler was not started once as usual, once for both passes and once for one task at a time.", "a later death was not told of as any that does not come again.", "a later replay was not asked to run one task at a time.", "a new version of the compiler was asked to record, or a replay of it not for both passes.", "the disk cache was given up, or the starts are not one for each ask."])
+end 'relay: a compiler that dies only as it runs as usual is started once more with one task at a time, and each later one too until the binary changes'
+
+function diedTogether(mutates client LspClient, caseDir FilePath) returns StringArray throws LspClientError
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	try relayBegun(client, caseDir: caseDir)
+	armRelayPanicOnce(caseDir)
+	try client.openDocument(uri, content: "{RelayPanicOnceText} {RelayPanicTogetherText}")
+	let told = try client.awaitWarning()
+	_ = try awaitRelayAnswer(client, uri: uri)
+	let twice = (try client.takeWarnings()).count()
+	let first = relayAsksText(caseDir)
+	armRelayPanicOnce(caseDir)
+	try client.changeDocument(uri, content: "again {RelayPanicOnceText} {RelayPanicTogetherText}", version: 2)
+	let again = try client.awaitWarning()
+	let later = relayAsksText(caseDir)
+	replaceRelaySlot(caseDir, generation: 2)
+	try relaySlotChanged(client, caseDir: caseDir)
+	_ = try awaitFakePublish(client, uri: uri, generation: 2, text: "again {RelayPanicOnceText} {RelayPanicTogetherText}")
+	armRelayPanicOnce(caseDir)
+	try client.changeDocument(uri, content: "anew {RelayPanicOnceText}", version: 3)
+	_ = try client.awaitWarning()
+	return [told, "{twice}", first, again, later, relayAsksText(caseDir), relayStartsText(caseDir)]
+end 'diedTogether'
+
+test 'relay: a compiler that replays and falls silent is ended, and its project held for what it was at'
+	let silent = relayEndedText("checking {AskedOtherRoot}, {AskedStuckPlace}", manner: RelaySilentEnd)
+	try askedCase("relay-asked-silent", work: AskedWork.fellSilent, expected: [relayEndedText("checking {AskedOtherRoot}"), silent.clone(), silent, relayHeldText(AskedOtherRoot, manner: RelaySilentEnd, place: AskedStuckPlace), "none both both both", "cached cached uncached cached", "1"], otherwiseMeans: ["the log does not tell of the first death.", "the log does not say that the replay was ended for its silence, and at what.", "the log does not say so of the replay without the disk cache.", "the document does not say why its project is held, and what the last compiler was at.", "a replay was not asked for both passes.", "the replays did not try the disk cache, and hold the project.", "a compiler that was ended is left running."])
+end 'relay: a compiler that replays and falls silent is ended, and its project held for what it was at'
+
+function fellSilent(mutates client LspClient, caseDir FilePath) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: AskedOtherDocument)
+	let root = relayRoot(caseDir, document: AskedOtherDocument)
+	armRelayPanicOnce(caseDir)
+	try client.openDocument(uri, content: "{RelayPanicOnceText} {RelaySilentInReplayText}")
+	var ends = StringArray.create(0)
+	for _ in 0 upto 3 'deaths'
+		ends.push(try awaitRelayEnd(client))
+	end 'deaths'
+	ends.push(try awaitRelayOnly(client, uri: uri, message: relayHeldText(root, manner: RelaySilentEnd, place: AskedStuckPlace)))
+	_ = try awaitRelayAnswer(client, uri: other)
+	ends.push(relayAsksText(caseDir))
+	ends.push(relayStartsText(caseDir))
+	ends.push("{relayCompilersLeft(caseDir)}")
+	return ends
+end 'fellSilent'
+
+test 'relay: a compiler that never says that it records is not ended for its silence, and no word is lost on the module it cannot name'
+	try askedCase("relay-asked-older", work: AskedWork.neverSaidSo, expected: [relayToldOnceText("checking {AskedRoot}"), "none both", "cached cached"], otherwiseMeans: ["the user was not told of the one death as of any other.", "the replay was not asked for both passes.", "the replay was ended for its silence, though it never said that it records."])
+end 'relay: a compiler that never says that it records is not ended for its silence, and no word is lost on the module it cannot name'
+
+function neverSaidSo(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	try relayBegun(client, caseDir: caseDir)
+	armRelayPanicOnce(caseDir)
+	armRelayWaitInReplay(caseDir, waiting: waiting)
+	try client.openDocument(uri, content: RelayPanicOnceText)
+	try awaitRelayReplay(waiting)
+	sleep(AskedWaitMs)
+	waiting.letGo()
+	let told = try client.awaitWarning()
+	return [told, relayAsksText(caseDir), relayStartsText(caseDir)]
+end 'neverSaidSo'
+
+test 'relay: a compiler that tries a hold is asked to run one task at a time'
+	try askedCase("relay-asked-trial", work: AskedWork.triedHold, expected: ["generation 1 saw: fixed", "none both both both alone"], otherwiseMeans: ["the edit was not tried and served.", "the replays were not asked for both passes, and the trial for one task at a time."])
+end 'relay: a compiler that tries a hold is asked to run one task at a time'
+
+function triedHold(mutates client LspClient, caseDir FilePath) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: AskedOtherDocument)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: relayHeldText(relayRoot(caseDir, document: AskedOtherDocument)))
+	_ = try awaitRelayAnswer(client, uri: other)
+	try client.changeDocument(uri, content: "fixed", version: 2)
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fixed"))
+	return [served, relayAsksText(caseDir)]
+end 'triedHold'

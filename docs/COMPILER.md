@@ -4680,6 +4680,21 @@ server takes in notifications and begins no work beside the strand. It then does
 without its `ends` is what the server was at. Requests wait until the settle is answered, and so does whatever comes after the
 relay asked, but `shutdown` and `exit`; all of it is then taken in the order it came, by a session that works as any other.
 
+**The record of a replay.** Beside `replay` the relay's member may hold `marks`, by which a server that replays records on its standard
+error what it compiles (`table.Mark`, see "The modules phase"), from the line `asked`, which it writes as it takes `initialize`, until
+it answers the settle:
+
+- **`"marks": "both"`**: it settles its documents with one task at a time (`Options.oneTaskAtATime`), so that one stage is open at most.
+  It then writes the line `pass`, drops every project it holds, so that nothing kept has a check compile less, and settles them once more
+  as the compiler usually runs (`Session.settledTwice`). Then it answers, records no more and works as any other session. What the runs of
+  project files gave is kept, so no program of one runs twice.
+- **`"marks": "alone"`**: it settles them with one task at a time, records no more once it has answered, and goes on with one task at a
+  time.
+
+A server that does not know the member ignores it and writes no mark. **`plant`** is a testing aid: where a test has the server die, as
+an entry `@<stage>[:<name>]=<how>` of `MAXON_WORKER_DEATH` writes it. The relay reads the variable, and gives the entry to each compiler
+that it starts, the first included; a session reads it from there alone (`lsp.Compiler.worksAs`).
+
 ### The death of a compiler
 
 The relay (`relay.maxon`) is one strand that awaits an array of arrivals: the client's next frame, and what comes of each compiler that
@@ -4696,6 +4711,12 @@ A compiler (`relaycompiler.maxon`) has one of three roles: it **serves**, it **t
 says counts any more. It is let go of once it has ended and all it wrote is read, and its death is judged then, so the log holds the
 whole of its report before the user is told of it. At most one serves, one tries and one ends at any time (`boundPassed`).
 
+A compiler that takes a death's place, or tries a hold, is asked to record what it is at (`Relay.marksAsked`): a replay for both passes,
+a trial of a hold for one task at a time, and a first start and one of a later version of the binary for nothing. The marks are taken out
+of its error output before any of that is kept or passed on (`RelayChild.errorsRead`), and what is open as it dies is its **place**
+(`DeathManner.place`), which the log, the messages and the diagnostic of a held project name with the project. The compiler that serves
+records nothing, so its own death has no place, and a request, which no replay asks again, is told of by its method and document.
+
 `relaydeath.maxon` does what follows a death. An **episode** begins at a death of the compiler that serves and ends when a replay settles
 (`maxon/relaySettled`; a compiler that refuses that settles once it has published on each document it was given):
 
@@ -4705,6 +4726,7 @@ whole of its report before the user is told of it. At most one serves, one tries
 | the replay with the disk cache | replays without the cache; with it again, where a document of what it died at changed meanwhile |
 | the replay without the cache, or any after it | holds the documents of the work it was at, and replays with the cache |
 | the same, at no work that is of a document it was given | holds everything, and starts none until something changes |
+| a replay in its second pass, which it runs as the compiler usually does | counts it for no project, starts one more, as that one was but with one task at a time, and asks every later compiler for that too, until the binary changes |
 | the compiler that tries a hold | keeps the hold, and tries again at the next change |
 
 `relaycounts.maxon` holds every rule of counting (`DeathCounts`), and decides what a death holds, refuses and starts:
@@ -4719,7 +4741,7 @@ whole of its report before the user is told of it. At most one serves, one tries
 - A change begins the judgement of the disk cache anew only where it is of a document that the episode's deaths were at, or of its
   project; of any document, where one of them named no work. It never takes a death off a count, so typing cannot put off a hold.
 
-An episode starts at most two compilers and one for each hold since its judgement last began (`Episode.isSpent`). Where one start
+An episode starts at most two compilers, one for each hold and one for a death in the second pass, since its judgement last began (`Episode.isSpent`). Where one start
 more would pass that bound, or the bound on the compilers alive, the relay starts none, holds everything and says so in the log.
 Every change of the client's has a number (`ChangeNumber`), and a compiler has the number of the last change ahead of what it was
 given: a hold is tried where a change of it is later than the last one tried, so an edit that comes during a replay or a trial is
@@ -4729,6 +4751,11 @@ due, which would end it before it tells of the rest. A new compiler is told of t
 and trust, and of the open documents that nothing holds, at their last text and version. Requests of the compiler's go to the
 client under ids of the relay's own (`relayedIdOf`), so an answer never reaches another compiler than the one that asked, and what
 a dead one registered or showed as loading is taken back.
+
+**A compiler that hangs** in a replay or a trial is ended, and that is a death. It hangs once it has written nothing for 120 s
+(`table.silentChildBound`): no message, no notice and no mark, one of which comes at every function. The bound counts for a compiler that
+wrote `asked` alone, since one that records nothing may be silent for long over a large project (`Relay.silenceIsDue`). A test sets it by
+the file `silence`, in milliseconds, in the directory that `MAXON_LSP_GATES` names.
 
 ## Debug info
 

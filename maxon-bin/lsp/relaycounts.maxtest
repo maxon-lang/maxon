@@ -9,9 +9,11 @@ type CountedSession
 	var given as ChangeNumber
 	var starts as String
 	var held as StringArray
+	// passedABound is whether a start was made that the bound of its episode refuses.
+	var passedABound as bool
 
 	static function create() returns CountedSession
-		return Self{counts: DeathCounts.create(), episode: Option.none, change: 0, given: 0, starts: "", held: StringArray.create(0)}
+		return Self{counts: DeathCounts.create(), episode: Option.none, change: 0, given: 0, starts: "", held: StringArray.create(0), passedABound: false}
 	end 'create'
 
 	function runs(mutates self, steps String) returns String
@@ -27,7 +29,10 @@ type CountedSession
 	function take(mutates self, what String, of String)
 		if what == "dies" 'died'
 			self.dies(of)
-		end 'died' else if what == "settles" 'settled'
+		end 'died' else if what == "diesTogether" 'together'
+			self.episode = self.counts.togetherDied(self.episode.clone().unwrap()).episode.clone()
+			self.start()
+		end 'together' else if what == "settles" 'settled'
 			self.counts.replaySettled()
 			self.episode = Option.none
 		end 'settled' else if what == "edits" 'edited'
@@ -82,6 +87,7 @@ type CountedSession
 	// start makes the start that follows a death: with the disk cache (c), without it (u), or none (-).
 	function start(mutates self)
 		self.given = self.change
+		if spentBoundOf(self.episode).isSome() then self.passedABound = true
 		match self.episode 'episode'
 			some(mutates begun) then self.starts = "{self.starts}{startedAs(begun)}"
 			none then self.starts = "{self.starts}-"
@@ -103,6 +109,13 @@ end 'CountedSession'
 let HoverOf = "textDocument/hover"
 
 let HoverLead = "hover@"
+
+function spentBoundOf(episode Option with Episode) returns Option with String
+	return match episode 'episode'
+		some(begun) gives spentBound(begun)
+		none gives Option.none
+	end 'episode'
+end 'spentBoundOf'
 
 function startedAs(mutates episode Episode) returns String
 	episode.judgeAnew(false)
@@ -208,6 +221,34 @@ end 'of several pieces of work in hand none is held or refused but at the third 
 test 'a request that a replay dies at is refused, and says nothing of the disk cache'
 	expectCounts("dies:a dies:hover@a dies:a", expected: "ccu /  / a:untilAChange")
 end 'a request that a replay dies at is refused, and says nothing of the disk cache'
+
+test 'a death that comes only as the compiler runs as usual allows one start more, as the last was, and counts for no project'
+	expectCounts("dies:a diesTogether:- settles", expected: "cc /  / ")
+	expectCounts("dies:a dies:a diesTogether:- settles", expected: "cuu /  / ")
+	expectCounts("dies:a diesTogether:- dies:a", expected: "ccu /  / ")
+	expectCounts("dies:a diesTogether:- dies:a dies:a settles", expected: "ccuc / a / ")
+	expectCounts("dies:- diesTogether:- dies:- dies:- dies:-", expected: "ccu-c /  / ")
+end 'a death that comes only as the compiler runs as usual allows one start more, as the last was, and counts for no project'
+
+test 'no start that a death allows is past the bound of its episode'
+	let steps = ["dies:a", "dies:b", "dies:-", "dies:a+b"]
+	for first in steps 'first'
+		for together in [0, 1, 2, 3] 'together'
+			var session = CountedSession.create()
+			session.take("dies", of: "a")
+			for turn in 0 upto 12 'turns'
+				if not session.episode.isSome() then break 'turns'
+				let words = first.split(":")
+				if turn == together 'usual'
+					session.take("diesTogether", of: "-")
+				end 'usual' else 'replayed'
+					session.take("dies", of: words.get(1))
+				end 'replayed'
+			end 'turns'
+			expectTrue(not session.passedABound, what: "that each start after {first}, with one as usual after {together}, is allowed")
+		end 'together'
+	end 'first'
+end 'no start that a death allows is past the bound of its episode'
 
 test 'the message of a death tells what is asked no more'
 	var session = CountedSession.create()

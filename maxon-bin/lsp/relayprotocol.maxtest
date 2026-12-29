@@ -79,11 +79,33 @@ test 'a server is asked by the version it speaks alone'
 	end 'unasked'
 end 'a server is asked by the version it speaks alone'
 
-// askingText is the text of the initialize of params once it asks for ask.
-function askingText(params String, ask RelayAsk) returns String
+// recordText is what the relay asks of the record in params.
+function recordText(params String) returns String
+	let doc = initializeDocOf(params)
+	let record = relayRecordIn(doc, params: try doc.getChild(doc.root, key: "params") otherwise panic("the initialize request has params"))
+	let marks = match record.marks 'marks'
+		some(asked) gives asked.name
+		none gives "none"
+	end 'marks'
+	return "{marks} {shownText(record.plant)}"
+end 'recordText'
+
+test 'what the relay asks of the record is read as it was written, and a word that is not known asks for nothing'
+	for marks in RelayMarks.allCases 'marks'
+		let asking = askingText("\{\}", ask: RelayAsk.replay, record: RelayRecord.of(Option.some(marks), plant: Option.some("@parse=panic")))
+		expectText(asking, expected: initializeWith("\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":1,\"replay\":true,\"marks\":\"{marks.name}\",\"plant\":\"@parse=panic\"\}\}\}"), what: "the ask for {marks.name}")
+		expectText(recordText("\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":1,\"replay\":true,\"marks\":\"{marks.name}\",\"plant\":\"@parse=panic\"\}\}\}"), expected: "{marks.name} @parse=panic", what: "the record asked for by {marks.name}")
+	end 'marks'
+	for held in ["\"protocol\":1,\"replay\":true", "\"protocol\":1,\"replay\":true,\"marks\":\"twice\"", "\"protocol\":1,\"replay\":true,\"marks\":true,\"plant\":null", "\"protocol\":2,\"replay\":true,\"marks\":\"both\""] 'unasked'
+		expectText(recordText("\{\"initializationOptions\":\{\"maxonRelay\":\{{held}\}\}\}"), expected: "none none", what: "the record asked for by {held}")
+	end 'unasked'
+end 'what the relay asks of the record is read as it was written, and a word that is not known asks for nothing'
+
+// askingText is the text of the initialize of params once it asks for ask and record.
+function askingText(params String, ask RelayAsk, consumes record RelayRecord = RelayRecord.of(Option.none, plant: Option.none)) returns String
 	let (doc, message) = messageOf(initializeWith(params))
 	return match message 'message'
-		request(id, _, held) gives askingInitializeText(id, doc: doc, params: held, ask: ask)
+		request(id, _, held) gives askingInitializeText(id, doc: doc, params: held, ask: ask, record: record)
 		notification or
 		result or
 		failure panic("an initialize is a request")

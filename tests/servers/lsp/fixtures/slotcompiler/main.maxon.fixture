@@ -93,6 +93,21 @@ let PanicLaterText = "panic-in-generation-2"
 // ExitOnCheckText ends the first generation at each check with no word of why.
 let ExitOnCheckText = "exit-on-check"
 
+// SilentInReplayText has a check of a replay that is to record what it is at (RelayMarks) say what it is at and then nothing more, and
+// PanicTogetherText has a replay that is to make both passes end in the second, with two stages open.
+let SilentInReplayText = "silent-in-replay"
+
+let PanicTogetherText = "panic-together"
+
+let AskedMark = "@run-worker\tasked\t.\n"
+
+let PassMark = "@run-worker\tpass\t.\n"
+
+// AsksRecordName is the record of what the relay asked each start of the record (askWords), a line for each.
+let AsksRecordName = "asks"
+
+let NotAsked = "none"
+
 // LoadsText has a check tell the client that it loads the project, and at its end that it does not any more.
 let LoadsText = "loads"
 
@@ -215,6 +230,7 @@ type FakeSlot
 	// What the relay asked for in initialize, none where it asked for nothing or this start is silent.
 	var ask as Option with RelayAsk
 	var replays as bool
+	var record as RelayRecord
 	var works as WorkNumber
 	// The last hover that it was asked for.
 	var hover as jsonrpc.RequestId
@@ -225,7 +241,7 @@ type FakeSlot
 	var stopped = false
 
 	static function create(generation Generation, directory FilePath, relayed bool, killedAfterAnswer bool, silent bool) returns FakeSlot
-		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, silent: silent, ask: Option.none, replays: false, works: 1, hover: jsonrpc.RequestId.unaddressed, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
+		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, silent: silent, ask: Option.none, replays: false, record: RelayRecord.of(Option.none, plant: Option.none), works: 1, hover: jsonrpc.RequestId.unaddressed, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
 	end 'create'
 
 	function exitCode() returns ExitCode
@@ -295,6 +311,8 @@ type FakeSlot
 	function initialized(mutates self, id jsonrpc.RequestId, doc JsonDoc, params JsonNodeId)
 		if not self.silent then self.ask = relayAskIn(doc, params: params)
 		self.replays = self.ask.holds(RelayAsk.replay)
+		self.record = relayRecordIn(doc, params: params)
+		appendLine(self.directory, name: AsksRecordName, line: askWords(self.record))
 		if consumedMarker(self.directory, name: SwapOnInitializeMarkerName) then self.replaceOwnImage()
 		let version = "generation {self.generation}{RelayedVersionSuffix if self.relayed else ""}"
 		respond(id, result: "\{\"capabilities\":\{\"textDocumentSync\":1,\"hoverProvider\":true,\"documentSymbolProvider\":true\},\"serverInfo\":\{\"name\":{quoted(FakeServerName)},\"version\":{quoted(version)}\}\}")
@@ -306,6 +324,7 @@ type FakeSlot
 		if self.replays 'replay'
 			let port = try File.readText(self.directory.join(WaitInReplayMarkerName)) otherwise ""
 			if consumedMarker(self.directory, name: WaitInReplayMarkerName) and not cameTo(port, said: "replaying", held: true) then panic("the fake slot compiler was not let go of its replay")
+			self.diesTogether()
 			var roots = StringArray.create(0)
 			for (uri, _) in self.documents.clone() 'documents'
 				let root = directoryOf(uri)
@@ -318,6 +337,20 @@ type FakeSlot
 		respond(id, result: "null")
 		if File.exists(self.directory.join(SettleTwiceMarkerName)) then respond(id, result: "null")
 	end 'settled'
+
+	// diesTogether ends a replay that is to make both passes where a document asks for it, as one that settled them in the first does.
+	function diesTogether()
+		if not self.record.marks.holds(RelayMarks.both) then return
+		for (uri, text) in self.documents.clone() 'documents'
+			if not text.contains(PanicTogetherText) then continue 'documents'
+			self.begins(WorkKind.check, root: Option.some(directoryOf(uri)), of: [uri.clone()])
+			printError(AskedMark)
+			printError(PassMark)
+			printError(stageMark(1, module: "a"))
+			printError(stageMark(2, module: "b"))
+			panic("a check of {uri} as the compiler usually runs")
+		end 'documents'
+	end 'diesTogether'
 
 	function openedIn(root String) returns StringArray
 		var uris = StringArray.create(0)
@@ -355,6 +388,7 @@ type FakeSlot
 	// diesAt panics where the text asks for it. It writes to its error output first, and then to the client, so that the relay forwards
 	// what it holds of the error output before the panic.
 	function diesAt(text String, uri String, edited bool)
+		if text.contains(SilentInReplayText) and self.replays and self.record.marks.isSome() then fallSilent()
 		if text.contains(ExitOnCheckText) and self.generation == 1 then Process.exit(CrashExit)
 		if text.contains(PanicLaterText) and self.generation == 2 then panic("a check of {uri} by the later compiler")
 		if text.contains(PanicWithCacheText) and usesTheCache() then panic("a check of {uri} with the cache")
@@ -535,6 +569,30 @@ type FakeSlot
 	end 'replaceOwnImage'
 end 'FakeSlot'
 
+// stageMark is the line that says that a task lowers module.
+function stageMark(task Count, module String) returns String
+	return "@run-worker\tstage\t{task}\tlowering\t{module}\t\t.\n"
+end 'stageMark'
+
+// fallSilent says what the compiler is at, and nothing more for longer than any test runs.
+function fallSilent()
+	printError(AskedMark)
+	printError(stageMark(1, module: "a"))
+	printError("@run-worker\tfunction\ta\tstuck\ta.maxon\t3\tfalse\t.\n")
+	sleep(UnreadMs)
+end 'fallSilent'
+
+function askWords(record RelayRecord) returns String
+	let marks = match record.marks 'marks'
+		some(asked) gives asked.name
+		none gives NotAsked
+	end 'marks'
+	return match record.plant 'plant'
+		some(entry) gives "{marks}{entry}"
+		none gives marks
+	end 'plant'
+end 'askWords'
+
 function writeLongLine()
 	var part = "."
 	for _ in 0 upto LongLinePartDoublings 'eachDoubling'
@@ -597,13 +655,17 @@ end 'usesTheCache'
 
 // recordStart adds the time this start began, whether it uses the disk cache, and its process, to the record of starts.
 function recordStart(directory FilePath)
-	let record = try FileWriter.openAppend(directory.join(StartsRecordName)) otherwise (e) 'unopened'
-		panic("the fake slot compiler cannot open its record of starts: {e.name}")
-	end 'unopened'
-	try record.writeAllText("{Clock.nowMs()} {CachedStart if usesTheCache() else UncachedStart} {Process.idForName(Process.id())}\n") otherwise (e) 'unrecorded'
-		panic("the fake slot compiler cannot record its start: {e.name}")
-	end 'unrecorded'
+	appendLine(directory, name: StartsRecordName, line: "{Clock.nowMs()} {CachedStart if usesTheCache() else UncachedStart} {Process.idForName(Process.id())}")
 end 'recordStart'
+
+function appendLine(directory FilePath, name String, line String)
+	let record = try FileWriter.openAppend(directory.join(name)) otherwise (e) 'unopened'
+		panic("the fake slot compiler cannot open its record of {name}: {e.name}")
+	end 'unopened'
+	try record.writeAllText("{line}\n") otherwise (e) 'unrecorded'
+		panic("the fake slot compiler cannot add to its record of {name}: {e.name}")
+	end 'unrecorded'
+end 'appendLine'
 
 function main() returns ExitCode
 	let image = try Process.executablePath() otherwise return SetupFailedExit

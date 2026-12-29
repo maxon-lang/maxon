@@ -263,8 +263,31 @@ type RelayCompiler
 		end 'asked'
 	end 'takeAsked'
 
-	// mannerOf is how the compiler ended. One that the relay killed, as it did not read, was ended by no other.
+	// place is what it was at in what it compiles, where it was asked to record that (RelayMarks), none once it settled.
+	function place() returns Option with String
+		if self.stage == CompilerStage.settled or not self.child.marks.asked() then return Option.none
+		return Option.some(self.child.marks.phrase())
+	end 'place'
+
+	// diedTogether is whether it died in the second pass of a replay, which it runs as the compiler usually does.
+	function diedTogether() returns bool
+		return self.stage != CompilerStage.settled and self.child.marks.passBegan()
+	end 'diedTogether'
+
+	// isSilentFor is whether it was asked to record what it is at, has not settled and has written nothing for boundMs.
+	function isSilentFor(boundMs DurationMs) returns bool
+		return self.child.marks.asked() and Clock.elapsedMs(self.child.saidAt) >= boundMs
+	end 'isSilentFor'
+
+	// mannerOf is how the compiler ended, and what it was at.
 	function mannerOf(ending toolchild.ChildEnd) returns DeathManner
+		var manner = self.endedAs(ending)
+		manner.place = self.place()
+		return manner
+	end 'mannerOf'
+
+	// endedAs is how the compiler ended. One that the relay killed, as it did not read, was ended by no other.
+	function endedAs(ending toolchild.ChildEnd) returns DeathManner
 		match self.brokenBy 'broken'
 			some(detail) then return DeathManner.of(detail.clone(), isFromOutside: false)
 			none then break
@@ -274,7 +297,7 @@ type RelayCompiler
 			notEnded(reason) gives DeathManner.of(reason.clone(), isFromOutside: false)
 			lost gives DeathManner.of(ChildOutputClosedReason, isFromOutside: false)
 		end 'ending'
-	end 'mannerOf'
+	end 'endedAs'
 end 'RelayCompiler'
 
 // startRefusedBy is a child's status where something else ended it before its first message, which is a start that was refused.
@@ -419,6 +442,7 @@ extension Relay
 		self.arrivals.push(async readChildFrame(reader, generation: generation))
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.childFramed: the compiler was just found")
+		self.compilers.get(at).child.said()
 		let role = self.compilers.get(at).role
 		if role == CompilerRole.retired then return
 		self.heardFrom(at)
@@ -654,6 +678,30 @@ extension Relay
 		if at >= self.compilers.count() then panic("Relay.unstickAt: no compiler is at the place")
 		self.compilers.get(at).child.unstick()
 	end 'unstickAt'
+
+	// silenceIsDue ends the compiler of generation where it has not settled and was silent for the whole of the bound, and looks again else
+	// once it could have been. One that never said that it records may be at one long piece of work and is left.
+	function silenceIsDue(mutates self, generation Generation)
+		var at = 0 as ElementIndex
+		match self.compilerAt(generation) 'held'
+			some(held) then at = held
+			none then return
+		end 'held'
+		if at >= self.compilers.count() then panic("Relay.silenceIsDue: the compiler was just found")
+		if self.compilers.get(at).stage == CompilerStage.settled or self.compilers.get(at).child.ends() then return
+		if not self.compilers.get(at).isSilentFor(self.silenceMs) 'heard'
+			self.watchSilence(generation, since: self.compilers.get(at).child.saidAt)
+			return
+		end 'heard'
+		self.compilers.get(at).brokenBy = Option.some(table.silentWords())
+		self.compilers.get(at).child.endHung(self.arrivals)
+	end 'silenceIsDue'
+
+	// watchSilence looks at the compiler of generation once it could have been silent since for the bound.
+	function watchSilence(mutates self, generation Generation, since InstantMs)
+		let left = Clock.remainingMs(since, deadlineMs: self.silenceMs)
+		self.arrivals.push(async arrivalAfter(left if left > 0 else self.silenceMs, arrival: RelayArrival.silenceDue(generation)))
+	end 'watchSilence'
 
 	function endAt(mutates self, at ElementIndex)
 		if at >= self.compilers.count() then panic("Relay.endAt: no compiler is at the place")
