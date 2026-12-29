@@ -8,6 +8,8 @@ export let floatSignBit = 9223372036854775808 as Count
 
 export let floatMagnitudeMask = 9223372036854775807 as Count
 
+export let floatTwoTo63Bits = 0x43E0000000000000 as Count
+
 let floatInfinityBits = 9218868437227405312 as Count
 
 // floatDefaultNaN is the NaN an invalid operation gives on x64 (inf - inf, 0 / 0): the sign set and the quiet bit.
@@ -331,28 +333,24 @@ function floatKey(bits Count) returns I128
 	return magnitude
 end 'floatKey'
 
-// floatTrunc is the integer toward zero, or i64.min, x64's integer indefinite, for a NaN or a double past the word.
+// Adjacent doubles at either bound are whole numbers. Only the negative bound itself fits.
+export function floatTruncFits(bits Count) returns bool
+	return (bits and floatMagnitudeMask) < floatTwoTo63Bits or bits == (floatSignBit or floatTwoTo63Bits)
+end 'floatTruncFits'
+
+// The caller proves floatTruncFits before converting.
 export function floatTrunc(bits Count) returns FullRangeInt
-	let indefinite = -9223372036854775808 as FullRangeInt
-	if floatIsNaN(bits) or floatIsInfinite(bits) or floatIsZero(bits) 'special'
-		return indefinite if not floatIsZero(bits) else 0
-	end 'special'
 	let e = floatExponent(bits)
-	let m = (floatSignificand(bits) as Count)
+	let m = floatSignificand(bits) as Count
 	var magnitude = 0 as Count
 	if e >= 0 'whole'
-		if e > 11 then return indefinite
-		magnitude = m shl (e as Count)
+		magnitude = try m shl (e as Count) otherwise panic("floats: a whole part past the word")
 	end 'whole' else 'fraction'
 		if e < -63 then return 0
 		magnitude = m shr ((-e) as Count)
 	end 'fraction'
-	if floatIsNegative(bits) 'negative'
-		if magnitude > 9223372036854775808 then return indefinite
-		return (I128.fromCount(magnitude).neg()).toSigned()
-	end 'negative'
-	if magnitude > 9223372036854775807 then return indefinite
-	return magnitude as FullRangeInt
+	if floatIsNegative(bits) then return (I128.fromCount(magnitude).neg()).toSigned()
+	return try magnitude as FullRangeInt otherwise panic("floats: a positive whole part past the signed word")
 end 'floatTrunc'
 
 // FloatRounding is how floatRound picks the integer: ties to even, toward negative infinity, or toward positive infinity.

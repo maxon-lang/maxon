@@ -2935,7 +2935,7 @@ function main() returns ExitCode
 	let secondId = try doc.arrayAt(tags, index: 1) otherwise 'atErr'
 		panic("tags[1] missing")
 	end 'atErr'
-	let second = trunc(doc.get(secondId).numberValue)
+	let second = try trunc(doc.get(secondId).numberValue) otherwise panic("out of range")
 	print("{name} count={count} tags={n} second={second} ok={ok}\n")
 	let absent = try doc.getInt(doc.root, key: "missing") otherwise 'absent'
 		print("absent key refused\n")

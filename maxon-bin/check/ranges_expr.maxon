@@ -13,6 +13,7 @@ union Unchecked
 	// and within whether it proved endIndex at most the count.
 	run(receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, count String, guardable bool)
 	operation(op String, fails Byte, node ast.NodeID, ty ast.TypeID)
+	truncation
 	cast(ty ast.TypeID)
 	// recovered is a cast of a value of the interface iface to the type ty, which fails when it holds another.
 	recovered(iface ast.TypeID, ty ast.TypeID)
@@ -25,13 +26,14 @@ union Unchecked
 	function isReturned() returns bool
 		return match self 'why'
 			returned(_, _) gives true
-			call(_) gives false
-			index(_, _) gives false
-			access(_, _, _, _, _, _) gives false
-			run(_, _, _, _, _, _, _) gives false
-			operation(_, _, _, _) gives false
-			cast(_) gives false
-			recovered(_, _) gives false
+			call or
+			index or
+			access or
+			run or
+			truncation or
+			operation or
+			cast or
+			recovered or
 			thrown gives false
 		end 'why'
 	end 'isReturned'
@@ -691,6 +693,10 @@ end 'relatesItsValue'
 function rangeCallFailure(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo)
 	let err = callErrorType(p, ms: ms, info: info)
 	if err == ast.noType or ast.isLentCursorCall(ms.tree(), call: e) then return
+	if info.intrinsic == ast.Intrinsic.intrFloatTrunc 'trunc'
+		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.truncation)
+		return
+	end 'trunc'
 	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.call(callTargetName(p, ms: ms, info: info)))
 end 'rangeCallFailure'
 
@@ -1728,13 +1734,14 @@ end 'castText'
 function uncheckedStart(t ast.Tree, why Unchecked, site ast.NodeID) returns diag.U32
 	return match why 'why'
 		returned(_, value) gives t.startOf(value)
-		call(_) gives callFailureStart(t, call: site)
-		index(_, _) gives t.startOf(site)
-		access(_, _, _, _, _, _) gives t.startOf(site)
-		run(_, _, _, _, _, _, _) gives t.startOf(site)
-		operation(_, _, _, _) gives t.startOf(site)
-		cast(_) gives t.startOf(site)
-		recovered(_, _) gives t.startOf(site)
+		truncation or
+		call gives callFailureStart(t, call: site)
+		index or
+		access or
+		run or
+		operation or
+		cast or
+		recovered or
 		thrown gives t.startOf(site)
 	end 'why'
 end 'uncheckedStart'
@@ -1765,13 +1772,14 @@ function uncheckedFix(r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID
 	let throwing = throwingCalls(r.typing, p: p, ms: ms, proven: proven)
 	return match why 'why'
 		returned(ty, value) gives integerReturnFix(r.typing, p: p, ms: ms, fn: fn, e: value, target: ty, proven: proven)
-		operation(_, _, _, _) gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: true, passes: passes, throwing: throwing)
-		cast(_) gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: true, passes: passes, throwing: throwing)
-		call(_) gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, throwing: throwing)
-		index(_, _) gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, throwing: throwing)
-		access(_, _, _, _, _, _) gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, throwing: throwing)
-		run(_, _, _, _, _, _, _) gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, throwing: throwing)
-		recovered(_, _) gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		truncation or
+		operation or
+		cast gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: true, passes: passes, throwing: throwing)
+		call or
+		index or
+		access or
+		run or
+		recovered or
 		thrown gives tryFix(r.typing, ms: ms, p: p, fn: fn, e: site, arithmetic: false, passes: passes, throwing: throwing)
 	end 'why'
 end 'uncheckedFix'
@@ -1781,15 +1789,16 @@ end 'uncheckedFix'
 // conversion that a return makes is covered as uncheckedFix covers it.
 function coveringFix(r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked, site ast.NodeID, err ast.TypeID) returns diag.Fix
 	let passable = match why 'why'
-		returned(_, _) gives false
+		returned or
 		thrown gives false
-		call(_) gives true
-		index(_, _) gives true
-		access(_, _, _, _, _, _) gives true
-		run(_, _, _, _, _, _, _) gives true
-		operation(_, _, _, _) gives true
-		cast(_) gives true
-		recovered(_, _) gives true
+		call or
+		index or
+		access or
+		run or
+		truncation or
+		operation or
+		cast or
+		recovered gives true
 	end 'why'
 	let passes = passable and fnErrorType(r, p: p, ms: ms) == err
 	if not passes and r.unfitArms.count() > 0 'arms'
@@ -1827,15 +1836,16 @@ end 'armsReturnFix'
 // call's error, or a throw, is the program's to handle, so it gets no fix.
 function ownTryFix(r Ranges, p ast.Project, ms ast.ModuleState, fn ast.FuncID, why Unchecked, site ast.NodeID) returns diag.Fix
 	return match why 'why'
-		call(_) gives diag.Fix.none()
+		call or
 		thrown gives diag.Fix.none()
-		index(_, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		access(_, _, _, _, _, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		run(_, _, _, _, _, _, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		operation(_, _, _, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		cast(_) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		recovered(_, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
-		returned(_, _) gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
+		index or
+		access or
+		run or
+		truncation or
+		operation or
+		cast or
+		recovered or
+		returned gives uncheckedFix(r, p: p, ms: ms, fn: fn, why: why, site: site, passes: false)
 	end 'why'
 end 'ownTryFix'
 
@@ -1843,6 +1853,7 @@ end 'ownTryFix'
 function uncheckedText(mutates r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked, site ast.NodeID) returns String
 	return match why 'why'
 		call(name) gives diag.throwingCallRequiresTry(name)
+		truncation gives "the result of 'trunc' may not fit FullRangeInt. Handle overflow with 'try trunc(x) otherwise …' or give the argument a narrower float alias such as 'typealias Ratio = float(0.0 to 1.0)'"
 		index(method, count) gives "{diag.throwingCallRequiresTry(method)} — its index is not proven inside the fixed array's {count} elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to {ast.I128.fromCount(count).sub(ast.I128.one()).toString()})`"
 		access(receiver, index, requirement, width, count, guardable) gives accessText(ms.tree(), call: site, receiver: receiver, index: index, requirement: requirement, width: width, measure: count, guardable: guardable)
 		run(receiver, start, endIndex, ordered, within, count, guardable) gives runText(ms.tree(), call: site, receiver: receiver, start: start, endIndex: endIndex, ordered: ordered, within: within, measure: count, guardable: guardable)

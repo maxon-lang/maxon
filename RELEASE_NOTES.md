@@ -16,6 +16,13 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+#### Float conversion
+
+- `trunc(x)` on a float can throw `ArithmeticError.overflow` unless a constant or the declared range proves
+  the whole part fits `FullRangeInt`. A constant that overflows is a compile error.
+  Fix: handle overflow with `try trunc(x) otherwise …` or give the argument a float alias with narrower bounds.
+  One handler covers both operations in `try trunc(x) as Count otherwise 0`.
+
 #### Hashing
 
 - `int.hash()` and `float.hash()` are seeded, as `String.hash()` is: each process draws a seed at startup, so `5.hash()`
@@ -1416,6 +1423,9 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- In 0.7.0, `trunc` of NaN, infinity or a double outside [−2⁶³, 2⁶³) could return different integers depending
+  on the processor and whether the compiler folded the expression. All targets report overflow.
+- A tuple cast could reject NaN or infinity in a full-range float because another element needed a range check.
 - On Linux a program could die by SIGSEGV, with nothing said, when several signals came at once, of those that it watches
   (`InterruptWatch`) or of those that end it with a report (`SIGABRT` and the like): each one's handler let the next in on
   top of it, on a stack that holds few (seven watched ones did it on arm64). 0.7.0 has the fault.

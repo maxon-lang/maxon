@@ -258,6 +258,9 @@ character. A pipe or a file gets the bytes as they were written.
 The [numeric builtins](/docs/stdlib/builtins/#functions) include `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`,
 `min` and `max`. A floating-point result has type `FullRangeFloat`. Use `as` to narrow it to a float alias.
 For example, `round(2.5)` gives `2.0`. To convert a float to a narrower integer alias, apply `trunc` before the cast.
+In `try trunc(x) as Count otherwise 0`, one handler covers both the conversion to `FullRangeInt` and the cast.
+NaN, infinities and values outside [−2⁶³, 2⁶³) overflow. A constant or declared range that proves the
+whole part fits lets a float pass through `trunc` without a handler.
 
 `abs`, `sqrt`, `floor`, `ceil`, `round` and the functions of [Math](/docs/stdlib/runtime/#math) take a float or an integer constant. Cast a
 value of an integer alias first: `sqrt(n as FullRangeFloat)`. `trunc`, `min` and `max` take integers as well.

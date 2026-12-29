@@ -29,14 +29,14 @@ let neg = -3.2
 let z = floor(neg) // -4.0 (rounds down toward negative infinity)
 
 // To get an int result:
-let i = trunc(floor(x)) // 3
+let i = try trunc(floor(x)) otherwise panic("out of range") // 3
 ```
 **Notes:**
 - Always rounds toward negative infinity
 - Different from truncation for negative numbers
 - `floor(3.9)` returns `3.0`
 - `floor(-3.2)` returns `-4.0` (not `-3.0`)
-- Use `trunc(floor(x))` to get an integer result
+- Use `trunc(floor(x))` with `try` to handle a result outside `FullRangeInt`
 
 ## Tests
 
@@ -44,7 +44,7 @@ let i = trunc(floor(x)) // 3
 ```maxon
 function main() returns ExitCode
 	let x = 3.9
-	let y = trunc(floor(x))
+	let y = try trunc(floor(x)) otherwise panic("out of range")
 	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -56,7 +56,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let neg = -3.2
-	let y = trunc(floor(neg))
+	let y = try trunc(floor(neg)) otherwise panic("out of range")
 	return try y + 10 otherwise panic("out of range")
 end 'main'
 ```
@@ -68,8 +68,8 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 3.7
-	let a = trunc(floor(x))
-	let b = trunc(ceil(x))
+	let a = try trunc(floor(x)) otherwise panic("out of range")
+	let b = try trunc(ceil(x)) otherwise panic("out of range")
 	return try a + b otherwise panic("out of range")
 end 'main'
 ```
@@ -109,8 +109,8 @@ end 'main'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let x = try float.fromString(try args.get(1) otherwise "") otherwise 0.0
-	let a = trunc(floor(x))
-	let b = trunc(ceil(x))
+	let a = try trunc(floor(x)) otherwise return 1
+	let b = try trunc(ceil(x)) otherwise return 1
 	return try a + b otherwise panic("out of range")
 end 'main'
 ```

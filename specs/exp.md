@@ -26,7 +26,7 @@ Returns e raised to the power of x, where e ≈ 2.71828 (Euler's number).
 ```maxon
 function main() returns ExitCode
 	let result = Math.exp(0.0) // e^0 = 1
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

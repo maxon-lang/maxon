@@ -27,7 +27,7 @@ Returns the natural logarithm of x.
 function main() returns ExitCode
 	let e = 2.71828
 	let result = Math.log(e) // ln(e) ≈ 1.0
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

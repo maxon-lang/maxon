@@ -797,7 +797,7 @@ typealias Real = float(f64.min to f64.max)
 typealias Word = int(i64.min to i64.max)
 
 function truncF(a Real) returns Word
-	return trunc(a)
+	return try trunc(a) otherwise panic("out of range")
 end 'truncF'
 
 function main() returns ExitCode
@@ -817,34 +817,25 @@ end 'main'
 0
 ```
 
-<!-- test: a-truncation-past-the-i64-range-answers-the-least-word -->
-`trunc` of a magnitude at or above `2^63`, of an infinity and of a NaN answers `i64.min` on every target: the IR's
-`FloatToInt` is total, x64's `cvttsd2si` answers that word as its indefinite integer, and the wasm emitter selects it where
-`i64.trunc_f64_s` would trap. The argument is a parameter, so the instruction runs; the fold of a constant gives the same word.
+<!-- test: a-truncation-past-the-i64-range-overflows -->
+The overflow handler runs for a parameter and for a folded constant. The lower endpoint
+`-2^63` is representable and the upper endpoint `2^63` is outside the range.
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
-typealias Word = int(i64.min to i64.max)
-
-function truncF(a Real) returns Word
-	return trunc(a)
-end 'truncF'
+function truncated(a Real) returns String
+	let value = try trunc(a) otherwise return "overflow"
+	return "{value}"
+end 'truncated'
 
 function main() returns ExitCode
-	let least = i64.min as Word
-	if truncF(1.0e300) != least 'pastTheTop'
-		return 1
-	end 'pastTheTop'
-	if truncF(-1.0e300) != least 'pastTheBottom'
-		return 2
-	end 'pastTheBottom'
-	if truncF(9223372036854775808.0) != least 'atTwoToThe63'
-		return 3
-	end 'atTwoToThe63'
-	if (trunc(1.0e300) as Word) != least 'foldAgrees'
-		return 4
-	end 'foldAgrees'
-	return 0
+	if truncated(1.0e300) != "overflow" then return 1
+	if truncated(-1.0e300) != "overflow" then return 2
+	if truncated(9223372036854775808.0) != "overflow" then return 3
+	if truncated(-9223372036854775808.0) != "-9223372036854775808" then return 4
+	let unexpected = try trunc(1.0e300 as Real) otherwise return 0
+	print("unexpected result {unexpected}\n")
+	return 5
 end 'main'
 ```
 ```exitcode

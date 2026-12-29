@@ -63,7 +63,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = min(-5.0, 3.0)
-	print("{trunc(x)}\n")
+	print("{try trunc(x) otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```
@@ -75,7 +75,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = min(-2.0, -8.0)
-	print("{trunc(x)}\n")
+	print("{try trunc(x) otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```

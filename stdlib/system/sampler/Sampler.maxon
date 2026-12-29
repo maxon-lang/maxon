@@ -790,13 +790,9 @@
 			try self.requireHeld(thread)
 			self.letStoppedGo()
 			#if os(Windows) and arch(x64)
-				if self.isHeld(thread) 'held'
-					let cycles = self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord)
-					return SampleReading.settled(cycles)
-				end 'held'
 				// The state is read before the clock, as on Linux.
-				let running = self.onProcessor(thread.rawHandle())
-				let cycles = self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord)
+				let running = not self.isHeld(thread) and self.onProcessor(thread.rawHandle())
+				let cycles = try self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord) otherwise panic("Sampler: one thread's CPU time fits in 292 years of nanoseconds")
 				return self.readingOf(thread, cycles: cycles, running: running)
 			#endif
 			#if os(Macos)
@@ -863,13 +859,14 @@
 
 		/// The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included: on Windows
 		/// `QueryProcessCycleTime` over the cycle rate `open` measured. None where the system bills no process through a handle, and
-		/// where it reads no cycles for this one.
+		/// where it reads no cycles or the total nanoseconds exceed the signed word.
 		public function billedCycles() returns core.Option with SampleCycles
 			#if os(Windows) and arch(x64)
 				let cycles = __Builtins.profileProcessCycles(self.process.handle() as debuggee.RegisterWord) as debuggee.RegisterWord
 				// The query answers 0 where it fails, and a process that ran has cycles.
 				if cycles == 0 then return core.Option.none
-				return core.Option.some(self.nanosOfCycles(cycles))
+				let nanos = try self.nanosOfCycles(cycles) otherwise return core.Option.none
+				return core.Option.some(nanos)
 			#else
 				return core.Option.none
 			#endif
@@ -909,9 +906,9 @@
 				return fastest
 			end 'cycleRate'
 
-			function nanosOfCycles(cycles debuggee.RegisterWord) returns SampleCycles
+			function nanosOfCycles(cycles debuggee.RegisterWord) returns SampleCycles throws ArithmeticError
 				let nanos = (cycles as FullRangeFloat) / self.cyclesPerNano
-				return try trunc(nanos) as SampleCycles otherwise panic("out of range")
+				return try trunc(nanos) as SampleCycles
 			end 'nanosOfCycles'
 		#endif
 

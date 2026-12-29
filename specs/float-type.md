@@ -33,7 +33,7 @@ end 'circleArea'
 
 function main() returns ExitCode
 	let area = circleArea(5.0)
-	return trunc(area) // Returns 78
+	return try trunc(area) as ExitCode otherwise panic("out of range") // Returns 78
 end 'main'
 ```
 ```exitcode
@@ -133,7 +133,7 @@ function work(a Integer) returns Integer
 	if a > 5 'gt'
 		f = f + 1.5
 	end 'gt'
-	return trunc(f)
+	return try trunc(f) otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
@@ -158,7 +158,7 @@ function work(a Integer) returns Integer
 	end 'big' else 'small'
 		f = f - 4.5
 	end 'small'
-	return trunc(f)
+	return try trunc(f) otherwise panic("out of range")
 end 'work'
 
 function main() returns ExitCode
@@ -182,7 +182,7 @@ end 'computePi'
 
 function main() returns ExitCode
 	let x = computePi()
-	let result = trunc(x)
+	let result = try trunc(x) otherwise panic("out of range")
 	return try result as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1139,4 +1139,32 @@ end 'main'
 ```
 ```stdout
 3.0 9.0 9.0 9.0 9.0 4.5 9.0 10.5
+```
+
+<!-- test: tuple-cast-keeps-nonfinite-full-range-floats -->
+A tuple cast can narrow one element while another accepts every double.
+```maxon
+typealias Real = float(f64.min to f64.max)
+
+typealias Input = (FullRangeFloat, Count)
+
+typealias Output = (Real, Byte)
+
+function convert(consumes pair Input) returns Output
+	return try pair as Output otherwise (0.0, 0)
+end 'convert'
+
+function main() returns ExitCode
+	let infinite = convert((1.0 / 0.0, 1))
+	let unordered = convert((0.0 / 0.0, 2))
+	let failed = convert((1.0 / 0.0, 256))
+	print("{infinite.0} {infinite.1} {unordered.0} {unordered.1} {failed.1}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+inf 1 nan 2 0
 ```

@@ -14597,7 +14597,8 @@ typealias Frac = float(0.0 to 1.0)
 
 extension float
 	function cut() returns Index
-		return trunc(self) as Index
+		let whole = try trunc(self) otherwise panic("out of range")
+		return whole as Index
 	end 'cut'
 
 	function plus() returns Frac
@@ -14618,9 +14619,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.s5.maxon:7:22: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.s5.maxon:11:15: the value may not fit Frac (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.s5.maxon:17:12: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.s5.maxon:8:16: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.s5.maxon:12:15: the value may not fit Frac (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.s5.maxon:18:12: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.s6 -->

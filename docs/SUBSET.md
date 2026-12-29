@@ -336,6 +336,8 @@ holds every double, the infinities and NaN among them. A float is an IEEE-754 do
   integers are an integer (see "Where it differs from Maxon" in DIFFERENCES.md): compared in the word that holds both, as an operator's operands
   are, two aliases with no common ancestor refused as an operator's are (`E3005`), and the result of the operands' alias or,
   with none, of the exact range of the smaller or the larger (`maxon-bin/check/floats.maxon`, `callPick`).
+  A float `trunc` needs an overflow handler unless the declared bounds or a constant prove it fits `FullRangeInt`.
+  NaN, infinities and values outside [−2⁶³, 2⁶³) overflow. A constant that overflows is a compile error.
 - A float prints in maxon's notation: the shortest decimal that reads back as the same double, always with a fraction and
   never with an exponent (`100.0`, `0.1`, `-0.0`, `inf`, `nan`); a diagnostic writes maxon's notation (`2.5`, `1E+20`).
 

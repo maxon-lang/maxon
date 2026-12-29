@@ -29,14 +29,14 @@ let neg = -3.9
 let z = ceil(neg) // -3.0 (rounds up toward positive infinity)
 
 // To get an int result:
-let i = trunc(ceil(x)) // 4
+let i = try trunc(ceil(x)) otherwise panic("out of range") // 4
 ```
 **Notes:**
 - Always rounds toward positive infinity
 - Different from truncation for negative numbers
 - `ceil(3.1)` returns `4.0`
 - `ceil(-3.9)` returns `-3.0` (not `-4.0`)
-- Use `trunc(ceil(x))` to get an integer result
+- Use `trunc(ceil(x))` with `try` to handle a result outside `FullRangeInt`
 
 ## Tests
 
@@ -44,7 +44,7 @@ let i = trunc(ceil(x)) // 4
 ```maxon
 function main() returns ExitCode
 	let x = 3.1
-	let y = trunc(ceil(x))
+	let y = try trunc(ceil(x)) otherwise panic("out of range")
 	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -56,7 +56,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let neg = -3.9
-	let y = trunc(ceil(neg))
+	let y = try trunc(ceil(neg)) otherwise panic("out of range")
 	return try y + 10 otherwise panic("out of range")
 end 'main'
 ```
@@ -68,7 +68,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 5.0
-	let y = trunc(ceil(x))
+	let y = try trunc(ceil(x)) otherwise panic("out of range")
 	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```

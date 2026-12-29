@@ -1862,8 +1862,8 @@
   point a whole number does not need (`100`), a negative zero's sign (`-0`), an exponent when the first digit would stand
   more than seventeen places before the point or more than four after it (`1E+17`, `1E-05`), and an infinity
   or a NaN as its bits in hexadecimal (`0x7ff0000000000000`).
-  There is no `f32` storage. `trunc` of a NaN or of a double past the word gives `i64.min`, as x64's
-  `cvttsd2si` does.
+  There is no `f32` storage. `trunc` throws overflow for NaN, infinity or a whole part outside
+  `FullRangeInt`. A constant that overflows is a compile error.
 - A type takes no capability word in a nested position: the converter leaves out maxon's `immutable` (or `isolated`)
   before a type argument (`Array with immutable Key`), a tuple's element (`(immutable Key, Value)`), a field's or a
   variable's type, the target of a cast or a typealias and a function type's parts, since an element here has the one

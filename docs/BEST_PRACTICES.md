@@ -1113,8 +1113,8 @@ type Coordinate implements Hashable, Equatable, Stringable
 
 	function hash() returns HashValue
 		var hasher = Hasher.create()
-		hasher.combine(trunc(lat * 1000.0) as HashDigest)
-		hasher.combine(trunc(lon * 1000.0) as HashDigest)
+		hasher.combine(lat.hash() as HashDigest)
+		hasher.combine(lon.hash() as HashDigest)
 		return hasher.finalize()
 	end 'hash'
 

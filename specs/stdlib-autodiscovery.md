@@ -27,7 +27,7 @@ No imports or includes needed!
 function main() returns ExitCode
 	// pow() is automatically found in stdlib/math/
 	let result = Math.pow(2.0, exponent: 3.0)
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

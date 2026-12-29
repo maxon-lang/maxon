@@ -29,14 +29,14 @@ let i = -42.0
 let j = abs(i) // 42.0
 
 // To get an int result:
-let k = trunc(abs(-3.7)) // 3
+let k = try trunc(abs(-3.7)) otherwise panic("out of range") // 3
 ```
 **Notes:**
 - `abs(0.0)` returns `0.0`
 - `abs(x)` always returns a non-negative value
 - Currently only works with float type
 - For integer values, convert to float first: `abs(-42.0)`
-- Use `trunc(abs(x))` to get an integer result
+- Use `trunc(abs(x))` with `try` to handle a result outside `FullRangeInt`
 
 ## Tests
 
@@ -45,7 +45,7 @@ let k = trunc(abs(-3.7)) // 3
 function main() returns ExitCode
 	let neg = -5.5
 	let x = abs(neg)
-	let y = trunc(x)
+	let y = try trunc(x) otherwise panic("out of range")
 	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```

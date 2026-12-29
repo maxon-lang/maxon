@@ -79,11 +79,11 @@ typealias Score = int(i64.min to i64.max)
 typealias Weight = float(f64.min to f64.max)
 
 function takeFloat(x Weight) returns Score
-	return trunc(x)
+	return try trunc(x) as Score otherwise panic("out of range")
 end 'takeFloat'
 
 function main() returns ExitCode
-	return takeFloat(42)
+	return try takeFloat(42) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -100,7 +100,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias Float = float(f64.min to f64.max)
 
 function takeFloat(x Float) returns Integer
-	return trunc(x)
+	return try trunc(x) otherwise panic("out of range")
 end 'takeFloat'
 
 function main() returns ExitCode
@@ -119,7 +119,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias Float = float(f64.min to f64.max)
 
 function takeFloat(x Float) returns Integer
-	return trunc(x)
+	return try trunc(x) otherwise panic("out of range")
 end 'takeFloat'
 
 function main() returns ExitCode
@@ -200,7 +200,7 @@ typealias Integer = int(i64.min to i64.max)
 typealias Float = float(f64.min to f64.max)
 
 function takeFloat(x Float) returns Integer
-	return trunc(x)
+	return try trunc(x) otherwise panic("out of range")
 end 'takeFloat'
 
 function main() returns ExitCode

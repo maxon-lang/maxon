@@ -264,9 +264,7 @@ public type JsonDoc
 		if node.kind != JsonKind.jsonNumber then throw JsonAccessError.wrongType
 		if holdsSourceText(node) then return node.stringValue.clone()
 		if not isFinite(node.numberValue) then throw JsonAccessError.outOfRange
-		var out = ByteArray.create(0)
-		writeNumber(node.numberValue, out: out)
-		return String.from(out)
+		return formattedNumber(node.numberValue)
 	end 'numberText'
 
 	/// Array length. Throws if the node isn't an array.
@@ -719,10 +717,7 @@ end 'holdsSourceText'
 
 function wholePartOfNumber(node JsonNode) returns JsonInt throws JsonAccessError
 	if holdsSourceText(node) then return try wholePartOfText(node.stringValue)
-	let value = node.numberValue
-	// Stated as what is inside the range, so that a NaN is outside it.
-	if value >= lowestWholeWord and value < pastWholeWords then return trunc(value)
-	throw JsonAccessError.outOfRange
+	return try trunc(node.numberValue) otherwise throw JsonAccessError.outOfRange
 end 'wholePartOfNumber'
 
 // The whole part of a number of JSON's grammar, truncated toward zero, read from its digits with no float on the way.
@@ -843,11 +838,6 @@ let maximumNestingDepth = 512 as EnclosingContainers
 
 // The digits of i64.max.
 let mostWholeDigits = 19 as DecimalPlace
-
-// The floats that bound `JsonInt`: -2^63, which it holds, and 2^63, the first past it.
-let lowestWholeWord = -9223372036854775808.0
-
-let pastWholeWords = 9223372036854775808.0
 
 // From this magnitude, 2^53, a float no longer holds every whole number.
 let firstInexactWhole = 9007199254740992.0
@@ -1007,7 +997,7 @@ function writeNumberNode(node JsonNode, id JsonNodeId, mutates out ByteArray) th
 		writeText(out, text: node.stringValue)
 		return
 	end 'digits'
-	writeNumber(value, out: out)
+	writeText(out, text: formattedNumber(value))
 end 'writeNumberNode'
 
 // Whether a number of JSON's grammar is written with neither a fraction nor an exponent.
@@ -1021,24 +1011,15 @@ function isFinite(n JsonFloat) returns bool
 	return diff == diff
 end 'isFinite'
 
-function writeNumber(n JsonFloat, mutates out ByteArray)
-	if n >= lowestWholeWord and n < pastWholeWords 'intRange'
-		let asInt = trunc(n)
-		let backToFloat = asInt as JsonFloat
-		if backToFloat == n 'isInt'
-			// `-0.0 == 0.0`, so the integral shortcut cannot see a negative zero's sign and would emit `0`,
-			// losing what `numberFromBytes` just preserved for `-0`. RFC 8259's grammar admits `-0`
-			// (`[ minus ] int`), so the sign is written back as the one character it is.
-			if asInt == 0 and math.Math.hasNegativeSignBit(n as FullRangeFloat) 'negativeZero'
-				writeText(out, text: "-0")
-				return
-			end 'negativeZero'
-			writeText(out, text: "{asInt}")
-			return
-		end 'isInt'
-	end 'intRange'
-	writeText(out, text: "{n}")
-end 'writeNumber'
+function formattedNumber(n JsonFloat) returns String
+	let asInt = try trunc(n) otherwise return "{n}"
+	if (asInt as JsonFloat) != n then return "{n}"
+	// `-0.0 == 0.0`, so the integral shortcut cannot see a negative zero's sign and would emit `0`,
+	// losing what `numberFromBytes` just preserved for `-0`. RFC 8259's grammar admits `-0`
+	// (`[ minus ] int`), so the sign is written back as the one character it is.
+	if asInt == 0 and math.Math.hasNegativeSignBit(n as FullRangeFloat) then return "-0"
+	return "{asInt}"
+end 'formattedNumber'
 
 function writeText(mutates out ByteArray, text String)
 	for b in text.bytes() 'each'

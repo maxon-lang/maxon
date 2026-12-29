@@ -818,8 +818,8 @@ let flagBorrow = 1 as FlagBits
 // flagUnsigned is on a Bin or a Cmp that treats its operands as unsigned.
 let flagUnsigned = 2 as FlagBits
 
-// flagChecked is on a Bin or a Neg whose result may not fit the word: when it does not, the instruction goes to its
-// failure block instead of to the next instruction.
+// flagChecked is on a Bin, Neg or FloatToInt whose result may not fit the word. When it does not, the instruction goes
+// to its failure block instead of to the next instruction.
 let flagChecked = 4 as FlagBits
 
 // flagThrows is on a Call of a function that throws: its error register receives 0 when it returned and the
@@ -940,7 +940,7 @@ export function opEffects(op Opcode) returns Count
 					if op == Opcode.opFCmp then return 0
 					if op == Opcode.opFUnary then return 0
 					if op == Opcode.opIntToFloat then return 0
-					if op == Opcode.opFloatToInt then return 0
+					if op == Opcode.opFloatToInt then return 256
 					if op == Opcode.opNeg then return 256
 					if op == Opcode.opComplement then return 0
 				end 'from41'
@@ -1761,11 +1761,13 @@ function newIntToFloat(dst Reg, src Reg, unsigned bool) returns Instr
 	return r
 end 'newIntToFloat'
 
-// FloatToInt is the double Src truncated toward zero, or i64.min for a NaN or a double past the word.
-function newFloatToInt(dst Reg, src Reg) returns Instr
+// FloatToInt truncates Src toward zero. When Checked, it goes to Fail for a NaN or a result outside the signed word.
+function newFloatToInt(dst Reg, src Reg, fail BlockID) returns Instr
 	var r = Instr.make(Opcode.opFloatToInt)
 	r.dst = dst
 	r.a = src
+	r.c = fail as Index
+	if fail != noBlock then r.flags = r.flags or flagChecked
 	return r
 end 'newFloatToInt'
 
@@ -3320,6 +3322,16 @@ export function floatToIntSrc(x Instr) returns Reg
 	return x.a
 end 'floatToIntSrc'
 
+export function floatToIntHasFail(x Instr) returns bool
+	if x.op != Opcode.opFloatToInt then wrongInstr("floatToIntHasFail", found: x.op)
+	return (x.flags and flagChecked) != 0
+end 'floatToIntHasFail'
+
+function floatToIntFail(x Instr) returns Option with BlockID
+	if not floatToIntHasFail(x) then return Option.none
+	return Option.some(x.c as BlockID)
+end 'floatToIntFail'
+
 export function negSrc(x Instr) returns Reg
 	if x.op != Opcode.opNeg then wrongInstr("negSrc", found: x.op)
 	return x.a
@@ -4809,7 +4821,7 @@ export function instrFail(x Instr) returns Option with BlockID
 					if x.op == Opcode.opFCmp then return Option.none
 					if x.op == Opcode.opFUnary then return Option.none
 					if x.op == Opcode.opIntToFloat then return Option.none
-					if x.op == Opcode.opFloatToInt then return Option.none
+					if x.op == Opcode.opFloatToInt then return floatToIntFail(x)
 					if x.op == Opcode.opNeg then return negFail(x)
 					if x.op == Opcode.opComplement then return Option.none
 				end 'from41'
@@ -4940,6 +4952,7 @@ end 'instrFail'
 // instrCanFail is whether an instruction has a block it goes to when its check fails, which instrFail gives.
 export function instrCanFail(x Instr) returns bool
 	if x.op == Opcode.opBin then return binHasFail(x)
+	if x.op == Opcode.opFloatToInt then return floatToIntHasFail(x)
 	if x.op == Opcode.opNeg then return negHasFail(x)
 	if x.op == Opcode.opGuard then return true
 	if x.op == Opcode.opBounds then return true
@@ -7120,6 +7133,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	if x.op == Opcode.opFloatToInt 'opFloatToInt'
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
+		if (x.flags and flagChecked) != 0 then x.c = relocatedBlock(at.blocks, b: x.c as BlockID) as Index
 		return
 	end 'opFloatToInt'
 	if x.op == Opcode.opNeg 'opNeg'
@@ -9458,7 +9472,11 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		text = "{text} %{intToFloatSrc(x)}"
 		return text
 	end 'opIntToFloat'
-	if x.op == Opcode.opFloatToInt then return "{resultText(x.dst)}ftoi %{floatToIntSrc(x)}"
+	if x.op == Opcode.opFloatToInt 'opFloatToInt'
+		var text = "{resultText(x.dst)}ftoi %{floatToIntSrc(x)}"
+		if floatToIntHasFail(x) then text = "{text} else b{floatToIntFail(x).unwrap()}"
+		return text
+	end 'opFloatToInt'
 	if x.op == Opcode.opNeg 'opNeg'
 		var text = "{resultText(x.dst)}neg %{negSrc(x)}"
 		if negHasFail(x) then text = "{text} else b{negFail(x).unwrap()}"

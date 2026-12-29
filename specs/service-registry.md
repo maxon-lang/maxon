@@ -407,7 +407,7 @@ service Averager has stopPolicy Drain
 
 	export function averageHundredths() returns Integer
 		let average = (self.total / (self.count as FullRangeFloat))
-		return trunc(average * 100.0)
+		return try trunc(average * 100.0) otherwise panic("out of range")
 	end 'averageHundredths'
 end 'Averager'
 

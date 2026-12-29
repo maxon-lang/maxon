@@ -1354,7 +1354,11 @@ end 'main'
 
 ### Compiler Intrinsics
 
-`abs`, `sqrt`, `floor`, `ceil` and `round` (ties to even) take a float and return a float; `trunc` returns an integer;
+`abs`, `sqrt`, `floor`, `ceil` and `round` (ties to even) take a float and return a float. `trunc` gives a `FullRangeInt` for a float.
+Use `try trunc(x) otherwise return 0` unless the constant or declared float range proves the result fits.
+A comparison does not narrow a float. NaN and infinities overflow. In `try trunc(x) as Count otherwise 0` one
+handler covers both operations. An integer argument keeps its type and value.
+
 `min(a, b)` and `max(a, b)` of two integers are an integer. They take their arguments by place, so naming one is E2067.
 `sizeof(T)` and `countof(T)` are compile-time constants.
 

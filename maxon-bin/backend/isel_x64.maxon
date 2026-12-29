@@ -361,6 +361,23 @@ function shiftForm(left bool, unsigned bool, bmi2 bool) returns X64Form
 	return X64Form.sarxRegRegReg if bmi2 else X64Form.sarRegCl
 end 'shiftForm'
 
+// Only the exact double -2^63 shares cvttsd2si's indefinite result with an invalid input.
+function emitCheckedTrunc(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let x = vregOf(ir.floatToIntSrc(ins))
+	let result = sel.resultOf(ins.dst)
+	let done = sel.mir.addBlock()
+	sel.target(X64Form.cvttsd2siRegReg, a: result, b: x, c: noMReg, aux: 0, imm: 0)
+	let least = sel.constant(ir.wordOfBits(ast.floatSignBit) as FullRangeInt)
+	sel.target(X64Form.cmpRegReg, a: result, b: least, c: noMReg, aux: 0, imm: 0)
+	sel.branchTo(MCond.notEqual, block: done)
+	let bits = sel.define(X64Form.movqRegXmm, b: x, c: noMReg, aux: 0, imm: 0)
+	let exact = sel.constant(ir.wordOfBits(ast.floatNegate(ast.floatTwoTo63Bits)) as FullRangeInt)
+	sel.target(X64Form.cmpRegReg, a: bits, b: exact, c: noMReg, aux: 0, imm: 0)
+	sel.failTo(MCond.notEqual, block: ir.instrFail(ins).unwrap())
+	sel.jumpBare(done)
+	sel.mir.writeBlock(done)
+end 'emitCheckedTrunc'
+
 // emitUnsignedToFloat converts an unsigned word with cvtsi2sd, which reads a signed one: a word past i64.max is halved
 // first, keeping its low bit so that it rounds as the whole would, and the double doubled.
 function emitUnsignedToFloat(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)

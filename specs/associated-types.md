@@ -392,7 +392,7 @@ end 'IntFloat'
 function main() returns ExitCode
 	let p = IntFloat.create(40, b: 2.5)
 	let x = p.getFirst()
-	let y = trunc(p.getSecond()) as Integer
+	let y = try trunc(p.getSecond()) as Integer otherwise panic("out of range")
 	return try x + y otherwise panic("out of range")
 end 'main'
 ```
@@ -4926,7 +4926,7 @@ type A implements Sink with FullRangeFloat
 	end 'create'
 
 	function put(x FullRangeFloat) returns Integer
-		return trunc(x + self.base)
+		return try trunc(x + self.base) otherwise panic("out of range")
 	end 'put'
 
 	function tag() returns Integer

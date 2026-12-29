@@ -159,7 +159,7 @@ typealias Real = float(f64.min to f64.max)
 
 function half(x Real) returns Integer
 	Scheduler.yield()
-	return trunc(x / 2.0)
+	return try trunc(x / 2.0) otherwise panic("out of range")
 end 'half'
 
 function main() returns ExitCode
@@ -209,7 +209,7 @@ typealias Real = float(f64.min to f64.max)
 
 function half(x Real) returns Integer
 	Scheduler.yield()
-	return trunc(x / 2.0)
+	return try trunc(x / 2.0) otherwise panic("out of range")
 end 'half'
 
 function main() returns ExitCode
@@ -231,7 +231,7 @@ typealias Real = float(f64.min to f64.max)
 function blend(x Real, mutates y Real) returns Integer
 	Scheduler.yield()
 	y = y + x
-	return trunc(y)
+	return try trunc(y) otherwise panic("out of range")
 end 'blend'
 
 function main() returns ExitCode
@@ -255,7 +255,7 @@ typealias Real = float(f64.min to f64.max)
 function half(mutates x Real) returns Integer
 	Scheduler.yield()
 	x = x / 2.0
-	return trunc(x)
+	return try trunc(x) otherwise panic("out of range")
 end 'half'
 
 function main() returns ExitCode
@@ -1042,7 +1042,7 @@ mismatch returns its own exit code so a partial corruption names the level it st
 ```maxon
 function scale(x Real, depth Integer) returns Integer
 	if depth == 0 'base'
-		return trunc(x) as Integer
+		return try trunc(x) as Integer otherwise panic("out of range")
 	end 'base'
 	return try (trunc(x) as Integer) + scale(x * 2.0, depth: try depth - 1 otherwise panic("out of range")) otherwise panic("out of range")
 end 'scale'

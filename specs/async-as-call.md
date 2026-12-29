@@ -930,8 +930,8 @@ typealias Real = float(f64.min to f64.max)
 
 function main() returns ExitCode
 	let x = 41.5 as Real
-	let direct = trunc(x)
-	let started = await async trunc(x)
+	let direct = try trunc(x) otherwise panic("41.5 fits a word")
+	let started = try await async trunc(x) otherwise panic("41.5 fits a word")
 	print("{direct} {started}\n")
 	return 0
 end 'main'
@@ -953,7 +953,7 @@ function main() returns ExitCode
 	let p = async trunc(x)
 	x = 7.5
 	print("between {x}\n")
-	let kept = await p
+	let kept = try await p otherwise panic("41.5 fits a word")
 	print("{kept}\n")
 	return 0
 end 'main'

@@ -1758,7 +1758,8 @@ one two! three 2 2
 
 ### Compiler Intrinsics
 
-Lowered directly to hardware instructions. Accept `float` (or `int`, auto-promoted to `float`). All return `float` except `trunc` which returns `int`.
+For floats, `trunc` returns a `FullRangeInt`. Handle overflow unless a constant or the declared range proves
+the result fits. An integer keeps its value and type.
 
 ```maxon
 function main() returns ExitCode
@@ -1768,7 +1769,7 @@ function main() returns ExitCode
 	let c = floor(x) // round toward negative infinity
 	let d = ceil(x) // round toward positive infinity
 	let e = round(x) // round to nearest (banker's rounding)
-	let f = trunc(x) // truncate toward zero, returns int
+	let f = try trunc(x) otherwise return 1
 	let lo = min(1, 2) // minimum of two values (two integers give an integer)
 	let hi = max(1, 2) // maximum of two values
 	let size = sizeof(FullRangeFloat) // size of a type in bytes (compile-time constant)
@@ -1832,7 +1833,7 @@ function main() returns ExitCode
 	let narrow = try wide as Port otherwise 0
 	// Float to int (no direct cast)
 	let g = 2.5 as FullRangeFloat
-	let t = trunc(g) // toward zero
+	let t = try trunc(g) otherwise return 1
 	let r = round(g) // nearest
 	let fl = floor(g) // down
 	let c = ceil(g) // up

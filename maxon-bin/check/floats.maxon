@@ -19,31 +19,35 @@ function typeIsAnonFloat(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) ret
 	return t != ast.noType and ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.floatRange and ast.typeEntry(tt, reads: reads, t: t).name == ""
 end 'typeIsAnonFloat'
 
-// truncatedInteger is the type of the integer that a trunc is given, which it gives back as it is, as maxon's does: there
-// is nothing to truncate, and a round trip through a double would lose the bits past its mantissa. It is noType for a
-// float.
-function truncatedInteger(c Checker, p ast.Project, ms ast.ModuleState, arg ast.NodeID) returns ast.TypeID
-	let t = ast.nodeType(c.typing, node: arg)
-	if ast.isIntType(ms.types, reads: p.types, t: t) then return t
-	return ast.noType
-end 'truncatedInteger'
-
-// callTrunc types a call of trunc, whose argument is typed by itself first: an integer is the call's value and type, and a
-// float is truncated to a FullRangeInt as the built-in declares.
+// Type the argument before giving it the built-in's float parameter. An integer must keep its low bits, and a
+// float's bounds decide even the error type of the promise an async call gives.
 function callTrunc(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, specs ast.ParamSpecList, consumes info ast.CallInfo, mutates errs diag.ErrorList) returns ast.TypeID
 	var ordered as ast.NodeIDList
 	let names = ParamNames.declared(info.fn)
 	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, ordered: ordered, errs: errs) then return ast.noType
-	if checkExpecting(c, p: p, ms: ms, e: try ordered.get(0) otherwise panic("ordered: index out of range"), want: ast.noType, errs: errs) == ast.noType then return ast.noType
+	let arg = try ordered.first() otherwise panic("check: trunc takes one argument")
+	let src = checkExpecting(c, p: p, ms: ms, e: arg, want: ast.noType, errs: errs)
+	if src == ast.noType then return ast.noType
 	var typed = info
-	let integer = truncatedInteger(c, p: p, ms: ms, arg: try ordered.get(0) otherwise panic("ordered: index out of range"))
-	if integer != ast.noType 'identity'
+	if ast.isIntType(ms.types, reads: p.types, t: src) 'identity'
 		typed.ordered = ordered.clone()
-		(try typed.paramSpecs.get(0) otherwise panic("check: trunc has no parameter")).ty = integer
+		(try typed.paramSpecs.get(0) otherwise panic("check: trunc has no parameter")).ty = src
 		c.typing.calls.insert(call as Count, value: freeze(typed))
-		return integer
+		return src
 	end 'identity'
+	let operand = src if ast.isFloatType(ms.types, reads: p.types, t: src) else p.builtins.anonFloatTy
+	let bounds = FloatEnds.of(p, ms: ms, t: operand)
+	var arithmetic = operationOver(operand)
+	if not ast.floatTruncFits(bounds.lo) or not ast.floatTruncFits(bounds.hi) 'overflow'
+		if isConstFloat(p, ms: ms, t: src) 'constant'
+			failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "the constant expression 'trunc({floatValueText(p, ms: ms, t: src)})' overflows FullRangeInt", errs: errs)
+			return ast.noType
+		end 'constant'
+		typed.failure = p.builtins.arithmeticErrorTy
+		arithmetic.fails = ast.failOverflow
+	end 'overflow'
 	if not recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: typed, names: names, argsChecked: true, sends: false, errs: errs) then return ast.noType
+	c.typing.arith.insert(call as Count, value: arithmetic)
 	return p.builtins.fullRangeIntTy
 end 'callTrunc'
 

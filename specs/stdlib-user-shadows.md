@@ -1125,7 +1125,7 @@ end 'runA'
 // --- file: b/b.maxon
 export function runB()
 	let x = 3.7
-	print("b {trunc(round(x))}\n")
+	print("b {try trunc(round(x)) otherwise panic("out of range")}\n")
 end 'runB'
 
 // --- file: main.maxon
@@ -1172,7 +1172,7 @@ end 'runB'
 function main() returns ExitCode
 	a.runA()
 	b.runB()
-	print("main {trunc(round(3.7))}\n")
+	print("main {try trunc(round(3.7)) otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```

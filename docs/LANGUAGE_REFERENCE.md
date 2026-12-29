@@ -814,9 +814,17 @@ Choose the rounding explicitly:
 | `floor(x)` | float, toward negative infinity | `floor(-2.5)` is `-3.0` |
 | `ceil(x)` | float, toward positive infinity | `ceil(2.1)` is `3.0` |
 
-`trunc` is the one that produces an integer; apply it to the result of `round`, `floor` or `ceil` to get
+For a float, `trunc(x)` throws `ArithmeticError.overflow` if x is NaN, infinite, below −2⁶³ or at least 2⁶³.
+The exact lower bound fits. A constant outside the range is a compile error. Use
+`try trunc(x) otherwise return 0` unless a constant expression or the declared float range proves the
+result fits. A comparison does not narrow a float. A parameter of `typealias Ratio = float(0.0 to 1.0)`
+needs no handler. An integer argument keeps its value and type.
+
+Apply `trunc` to the result of `round`, `floor` or `ceil` to get
 an integer from those. Its result is a `FullRangeInt` (`int(i64.min to i64.max)`); cast it to reach a
-narrower alias. `round`, `floor`, `ceil`, `sqrt`, `abs` and the float `min` and `max` also accept a value of
+narrower alias. In `try trunc(x) as Count otherwise 0`, one handler covers both operations.
+
+`round`, `floor`, `ceil`, `sqrt`, `abs` and the float `min` and `max` also accept a value of
 an integer alias, which they convert. Their float result is a `FullRangeFloat`, which a narrower alias takes
 through `as`. A function the file can see that shares
 one of these names, a generic one included, is the function a bare call of that name runs.

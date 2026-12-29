@@ -313,7 +313,7 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `thaw(x frozen with T) uses T returns T where T implements Copyable` Returns an owned, mutable deep copy of the frozen contents.
 
-- `trunc(value float) returns int` or `trunc(value int) returns int` Truncates a float toward zero and returns an int. An integer argument keeps its value and type.
+- `trunc(value float) returns int` or `trunc(value int) returns int` Truncates a float toward zero to FullRangeInt. Handle overflow with 'try trunc(x) otherwise …' unless the constant or declared float range proves the result fits. NaN and infinities overflow. An integer argument keeps its value and type.
 
 - `round(value float) returns float` Rounds value to the nearest integer as a float. Halfway cases round to even.
 

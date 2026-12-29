@@ -29,14 +29,14 @@ let z = 2.4
 let w = round(z) // 2.0
 
 // To get an int result:
-let i = trunc(round(x)) // 4
+let i = try trunc(round(x)) otherwise panic("out of range") // 4
 ```
 **Notes:**
 - Rounds to the nearest integer
 - For halfway cases (e.g., 2.5), rounds to nearest even number (banker's rounding)
 - `round(3.7)` returns `4.0`
 - `round(-2.3)` returns `-2.0`
-- Use `trunc(round(x))` to get an integer result
+- Use `trunc(round(x))` with `try` to handle a result outside `FullRangeInt`
 
 ## Tests
 
@@ -44,7 +44,7 @@ let i = trunc(round(x)) // 4
 ```maxon
 function main() returns ExitCode
 	let x = 3.7
-	let y = trunc(round(x))
+	let y = try trunc(round(x)) otherwise panic("out of range")
 	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -56,7 +56,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let neg = -2.3
-	let y = trunc(round(neg))
+	let y = try trunc(round(neg)) otherwise panic("out of range")
 	return try y + 10 otherwise panic("out of range")
 end 'main'
 ```
@@ -68,7 +68,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let x = 2.5
-	let y = trunc(round(x))
+	let y = try trunc(round(x)) otherwise panic("out of range")
 	return try y as ExitCode otherwise panic("out of range")
 end 'main'
 ```

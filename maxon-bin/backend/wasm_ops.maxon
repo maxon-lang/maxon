@@ -961,22 +961,21 @@ function wasmIntToFloat(mutates e WasmFn, x ir.Instr)
 	e.set(x.dst)
 end 'wasmIntToFloat'
 
-// wasmFloatToInt truncates toward zero, and gives the word's least for a NaN or a double past the word. `select` answers its first
-// operand where its condition holds, so the word's least goes first and the truncation second.
 function wasmFloatToInt(mutates e WasmFn, x ir.Instr)
 	wasmFloatOf(e, r: ir.floatToIntSrc(x))
-	e.body.localSet(e.tempFloat)
-	e.word(wasmWordMin)
-	e.body.localGet(e.tempFloat)
-	e.body.i64TruncSatF64S()
-	e.body.localGet(e.tempFloat)
-	e.body.localGet(e.tempFloat)
-	e.body.f64Ne()
-	e.body.localGet(e.tempFloat)
-	e.body.f64Const(wasmTwoTo63Bits)
-	e.body.f64Ge()
-	e.body.i32Or()
-	e.body.select()
+	if ir.floatToIntHasFail(x) 'checked'
+		e.body.localTee(e.tempFloat)
+		e.body.f64Const(ast.floatNegate(ast.floatTwoTo63Bits))
+		e.body.f64Ge()
+		e.body.localGet(e.tempFloat)
+		e.body.f64Const(ast.floatTwoTo63Bits)
+		e.body.f64Lt()
+		e.body.i32And()
+		e.body.i32Eqz()
+		wasmFailWhen(e, block: ir.instrFail(x).unwrap())
+		e.body.localGet(e.tempFloat)
+	end 'checked'
+	e.body.i64TruncF64S()
 	e.set(x.dst)
 end 'wasmFloatToInt'
 

@@ -340,7 +340,7 @@ end 'main'
 function main() returns ExitCode
 	let f = try float.fromString("3.14") otherwise 0.0
 	let check = f * 100.0
-	print("{trunc(check)}\n")
+	print("{try trunc(check) otherwise panic("out of range")}\n")
 	return 0
 end 'main'
 ```

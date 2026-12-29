@@ -27,7 +27,7 @@ Returns base raised to the power of exponent.
 ```maxon
 function main() returns ExitCode
 	let result = Math.pow(2.0, exponent: 3.0) // 2^3 = 8
-	return trunc(result)
+	return try trunc(result) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

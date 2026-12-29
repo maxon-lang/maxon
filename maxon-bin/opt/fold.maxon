@@ -540,7 +540,7 @@ export type Fold
 		return match op 'op'
 			opConst gives self.learnConstant(f, k: k)
 			opBin gives self.evaluateBin(f, k: k)
-			opNeg gives self.evaluateNeg(f, k: k)
+			opNeg gives self.evaluateCheckedUnary(f, k: k, src: ir.negSrc(f.instrAt(k)))
 			opGuard gives self.evaluateGuard(f, k: k)
 			opBounds gives self.evaluateBounds(f, k: k)
 			opLength gives self.evaluateLength(f, k: k)
@@ -556,7 +556,7 @@ export type Fold
 			opFCmp gives self.evaluatePair(f, k: k, l: ir.fCmpLeft(f.instrAt(k)), r: ir.fCmpRight(f.instrAt(k)))
 			opFUnary gives self.evaluateUnary(f, k: k, src: ir.fUnarySrc(f.instrAt(k)))
 			opIntToFloat gives self.evaluateUnary(f, k: k, src: ir.intToFloatSrc(f.instrAt(k)))
-			opFloatToInt gives self.evaluateUnary(f, k: k, src: ir.floatToIntSrc(f.instrAt(k)))
+			opFloatToInt gives self.evaluateCheckedUnary(f, k: k, src: ir.floatToIntSrc(f.instrAt(k)))
 			opTrailingZeros gives self.evaluateUnary(f, k: k, src: ir.trailingZerosSrc(f.instrAt(k)))
 			opVecFromWords gives self.evaluateVector(f, k: k)
 			opNone or
@@ -688,13 +688,12 @@ export type Fold
 		return self.settle(f, k: k, outcome: outcome, result: result)
 	end 'evaluateBin'
 
-	function evaluateNeg(mutates self, mutates f ir.IrFunction, k Count) returns bool
-		let src = ir.negSrc(f.instrAt(k))
+	function evaluateCheckedUnary(mutates self, mutates f ir.IrFunction, k Count, src ir.Reg) returns bool
 		if not self.isKnown(src) then return false
 		var result as ir.Word
-		let outcome = ir.evalNeg(self.valueOf(src), checked: ir.negHasFail(f.instrAt(k)), value: result)
+		let outcome = ir.evalCheckedUnary(f.instrAt(k), a: self.valueOf(src), value: result)
 		return self.settle(f, k: k, outcome: outcome, result: result)
-	end 'evaluateNeg'
+	end 'evaluateCheckedUnary'
 
 	function evaluateGuard(mutates self, mutates f ir.IrFunction, k Count) returns bool
 		let src = ir.guardSrc(f.instrAt(k))
@@ -1646,7 +1645,6 @@ function unaryValue(x ir.Instr, a ir.Word) returns ir.Word
 	if x.op == ir.Opcode.opNot then return ir.evalNot(a)
 	if x.op == ir.Opcode.opFUnary then return ir.evalFUnary(ir.fUnaryOp(x), a: a)
 	if x.op == ir.Opcode.opIntToFloat then return ir.evalIntToFloat(a, unsigned: ir.intToFloatUnsigned(x))
-	if x.op == ir.Opcode.opFloatToInt then return ir.evalFloatToInt(a)
 	if x.op == ir.Opcode.opTrailingZeros then return ir.evalTrailingZeros(a)
 	panic("opt: an instruction that is no operation of one operand is folded as one")
 end 'unaryValue'

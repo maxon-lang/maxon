@@ -85,7 +85,7 @@ Math intrinsics like `sin`, `cos`, `sqrt`, etc. accept both int and float argume
 ```maxon
 function main() returns ExitCode
 	let x = sqrt(16.0)
-	return trunc(x)
+	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode

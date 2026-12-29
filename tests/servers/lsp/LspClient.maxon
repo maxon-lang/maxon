@@ -1619,7 +1619,7 @@ public type LspClient
 		let idNode = request.get(try memberNode(request, of: request.root, key: JsonRpcIdKey))
 		match idNode.kind 'idShape'
 			jsonString then message.putString(reply, key: JsonRpcIdKey, value: idNode.stringValue)
-			jsonNumber then message.putInt(reply, key: JsonRpcIdKey, value: trunc(idNode.numberValue) as JsonInteger)
+			jsonNumber then message.putInt(reply, key: JsonRpcIdKey, value: try integerMember(request, of: request.root, key: JsonRpcIdKey))
 			jsonNull or
 			jsonBool or
 			jsonArray or
@@ -2036,10 +2036,8 @@ end 'locationsText'
 // carries a different one; both are somebody else's message. A
 // `publishDiagnostics` notification does arrive ahead of the first reply.
 function addressesRequest(doc JsonDoc, id LspRequestIdNumber) returns bool
-	let idNode = try doc.getChild(doc.root, key: JsonRpcIdKey) otherwise return false
-	let node = doc.get(idNode)
-	if node.kind != JsonKind.jsonNumber then return false
-	return trunc(node.numberValue) == (id as FullRangeInt)
+	let responseId = try doc.getInt(doc.root, key: JsonRpcIdKey) otherwise return false
+	return responseId == (id as JsonInt)
 end 'addressesRequest'
 
 // A JSON-RPC response carries exactly one of `result` and `error`, and WHICH one is the answer.
@@ -2166,7 +2164,7 @@ function integerAt(doc JsonDoc, id JsonNodeId) returns SemanticTokenValue throws
 	if node.kind != JsonKind.jsonNumber 'notANumber'
 		throw LspClientError.malformedResponse("an array this reply must answer with numbers holds something else")
 	end 'notANumber'
-	return trunc(node.numberValue)
+	return try trunc(node.numberValue) otherwise throw LspClientError.malformedResponse("a semantic token value is out of range")
 end 'integerAt'
 
 // A position component off the wire. LSP defines these as non-negative, so a negative one is a server
