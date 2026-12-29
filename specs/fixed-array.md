@@ -3203,8 +3203,8 @@ error E2004: <fragment>:8:12: Undefined variable 'managed'
 
 <!-- test: error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-store-it-in-a-field -->
 **ROUTE H — THE RECORD ASSIGNED INTO A GROWABLE `Array`'s OWN `managed` FIELD.** The growable record's
-buffer carries no sized mark, so every length writer would be served on it. The first raw door is the
-`.managed` on the assignment's target, `a.managed`, ahead of the bare `managed` it would be assigned.
+buffer carries no sized mark, so every length writer would be served on it. The assignment names a
+library-only field in `a.managed`. Its right-hand side also names an unknown variable, `managed`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -3228,6 +3228,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3185: specs/fixed-array/error.a-user-extension-cannot-read-a-fixed-arrays-buffer-to-store-it-in-a-field.maxon:11:5: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
+error E2004: <fragment>:11:15: Undefined variable 'managed'
 ```
 
 <!-- test: error.an-extension-of-a-fixed-array-has-no-buffer-to-hand-to-a-generic -->
