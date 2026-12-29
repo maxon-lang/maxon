@@ -721,9 +721,14 @@ end 'profileWriteWord'
 
 		// Resolved before any thread is held so GetProcAddress never takes the loader lock during a hold.
 		function ntdllTable() returns Count
-			let made = __Raw.loadAcquire(onceRecord(), offset: schedNtdllOffset)
+			let slot = __Raw.ntdllTableAddress()
+			let made = __Raw.loadAcquire(slot, offset: 0)
 			if made != 0 then return made
-			return keptOnce(schedNtdllOffset, made: ntdllMake(), bytes: ntdllTableBytes)
+			let table = ntdllMake()
+			let first = __Raw.compareExchange(slot, offset: 0, expected: 0, desired: table)
+			if first == 0 then return table
+			unkeep(table, bytes: ntdllTableBytes)
+			return first
 		end 'ntdllTable'
 
 		function ntdllAt(offset Count) returns Count
