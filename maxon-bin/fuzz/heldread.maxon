@@ -417,7 +417,11 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 		if program.kindOf(call) == ast.NodeKind.callExpr 'call'
 			let callee = heldPlaceText(program, node: ast.callExprCallee(program.parsed.tree, id: call))
 			if isPlace(callee, place: "exchange") then return HeldConflictRead.make(HeldConflict.exchanged, place: try writtenPlace(try placeGiven(program, call: call, at: 0), otherwise: "an exchange of no place"))
-			if callee.isSome() then return HeldConflictRead.make(HeldConflict.changed, place: callee.unwrap())
+			// A call of a function value changes its lender only where the value changes what it captured.
+			if callee.isSome() 'value'
+				if not try changesCaptures(program, body: body, called: ast.callExprCallee(program.parsed.tree, id: call)) then throw Unread.unrecognised("the statement before the read calls a function value that changes nothing")
+				return HeldConflictRead.make(HeldConflict.changed, place: callee.unwrap())
+			end 'value'
 		end 'call'
 		throw Unread.unrecognised("the statement before the read drops the value of no call of a place")
 	end 'discarded'
@@ -440,6 +444,21 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 	end 'method'
 	throw Unread.unrecognised("the call before the read is of no declared function and of no method")
 end 'conflictOf'
+
+// changesCaptures is whether the function type of what is called says that a call changes what it captured.
+function changesCaptures(program ReadProgram, body HeldBody, called ast.NodeID) returns bool throws Unread
+	// The function that meets its lender states the type on its parameter.
+	var slot as Count
+	var typeRef = 0 as ast.NodeID
+	if body.params.find(program.nameOf(called), slot: slot) 'param'
+		typeRef = body.params.valueAt(slot).typeRef
+	end 'param' else 'local'
+		let value = try typeOf(program, body: body, e: called)
+		typeRef = value.typeRef
+	end 'local'
+	let funcType = try funcTypeOf(program, typeRef: typeRef)
+	return ast.funcTypeCapturesRef(program.parsed.tree, id: funcType) != 0
+end 'changesCaptures'
 
 // placeGiven is the place that the argument of a call at a position names.
 function placeGiven(program ReadProgram, call ast.NodeID, at Count) returns Option with String throws Unread
@@ -1275,7 +1294,10 @@ function heldKind(program ReadProgram, body HeldBody, e ast.NodeID) returns Held
 		if body.walked.find(name, slot: walk) then return try walkedKind(program, body: body, subject: body.walked.valueAt(walk))
 		return try heldKind(program, body: body, e: try body.madeAs(name))
 	end 'name'
-	return try heldKindOf(program, type: try typeOf(program, body: body, e: e))
+	let written = try typeOf(program, body: body, e: e)
+	// What a static function makes is what its record holds.
+	if ast.typeRefName(program.parsed.tree, id: written.typeRef) == "Self" then return try recordKind(program, name: try madeRecordOf(program, body: body, e: e))
+	return try heldKindOf(program, type: written)
 end 'heldKind'
 
 // convertedArgument is what a call of a function converts to the interface that it takes, and none for any other call.
@@ -1463,7 +1485,6 @@ end 'funcTypeOf'
 // view, and a function type one that gives a Tag.
 function heldKindOf(program ReadProgram, type HeldType) returns HeldKind throws Unread
 	var name = ast.typeRefName(program.parsed.tree, id: type.typeRef).clone()
-	if name == "Self" then return HeldKind.holder
 	if name == "String" 'string'
 		if not type.borrowed then throw Unread.unrecognised("what is held is a String that is owned")
 		return HeldKind.place
@@ -1472,20 +1493,23 @@ function heldKindOf(program ReadProgram, type HeldType) returns HeldKind throws 
 	if name == "ArrayIterator" then return HeldKind.cursor
 	if name == "Promise" then return HeldKind.promise
 	if program.interfaces.contains(name) then return HeldKind.boxed
-	var slot as Count
-	if program.records.find(name, slot: slot) 'record'
-		let fields = program.records.valueAt(slot).fields.clone()
-		for field in fields 'fields'
-			// A record of a view beside a number is the element that a cursor of the program lends. A view with a default is typed
-			// by its cast.
-			if field.typeRef == 0 or ast.typeRefName(program.parsed.tree, id: field.typeRef) == "ArrayView" then return HeldKind.element if fields.count() > 1 else HeldKind.holder
-		end 'fields'
-		throw Unread.unrecognised("what is held is a record '{name}' that holds no view")
-	end 'record'
+	if program.records.has(name) then return try recordKind(program, name: name)
 	let funcType = try funcTypeOf(program, typeRef: type.typeRef)
 	if ast.typeRefName(program.parsed.tree, id: ast.funcTypeReturns(program.parsed.tree, id: funcType)) != "Tag" then throw Unread.unrecognised("what is held is a '{name}', which gives no Tag")
 	return HeldKind.mutatingFunction if ast.funcTypeCapturesRef(program.parsed.tree, id: funcType) != 0 else HeldKind.function
 end 'heldKindOf'
+
+// recordKind is what a value of the record is: the record of a view, or with a number beside the view the element that a
+// cursor of the program lends. A view with a default is typed by its cast.
+function recordKind(program ReadProgram, name String) returns HeldKind throws Unread
+	var slot as Count
+	if not program.records.find(name, slot: slot) then throw Unread.unrecognised("'{name}' is no record")
+	let fields = program.records.valueAt(slot).fields.clone()
+	for field in fields 'fields'
+		if field.typeRef == 0 or ast.typeRefName(program.parsed.tree, id: field.typeRef) == "ArrayView" then return HeldKind.element if fields.count() > 1 else HeldKind.holder
+	end 'fields'
+	throw Unread.unrecognised("what is held is a record '{name}' that holds no view")
+end 'recordKind'
 
 // returnsParameter is whether the function that a call names gives back a parameter of its own: its argument itself, not a
 // part of it or what it makes of it.
