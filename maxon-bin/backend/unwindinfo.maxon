@@ -1,0 +1,236 @@
+// __TEXT,__unwind_info of a Mach-O for arm64, by which Apple's unwinder finds how to unwind the code of an address (the SDK's
+// mach-o/compact_unwind_encoding.h): the personalities, a first-level index by the offset in the image at which each
+// second-level page starts, the index of the LSDAs, sorted, with a slice of it for each page, and the pages. The pages are of
+// the regular form, which has each row's encoding beside it, so there are no common encodings.
+
+// UnwindRule is how the code of a row is unwound.
+union UnwindRule
+	// By an encoding of compact unwinding, with the personality, by its place among the image's, and the LSDA that it may name.
+	compact(encoding Count, personality Option with Count, lsda Option with Count)
+	// By the FDE at this offset of __eh_frame, which with its CIE names the personality and the LSDA.
+	dwarf(fdeOffset Count)
+end 'UnwindRule'
+
+// UnwindRow is the rule of a run of the code, from an offset of the image on.
+type UnwindRow
+	var start as Count
+	var length as Count
+	var rule as UnwindRule
+
+	static function make(start Count, length Count, consumes rule UnwindRule) returns UnwindRow
+		return UnwindRow{start: start, length: length, rule: rule}
+	end 'make'
+
+	// refusal is that the format has no room for what the row says, none where it has.
+	function refusal() returns Option with UnwindInfo
+		return match self.rule 'rule'
+			compact(_, _, lsda) gives lsdaRefusal(lsda)
+			dwarf(fdeOffset) gives fdeRefusal(self.start, fdeOffset: fdeOffset)
+		end 'rule'
+	end 'refusal'
+
+	// encodingAmong is the row's encoding in an image of so many personalities.
+	function encodingAmong(personalities Count) returns Count
+		return match self.rule 'rule'
+			compact(encoding, personality, lsda) gives compactEncoding(self.start, encoding: encoding, personality: personality, hasLsda: lsda.isSome(), personalities: personalities)
+			dwarf(fdeOffset) gives unwindArm64ModeDwarf or fdeOffset
+		end 'rule'
+	end 'encodingAmong'
+
+	// lsdaOffset is where the LSDA is that the table names for the row. That of a row of DWARF is its FDE's to name.
+	function lsdaOffset() returns Option with Count
+		return match self.rule 'rule'
+			compact(_, _, lsda) gives lsda.clone()
+			dwarf(_) gives Option.none
+		end 'rule'
+	end 'lsdaOffset'
+end 'UnwindRow'
+
+typealias UnwindRows = Array with UnwindRow
+
+// UnwindInfo is the section, or what the format has no room for.
+union UnwindInfo
+	written(bytes ByteArray)
+	personalitiesPastThree(count Count)
+	// The row at start has an FDE that lies past what 24 bits tell of __eh_frame.
+	fdePastReach(start Count, fdeOffset Count)
+	// An offset in the image past what the format's field of it holds.
+	offsetPastReach(offset Count)
+end 'UnwindInfo'
+
+// FunctionWord is an entry of a second-level page, a function's offset and its encoding, or of the index of the LSDAs, the offset
+// and where its LSDA is.
+type FunctionWord
+	var start as Count
+	var word as Count
+
+	static function make(start Count, word Count) returns FunctionWord
+		return FunctionWord{start: start, word: word}
+	end 'make'
+end 'FunctionWord'
+
+typealias FunctionWords = Array with FunctionWord
+
+let unwindSectionVersion = 1 as Count
+
+let unwindSecondLevelRegular = 2 as Count
+
+// A regular page of 511 rows fills 4 KB.
+let unwindRegularPageRows = 511 as Count
+
+let unwindMostPersonalities = 3 as Count
+
+// The header is seven fields of 32 bits, an entry of the first-level index three, of the index of the LSDAs two and of a regular
+// page two; a regular page opens with its kind, and where its entries start and their count, 16 bits each.
+let unwindHeaderBytes = 28 as Count
+
+let unwindPersonalityBytes = 4 as Count
+
+let unwindIndexEntryBytes = 12 as Count
+
+let unwindFunctionWordBytes = 8 as Count
+
+let unwindRegularPageHeaderBytes = 8 as Count
+
+// The encoding of a row that no function has, at which the unwinder stops.
+let unwindNoEncoding = 0 as Count
+
+let unwindHasLsda = 0x40000000 as Count
+
+// The personality of a row is its place among the image's, counted from 1, in these bits.
+let unwindPersonalityShift = 28 as Count
+
+// Every bit of an encoding but those of the LSDA and of the personality, which the table states by what the row names.
+let unwindFunctionBits = 0x8FFFFFFF as Count
+
+let unwindArm64ModeMask = 0x0F000000 as Count
+
+let unwindArm64ModeDwarf = 0x03000000 as Count
+
+// A DWARF encoding has the offset of its FDE in 24 bits.
+let unwindFdeOffsetLimit = 0x1000000 as Count
+
+let unwindOffsetLimit = 0x100000000 as Count
+
+// The unwinder reads a personality's offset as a signed 32-bit number.
+let unwindPersonalityOffsetLimit = 0x80000000 as Count
+
+// unwindInfoOf is the section for rows of the code, sorted by their offsets and apart. personalities are the offsets in the
+// image of the words that hold the routines, which the rows name by their places. Code that no row covers gets a row of no
+// encoding.
+function unwindInfoOf(rows UnwindRows, code CodeSpan, personalities project.CountList) returns UnwindInfo
+	if personalities.count() > unwindMostPersonalities then return UnwindInfo.personalitiesPastThree(personalities.count())
+	for i in 0 upto personalities.count() 'personalities'
+		var refusal = offsetRefusal(personalities.get(i), limit: unwindPersonalityOffsetLimit)
+		if refusal.isSome() then return refusal.unwrap()
+	end 'personalities'
+	let codeEnd = target.sum(code.start, b: code.bytes)
+	var pastCode = offsetRefusal(codeEnd, limit: unwindOffsetLimit)
+	if pastCode.isSome() then return pastCode.unwrap()
+	var entries = FunctionWords.create(0)
+	var lsdas = FunctionWords.create(0)
+	var at = code.start
+	for row in rows 'rows'
+		if row.length == 0 then panic("backend: the unwind row at {row.start} has no code")
+		if row.start < at then panic("backend: the unwind row at {row.start} starts before the code, or before the end of the row before it")
+		let finish = target.sum(row.start, b: row.length)
+		if finish > codeEnd then panic("backend: the unwind row at {row.start} runs past the code")
+		var rowRefusal = row.refusal()
+		if rowRefusal.isSome() then return rowRefusal.unwrap()
+		if row.start > at then entries.push(FunctionWord.make(at, word: unwindNoEncoding))
+		entries.push(FunctionWord.make(row.start, word: row.encodingAmong(personalities.count())))
+		var lsda = row.lsdaOffset()
+		if lsda.isSome() then lsdas.push(FunctionWord.make(row.start, word: lsda.unwrap()))
+		at = finish
+	end 'rows'
+	if at < codeEnd then entries.push(FunctionWord.make(at, word: unwindNoEncoding))
+	return UnwindInfo.written(unwindSection(entries, lsdas: lsdas, codeEnd: codeEnd, personalities: personalities))
+end 'unwindInfoOf'
+
+function lsdaRefusal(lsda Option with Count) returns Option with UnwindInfo
+	return match lsda 'lsda'
+		some(offset) gives offsetRefusal(offset, limit: unwindOffsetLimit)
+		none gives Option.none
+	end 'lsda'
+end 'lsdaRefusal'
+
+function offsetRefusal(offset Count, limit Count) returns Option with UnwindInfo
+	if offset < limit then return Option.none
+	return Option.some(UnwindInfo.offsetPastReach(offset))
+end 'offsetRefusal'
+
+function fdeRefusal(start Count, fdeOffset Count) returns Option with UnwindInfo
+	if fdeOffset < unwindFdeOffsetLimit then return Option.none
+	return Option.some(UnwindInfo.fdePastReach(start, fdeOffset: fdeOffset))
+end 'fdeRefusal'
+
+// compactEncoding is a compact row's encoding as the table states it, with the bits of the LSDA and of the personality by what
+// the row names and not by what its encoding brings.
+function compactEncoding(start Count, encoding Count, personality Option with Count, hasLsda bool, personalities Count) returns Count
+	if (encoding and unwindArm64ModeMask) == unwindArm64ModeDwarf then panic("backend: the compact unwind row at {start} has the mode of DWARF")
+	let named = match personality 'personality'
+		some(place) gives personalityBits(start, place: place, personalities: personalities)
+		none gives 0 as Count
+	end 'personality'
+	return (encoding and unwindFunctionBits) or named or (unwindHasLsda if hasLsda else 0 as Count)
+end 'compactEncoding'
+
+function personalityBits(start Count, place Count, personalities Count) returns Count
+	if place >= personalities then panic("backend: the unwind row at {start} names personality {place} of {personalities}")
+	return try target.sum(place, b: 1) shl unwindPersonalityShift otherwise panic("backend: a personality past its bits")
+end 'personalityBits'
+
+// unwindSection lays the section out: the header, the personalities, the first-level index, whose last entry is the end of the
+// code and of the LSDAs and names no page, the LSDAs and the pages.
+function unwindSection(entries FunctionWords, lsdas FunctionWords, codeEnd Count, personalities project.CountList) returns ByteArray
+	let pages = target.alignUp(entries.count(), alignment: unwindRegularPageRows) / unwindRegularPageRows
+	let indexCount = target.sum(pages, b: 1)
+	let pageBytes = target.sum(unwindRegularPageHeaderBytes, b: target.product(unwindRegularPageRows, b: unwindFunctionWordBytes))
+	let indexAt = target.sum(unwindHeaderBytes, b: target.product(personalities.count(), b: unwindPersonalityBytes))
+	let lsdasAt = target.sum(indexAt, b: target.product(indexCount, b: unwindIndexEntryBytes))
+	let pagesAt = target.sum(lsdasAt, b: target.product(lsdas.count(), b: unwindFunctionWordBytes))
+	var out = ByteArray.create(0)
+	target.pushU32(out, v: unwindSectionVersion)
+	// The common encodings, of which there are none, lie where the personalities start.
+	target.pushU32(out, v: unwindHeaderBytes)
+	target.pushU32(out, v: 0)
+	target.pushU32(out, v: unwindHeaderBytes)
+	target.pushU32(out, v: personalities.count())
+	target.pushU32(out, v: indexAt)
+	target.pushU32(out, v: indexCount)
+	for i in 0 upto personalities.count() 'personalities'
+		target.pushU32(out, v: personalities.get(i))
+	end 'personalities'
+	var lsdasBefore = 0 as Count
+	for page in 0 upto pages 'index'
+		let first = (try entries.get(target.product(page, b: unwindRegularPageRows)) otherwise panic("backend: an unwind page past the rows")).start
+		while lsdasBefore < lsdas.count() and lsdas.get(lsdasBefore).start < first 'before'
+			lsdasBefore = target.sum(lsdasBefore, b: 1)
+		end 'before'
+		target.pushU32(out, v: first)
+		target.pushU32(out, v: target.sum(pagesAt, b: target.product(page, b: pageBytes)))
+		target.pushU32(out, v: target.sum(lsdasAt, b: target.product(lsdasBefore, b: unwindFunctionWordBytes)))
+	end 'index'
+	target.pushU32(out, v: codeEnd)
+	target.pushU32(out, v: 0)
+	target.pushU32(out, v: pagesAt)
+	pushFunctionWords(out, words: lsdas, from: 0, until: lsdas.count())
+	for page in 0 upto pages 'pages'
+		let first = target.product(page, b: unwindRegularPageRows)
+		let past = target.sum(first, b: unwindRegularPageRows)
+		let until = past if past < entries.count() else entries.count()
+		target.pushU32(out, v: unwindSecondLevelRegular)
+		target.pushU16(out, v: unwindRegularPageHeaderBytes)
+		target.pushU16(out, v: try until - first otherwise panic("backend: an unwind page past the rows"))
+		pushFunctionWords(out, words: entries, from: first, until: until)
+	end 'pages'
+	return out
+end 'unwindSection'
+
+function pushFunctionWords(mutates out ByteArray, words FunctionWords, from Count, until Count)
+	for i in from upto until 'words'
+		let entry = try words.get(i) otherwise panic("backend: an unwind entry past the rows")
+		target.pushU32(out, v: entry.start)
+		target.pushU32(out, v: entry.word)
+	end 'words'
+end 'pushFunctionWords'

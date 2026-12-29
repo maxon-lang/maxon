@@ -1,0 +1,341 @@
+// The reader here is written from the format (the SDK's mach-o/compact_unwind_encoding.h) and reads as libunwind does, by
+// halves: the last entry of the first-level index at or below an address, then the last row of its page at or below it.
+
+// Where the code of the tables lies, and the length of each function of the rows that fill it.
+let unwindCodeAt = 0x4000 as Count
+
+let unwindBeforeCode = 0x3FFF as Count
+
+let unwindHalfBytes = 2 as Count
+
+let unwindFunctionLength = 16 as Count
+
+// Encodings of compact unwinding for arm64: a frame, a frameless function, whose 16ths of a stack stand from bit 12 on, and DWARF.
+let unwindFrame = 0x04000000 as Count
+
+let unwindFrameless = 0x02000000 as Count
+
+let unwindDwarf = 0x03000000 as Count
+
+// UnwindAnswer is what a table says of an address: the run of its row, the row's encoding, and the LSDA and the word of the
+// personality that it names.
+type UnwindAnswer
+	var start as Count
+	var finish as Count
+	var encoding as Count
+	var lsda as Option with Count
+	var personality as Option with Count
+
+	static function make(start Count, finish Count, encoding Count, consumes lsda Option with Count, consumes personality Option with Count) returns UnwindAnswer
+		return UnwindAnswer{start: start, finish: finish, encoding: encoding, lsda: lsda, personality: personality}
+	end 'make'
+end 'UnwindAnswer'
+
+// A first-level index entry: the offset its page starts at, where the page is and where its slice of the LSDA index starts.
+type UnwindIndexEntry
+	var start as Count
+	var page as Count
+	var lsdas as Count
+
+	static function make(start Count, page Count, lsdas Count) returns UnwindIndexEntry
+		return UnwindIndexEntry{start: start, page: page, lsdas: lsdas}
+	end 'make'
+end 'UnwindIndexEntry'
+
+function indexEntry(section ByteArray, index Count) returns UnwindIndexEntry
+	let at = target.sum(target.readLittle(section, at: 20, width: target.machoU32Bytes), b: target.product(index, b: 12))
+	return UnwindIndexEntry.make(target.readLittle(section, at: at, width: target.machoU32Bytes), page: target.readLittle(section, at: target.sum(at, b: 4), width: target.machoU32Bytes), lsdas: target.readLittle(section, at: target.sum(at, b: 8), width: target.machoU32Bytes))
+end 'indexEntry'
+
+// lastAtOrBelow is the place of the last of count entries of so many bytes each, from at on, whose first word is at most
+// offset, none where the first is above it.
+function lastAtOrBelow(section ByteArray, at Count, count Count, bytes Count, offset Count) returns Option with Count
+	var low = 0 as Count
+	var high = count
+	while low < high 'halves'
+		let mid = target.sum(low, b: high) / 2
+		if target.readLittle(section, at: target.sum(at, b: target.product(mid, b: bytes)), width: target.machoU32Bytes) <= offset 'above'
+			low = target.sum(mid, b: 1)
+		end 'above' else 'below'
+			high = mid
+		end 'below'
+	end 'halves'
+	if low == 0 then return Option.none
+	return Option.some(low - 1)
+end 'lastAtOrBelow'
+
+// unwindLookUp is what the section says of the code at an offset of the image, none where no row answers for it: below the
+// first page, or from the end that the index names on.
+function unwindLookUp(section ByteArray, offset Count) returns Option with UnwindAnswer
+	let indexCount = target.readLittle(section, at: 24, width: target.machoU32Bytes)
+	let found = lastAtOrBelow(section, at: target.readLittle(section, at: 20, width: target.machoU32Bytes), count: indexCount, bytes: 12, offset: offset)
+	var index = 0 as Count
+	match found 'index'
+		some(at) then index = at
+		none then return Option.none
+	end 'index'
+	if index == try indexCount - 1 otherwise panic("unwind: an index of no entry") then return Option.none
+	let entry = indexEntry(section, index: index)
+	let after = indexEntry(section, index: target.sum(index, b: 1))
+	expectValue(target.readLittle(section, at: entry.page, width: target.machoU32Bytes), expected: 2, label: "a page's kind")
+	let rows = target.sum(entry.page, b: target.readLittle(section, at: target.sum(entry.page, b: 4), width: unwindHalfBytes))
+	let count = target.readLittle(section, at: target.sum(entry.page, b: 6), width: unwindHalfBytes)
+	var row = 0 as Count
+	match lastAtOrBelow(section, at: rows, count: count, bytes: 8, offset: offset) 'row'
+		some(at) then row = at
+		none then panic("unwind: the page of the offset {offset} starts past it")
+	end 'row'
+	let rowAt = target.sum(rows, b: target.product(row, b: 8))
+	let start = target.readLittle(section, at: rowAt, width: target.machoU32Bytes)
+	let encoding = target.readLittle(section, at: target.sum(rowAt, b: 4), width: target.machoU32Bytes)
+	let following = target.sum(row, b: 1)
+	let finish = target.readLittle(section, at: target.sum(rowAt, b: 8), width: target.machoU32Bytes) if following < count else after.start
+	var lsda as Option with Count
+	lsda = Option.none
+	if (encoding and 0x40000000) != 0 'lsda'
+		let held = try after.lsdas - entry.lsdas otherwise panic("unwind: a slice of the LSDAs that ends before it starts")
+		var at = 0 as Count
+		match lastAtOrBelow(section, at: entry.lsdas, count: held / 8, bytes: 8, offset: start) 'found'
+			some(place) then at = target.sum(entry.lsdas, b: target.product(place, b: 8))
+			none then panic("unwind: no LSDA in the slice for the row at {start}")
+		end 'found'
+		expectValue(target.readLittle(section, at: at, width: target.machoU32Bytes), expected: start, label: "the function of the LSDA of the row at {start}")
+		lsda = Option.some(target.readLittle(section, at: target.sum(at, b: 4), width: target.machoU32Bytes))
+	end 'lsda'
+	var personality as Option with Count
+	personality = Option.none
+	let place = (encoding and 0x30000000) shr 28
+	if place != 0 'personality'
+		if place > target.readLittle(section, at: 16, width: target.machoU32Bytes) then panic("unwind: the row at {start} names a personality past the array")
+		let at = target.sum(target.readLittle(section, at: 12, width: target.machoU32Bytes), b: target.product(place - 1, b: 4))
+		personality = Option.some(target.readLittle(section, at: at, width: target.machoU32Bytes))
+	end 'personality'
+	return Option.some(UnwindAnswer.make(start, finish: finish, encoding: encoding, lsda: lsda, personality: personality))
+end 'unwindLookUp'
+
+// writtenUnwindInfo is the section of rows that the format has room for, with what every section starts with.
+function writtenUnwindInfo(rows UnwindRows, code CodeSpan, personalities project.CountList) returns ByteArray
+	let section = match consumes unwindInfoOf(rows, code: code, personalities: personalities) 'info'
+		written(bytes) gives bytes
+		personalitiesPastThree(count) gives panic("unwind: {count} personalities")
+		fdePastReach(start, fdeOffset) gives panic("unwind: the FDE at {fdeOffset} of the row at {start}")
+		offsetPastReach(offset) gives panic("unwind: the offset {offset}")
+	end 'info'
+	expectValue(target.readLittle(section, at: 0, width: target.machoU32Bytes), expected: 1, label: "the version")
+	expectValue(target.readLittle(section, at: 8, width: target.machoU32Bytes), expected: 0, label: "the common encodings")
+	expectValue(target.readLittle(section, at: 16, width: target.machoU32Bytes), expected: personalities.count(), label: "the personalities")
+	return section
+end 'writtenUnwindInfo'
+
+// plainUnwindInfo is the section of rows of so many bytes of code from unwindCodeAt on, with no personality.
+function plainUnwindInfo(rows UnwindRows, codeBytes Count) returns ByteArray
+	return writtenUnwindInfo(rows, code: CodeSpan.make(unwindCodeAt, bytes: codeBytes), personalities: project.CountList.create(0))
+end 'plainUnwindInfo'
+
+// unwindPages is the count of second-level pages, one less than the entries of the first-level index.
+function unwindPages(section ByteArray) returns Count
+	return try target.readLittle(section, at: 24, width: target.machoU32Bytes) - 1 otherwise panic("unwind: an index without its last entry")
+end 'unwindPages'
+
+function unwindAnswerAt(section ByteArray, offset Count) returns UnwindAnswer
+	return match consumes unwindLookUp(section, offset: offset) 'found'
+		some(answer) gives answer
+		none gives panic("unwind: no row answers for {offset}")
+	end 'found'
+end 'unwindAnswerAt'
+
+function expectUnwind(section ByteArray, offset Count, start Count, finish Count, encoding Count)
+	let answer = unwindAnswerAt(section, offset: offset)
+	expectValue(answer.start, expected: start, label: "the start of the row of {offset}")
+	expectValue(answer.finish, expected: finish, label: "the end of the row of {offset}")
+	expectValue(answer.encoding, expected: encoding, label: "the encoding at {offset}")
+end 'expectUnwind'
+
+function expectNoUnwind(section ByteArray, offset Count)
+	if unwindLookUp(section, offset: offset).isSome() then panic("unwind: a row answers for {offset}")
+end 'expectNoUnwind'
+
+// UnwindRun is a run of code that a table answers for by one row: its length and the row's encoding.
+type UnwindRun
+	var length as Count
+	var encoding as Count
+
+	static function make(length Count, encoding Count) returns UnwindRun
+		return UnwindRun{length: length, encoding: encoding}
+	end 'make'
+end 'UnwindRun'
+
+typealias UnwindRuns = Array with UnwindRun
+
+// expectUnwindRuns is that the section answers for the code from unwindCodeAt on by these runs one after another, at the first byte and
+// the last of each, and for nothing past them.
+function expectUnwindRuns(section ByteArray, runs UnwindRuns)
+	var start = unwindCodeAt
+	for run in runs 'runs'
+		let finish = target.sum(start, b: run.length)
+		expectUnwind(section, offset: start, start: start, finish: finish, encoding: run.encoding)
+		expectUnwind(section, offset: try finish - 1 otherwise panic("unwind: a run of no code"), start: start, finish: finish, encoding: run.encoding)
+		start = finish
+	end 'runs'
+	expectNoUnwind(section, offset: start)
+end 'expectUnwindRuns'
+
+// functionAt is where the function of a place among those of touching rows starts.
+function unwindFunctionAt(place Count) returns Count
+	return target.sum(unwindCodeAt, b: target.product(place, b: unwindFunctionLength))
+end 'unwindFunctionAt'
+
+function compactRow(start Count, encoding Count) returns UnwindRow
+	return UnwindRow.make(start, length: unwindFunctionLength, rule: UnwindRule.compact(encoding, personality: Option.none, lsda: Option.none))
+end 'compactRow'
+
+// touchingRows are so many functions one after another, each with an encoding of its own.
+function touchingRows(count Count) returns UnwindRows
+	var rows = UnwindRows.create(0)
+	for i in 0 upto count 'rows'
+		rows.push(compactRow(unwindFunctionAt(i), encoding: unwindFrameless or (try i shl 12 otherwise panic("unwind: an encoding past its field"))))
+	end 'rows'
+	return rows
+end 'touchingRows'
+
+test 'the section of one row has these bytes'
+	let rows = [UnwindRow.make(0x4000, length: 16, rule: UnwindRule.compact(unwindFrame, personality: Option.some(0), lsda: Option.some(0x9000)))] as UnwindRows
+	let section = writtenUnwindInfo(rows, code: CodeSpan.make(0x4000, bytes: 32), personalities: [0x8000] as project.CountList)
+	var golden = ByteArray.create(0)
+	emitHex(golden, hex: "01 00 00 00 1c 00 00 00 00 00 00 00") // the version, and no common encodings
+	emitHex(golden, hex: "1c 00 00 00 01 00 00 00") // one personality
+	emitHex(golden, hex: "20 00 00 00 02 00 00 00") // the index, of a page and the end
+	emitHex(golden, hex: "00 80 00 00") // the personality's word
+	emitHex(golden, hex: "00 40 00 00 40 00 00 00 38 00 00 00") // the page
+	emitHex(golden, hex: "20 40 00 00 00 00 00 00 40 00 00 00") // the end of the code and of the LSDAs
+	emitHex(golden, hex: "00 40 00 00 00 90 00 00") // the LSDA of the function
+	emitHex(golden, hex: "02 00 00 00 08 00 02 00") // a regular page of two rows
+	emitHex(golden, hex: "00 40 00 00 00 00 00 54") // the function: a frame, an LSDA and the first personality
+	emitHex(golden, hex: "10 40 00 00 00 00 00 00") // the code past it, at which unwinding stops
+	table.assertEqStr(Hex.encode(section), expected: Hex.encode(golden), label: "the section")
+end 'the section of one row has these bytes'
+
+test 'code of no row is one row of no encoding, and no code of no row is an index of its end alone'
+	let section = plainUnwindInfo(UnwindRows.create(0), codeBytes: 64)
+	expectValue(unwindPages(section), expected: 1, label: "pages")
+	expectNoUnwind(section, offset: unwindBeforeCode)
+	expectUnwindRuns(section, runs: [UnwindRun.make(64, encoding: 0)] as UnwindRuns)
+	let empty = plainUnwindInfo(UnwindRows.create(0), codeBytes: 0)
+	expectValue(unwindPages(empty), expected: 0, label: "the pages of no code")
+	expectNoUnwind(empty, offset: unwindCodeAt)
+end 'code of no row is one row of no encoding, and no code of no row is an index of its end alone'
+
+test 'each row is found in pages of 511, at its first byte and its last, and nothing past the code'
+	for (count, pages) in [(1 as Count, 1 as Count), (511 as Count, 1 as Count), (512 as Count, 2 as Count), (1023 as Count, 3 as Count)] 'counts'
+		let rows = touchingRows(count)
+		let finish = unwindFunctionAt(count)
+		let section = plainUnwindInfo(rows, codeBytes: try finish - unwindCodeAt otherwise panic("unwind: no code"))
+		expectValue(unwindPages(section), expected: pages, label: "the pages of {count} rows")
+		for i in 0 upto count 'rows'
+			let start = unwindFunctionAt(i)
+			let encoding = unwindFrameless or (try i shl 12 otherwise panic("unwind: an encoding past its field"))
+			expectUnwind(section, offset: start, start: start, finish: unwindFunctionAt(i + 1), encoding: encoding)
+			expectUnwind(section, offset: unwindFunctionAt(i + 1) - 1, start: start, finish: unwindFunctionAt(i + 1), encoding: encoding)
+		end 'rows'
+		for page in 0 upto pages 'index'
+			expectValue(indexEntry(section, index: page).start, expected: unwindFunctionAt(page * 511), label: "the offset of page {page}")
+		end 'index'
+		expectValue(indexEntry(section, index: pages).start, expected: finish, label: "the end that the index names")
+		expectValue(indexEntry(section, index: pages).page, expected: 0, label: "the page of the end")
+		expectNoUnwind(section, offset: finish)
+		expectNoUnwind(section, offset: finish + 4096)
+		expectNoUnwind(section, offset: unwindBeforeCode)
+	end 'counts'
+end 'each row is found in pages of 511, at its first byte and its last, and nothing past the code'
+
+test 'code that no row covers, before, between and after the rows, has no encoding'
+	let rows = [compactRow(unwindCodeAt + 32, encoding: unwindFrame), compactRow(unwindCodeAt + 48, encoding: unwindFrameless), compactRow(unwindCodeAt + 96, encoding: unwindFrame)] as UnwindRows
+	let section = plainUnwindInfo(rows, codeBytes: 256)
+	let runs = [UnwindRun.make(32, encoding: 0), UnwindRun.make(16, encoding: unwindFrame), UnwindRun.make(16, encoding: unwindFrameless), UnwindRun.make(32, encoding: 0), UnwindRun.make(16, encoding: unwindFrame), UnwindRun.make(144, encoding: 0)] as UnwindRuns
+	expectUnwindRuns(section, runs: runs)
+end 'code that no row covers, before, between and after the rows, has no encoding'
+
+// The places of the rows with an LSDA among 1,500, about the edges of the pages; the second page has none but at its ends.
+let unwindLsdaPlaces = [0, 1, 255, 510, 511, 1021, 1022, 1499]
+
+function unwindLsdaOf(place Count) returns Count
+	return target.sum(0x100000, b: target.product(place, b: 8))
+end 'unwindLsdaOf'
+
+test 'a row with an LSDA finds it in the slice of the LSDA index that its page has'
+	var rows = UnwindRows.create(0)
+	for i in 0 upto 1500 'rows'
+		var lsda as Option with Count
+		lsda = Option.none
+		if unwindLsdaPlaces.contains(i) then lsda = Option.some(unwindLsdaOf(i))
+		rows.push(UnwindRow.make(unwindFunctionAt(i), length: unwindFunctionLength, rule: UnwindRule.compact(unwindFrame, personality: Option.none, lsda: lsda)))
+	end 'rows'
+	let section = plainUnwindInfo(rows, codeBytes: 1500 * 16)
+	for i in 0 upto 1500 'found'
+		let answer = unwindAnswerAt(section, offset: unwindFunctionAt(i) + 4)
+		expectValue(answer.encoding, expected: 0x44000000 if unwindLsdaPlaces.contains(i) else unwindFrame, label: "the encoding of row {i}")
+		if answer.lsda.isSome() != unwindLsdaPlaces.contains(i) then panic("unwind: row {i} is wrong in whether it has an LSDA")
+		if unwindLsdaPlaces.contains(i) then expectValue(answer.lsda.clone().unwrap(), expected: unwindLsdaOf(i), label: "the LSDA of row {i}")
+	end 'found'
+	let pages = unwindPages(section)
+	expectValue(pages, expected: 3, label: "pages")
+	var at = indexEntry(section, index: 0).lsdas
+	var before = 0 as Count
+	for page in 0 upto pages 'slices'
+		let entry = indexEntry(section, index: page)
+		let after = indexEntry(section, index: page + 1)
+		expectValue(entry.lsdas, expected: at, label: "where the slice of page {page} starts")
+		while at < after.lsdas 'slice'
+			let function_ = target.readLittle(section, at: at, width: target.machoU32Bytes)
+			if function_ < entry.start or function_ >= after.start then panic("unwind: the LSDA of {function_} lies in the slice of page {page}")
+			if function_ <= before then panic("unwind: the LSDA index is not sorted at {function_}")
+			before = function_
+			at = target.sum(at, b: 8)
+		end 'slice'
+	end 'slices'
+	expectValue(try at - indexEntry(section, index: 0).lsdas otherwise 0, expected: unwindLsdaPlaces.count() * 8, label: "the bytes of the LSDA index")
+end 'a row with an LSDA finds it in the slice of the LSDA index that its page has'
+
+test 'a row names its personality by its place, and the table writes the bits of it and of the LSDA'
+	var rows = UnwindRows.create(0)
+	for i in 0 upto 3 'rows'
+		// The bits that a row brings say a fourth personality and an LSDA, which the row does not name.
+		rows.push(UnwindRow.make(unwindFunctionAt(i), length: unwindFunctionLength, rule: UnwindRule.compact(0x70000000 or unwindFrame, personality: Option.some(i), lsda: Option.none)))
+	end 'rows'
+	rows.push(compactRow(unwindFunctionAt(3), encoding: 0x70000000 or unwindFrame))
+	let section = writtenUnwindInfo(rows, code: CodeSpan.make(unwindCodeAt, bytes: 64), personalities: [0x8000, 0x8008, 0x8010] as project.CountList)
+	for i in 0 upto 3 'named'
+		let answer = unwindAnswerAt(section, offset: unwindFunctionAt(i))
+		expectValue(answer.encoding, expected: unwindFrame or ((i + 1) shl 28), label: "the encoding of row {i}")
+		expectValue(answer.personality.clone().unwrap(), expected: 0x8000 + i * 8, label: "the personality of row {i}")
+	end 'named'
+	expectUnwind(section, offset: unwindFunctionAt(3), start: unwindFunctionAt(3), finish: unwindFunctionAt(4), encoding: unwindFrame)
+end 'a row names its personality by its place, and the table writes the bits of it and of the LSDA'
+
+test 'a row of DWARF holds where its FDE lies in the frames, up to 24 bits'
+	let rows = [UnwindRow.make(unwindCodeAt, length: 16, rule: UnwindRule.dwarf(24)), UnwindRow.make(unwindCodeAt + 16, length: 16, rule: UnwindRule.dwarf(0xFFFFFF))] as UnwindRows
+	let section = plainUnwindInfo(rows, codeBytes: 32)
+	expectUnwindRuns(section, runs: [UnwindRun.make(16, encoding: unwindDwarf or 24), UnwindRun.make(16, encoding: unwindDwarf or 0xFFFFFF)] as UnwindRuns)
+end 'a row of DWARF holds where its FDE lies in the frames, up to 24 bits'
+
+// unwindRefusal is what the writer says of rows that it has no room for.
+function unwindRefusal(rows UnwindRows, code CodeSpan, personalities project.CountList) returns String
+	return match consumes unwindInfoOf(rows, code: code, personalities: personalities) 'info'
+		written(bytes) gives "written, {bytes.count()} bytes"
+		personalitiesPastThree(count) gives "{count} personalities"
+		fdePastReach(start, fdeOffset) gives "the FDE at {fdeOffset} of the row at {start}"
+		offsetPastReach(offset) gives "the offset {offset}"
+	end 'info'
+end 'unwindRefusal'
+
+test 'what the format has no room for is named'
+	let code = CodeSpan.make(unwindCodeAt, bytes: 32)
+	let none = project.CountList.create(0)
+	table.assertEqStr(unwindRefusal(UnwindRows.create(0), code: code, personalities: [8, 16, 24, 32] as project.CountList), expected: "4 personalities", label: "a fourth personality")
+	let far = [compactRow(unwindCodeAt, encoding: unwindFrame), UnwindRow.make(unwindCodeAt + 16, length: 16, rule: UnwindRule.dwarf(0x1000000))] as UnwindRows
+	table.assertEqStr(unwindRefusal(far, code: code, personalities: none), expected: "the FDE at 16777216 of the row at 16400", label: "an FDE past 24 bits")
+	table.assertEqStr(unwindRefusal(UnwindRows.create(0), code: CodeSpan.make(unwindCodeAt, bytes: 0xFFFFC000), personalities: none), expected: "the offset 4294967296", label: "code past 32 bits")
+	let held = [UnwindRow.make(unwindCodeAt, length: 16, rule: UnwindRule.compact(unwindFrame, personality: Option.none, lsda: Option.some(0x100000000)))] as UnwindRows
+	table.assertEqStr(unwindRefusal(held, code: code, personalities: none), expected: "the offset 4294967296", label: "an LSDA past 32 bits")
+	table.assertEqStr(unwindRefusal(UnwindRows.create(0), code: code, personalities: [0x80000000] as project.CountList), expected: "the offset 2147483648", label: "a personality's word that no signed 32 bits hold")
+end 'what the format has no room for is named'
