@@ -240,7 +240,13 @@ end 'a list of 100 calls is whole, and one of 101 leaves 1 out'
 
 let endlessSource = "function down(n Depth) returns Depth\n\treturn try down(try n + 1 otherwise 0) + 1 otherwise 0\nend 'down'\n\n"
 
-let awaitedDown = "function main() returns ExitCode\n\tlet deep = async down(0)\n\treturn 0 if await deep == 0 else 1\nend 'main'\n"
+// awaitsParkedMain is a function of a test of the runtime that returns once main has parked, for a list that is to say main waits: one
+// made sooner may find main running, or stopped by the freeze and so runnable. greenWaiting is stored once main's registers, which the
+// list walks from, are saved (leaveGreen).
+let awaitsParkedMain = "function awaitParkedMain()\n\tlet main = __Raw.loadAcquire(schedulerOfThread(), offset: schedMainGreenOffset)\n\twhile greenStatus(main) != greenWaiting 'parks'\n\t\tfreezeWait()\n\tend 'parks'\nend 'awaitParkedMain'\n"
+
+// awaitedDown is main, which awaits a coroutine that fills its stack once main has parked, in a test of the runtime.
+let awaitedDown = "function downOnceMainParks() returns Depth\n\tawaitParkedMain()\n\treturn down(0)\nend 'downOnceMainParks'\n\nfunction main() returns ExitCode\n\tlet deep = async downOnceMainParks()\n\treturn 0 if await deep == 0 else 1\nend 'main'\n"
 
 // overflowCalls is far fewer calls than a stack of a thread holds.
 let overflowCalls = 10000 as Count
@@ -249,7 +255,7 @@ test 'a stack overflow lists its calls'
 	let own = programTraced("main-overflow", source: "{depthType}{endlessSource}{mainEnding("down(0)")}")
 	requireInOrder(own.stderr, parts: ["panic: stack overflow at rip=0x", "\nstack trace, build ", "\nmain thread: 0x"], what: "an overflow of the main thread")
 	requireCut(own, leastLeftOut: overflowCalls, what: "an overflow of the main thread")
-	let green = programTraced("green-overflow", source: "{depthType}{endlessSource}{awaitedDown}")
+	let green = runtimeTraced("green-overflow", source: "{depthType}{endlessSource}{awaitedDown}{awaitsParkedMain}")
 	requireInOrder(green.stderr, parts: ["panic: stack overflow\n", "stack trace, build ", "\ngreen thread 0x", " running, id 2: 0x", "\ngreen thread 0x", " waiting, id 1, parked ", " ns ago or less: 0x"], what: "an overflow of a green thread")
 	requireCut(green, leastLeftOut: overflowCalls, what: "an overflow of a green thread")
 end 'a stack overflow lists its calls'
@@ -266,15 +272,17 @@ test 'two runs of one program write the same offsets'
 	end 'programs'
 end 'two runs of one program write the same offsets'
 
-// failsOnThread is a test of the runtime whose main waits for good while a thread of the scheduler, off any green thread, ends the
-// program by a fatal error.
-let failsOnThreadSource = "function main() returns ExitCode\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"failsAtOnce\"))\n\tstartThread(late)\n\t_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)\n\treturn 1\nend 'main'\n\nfunction failsAtOnce(context Count)\n\truntimeFatal(\"raised on a thread\")\nend 'failsAtOnce'\n"
+// failsOnThreadSource is a test of the runtime whose main waits for good while a thread of the scheduler, off any green thread, ends the
+// program by a fatal error once main has parked.
+function failsOnThreadSource() returns String
+	return "function main() returns ExitCode\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"failsOnceMainParks\"))\n\tstartThread(late)\n\t_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)\n\treturn 1\nend 'main'\n\nfunction failsOnceMainParks(context Count)\n\tawaitParkedMain()\n\truntimeFatal(\"raised on a thread\")\nend 'failsOnceMainParks'\n\n{awaitsParkedMain}"
+end 'failsOnThreadSource'
 
 // heldServiceSource is a deadlock of main, which awaits a coroutine of its own strand that waits for a service that nothing ends.
 let heldServiceSource = "service Idle has stopPolicy Drain\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Idle'\n\nfunction held() returns Count\n\tlet idle = spawn Idle.create()\n\tawait idle.stopped()\n\tidle.stop()\n\treturn 0\nend 'held'\n\nfunction main() returns ExitCode\n\tlet waiting = async held()\n\treturn 0 if await waiting == 0 else 1\nend 'main'\n"
 
 test 'a failure on a thread of the scheduler lists a runtime stack, and a deadlock none'
-	let run = runtimeTraced("runtime-stack", source: failsOnThreadSource)
+	let run = runtimeTraced("runtime-stack", source: failsOnThreadSource())
 	requireInOrder(run.stderr, parts: ["fatal error: raised on a thread\nstack trace, build ", "\nruntime stack: 0x", "\ngreen thread 0x"], what: "a failure on a thread of the scheduler")
 	let deadlock = programTraced("deadlock", source: heldServiceSource)
 	requireInOrderWithout(deadlock.stderr, parts: ["fatal error: all green threads are asleep - deadlock!\n", "\nstack trace, build ", "\ngreen thread 0x"], left: runtimeStackHead, what: "a deadlock")
@@ -528,8 +536,8 @@ test 'a list says that a caller may be missing where the frame records of the pr
 	requireInOrderWithout(nested.named, parts: ["::inner at ", "::middle at ", missingCaller, "::leaves at ", "::leaving at ", "::main at "], left: "::between at ", what: "deep-astray-nested")
 	let alone = runtimeTraced("deep-astray-alone", source: "{mainEnding("leaves(1)")}\n{leavesTwice}{failsDeep()}")
 	requireInOrderWithout(alone.named, parts: ["\nmain thread:", "::inner at ", "::middle at ", missingCaller, "::leaves at ", "::main at "], left: "::between at ", what: "deep-astray-alone")
-	let thread = runtimeTraced("deep-astray-thread", source: "{failsOnThreadSource.replace("runtimeFatal(\"raised on a thread\")", with: "_ = leaves(1)")}\n{leavesTwice}{failsDeep()}")
-	requireInOrderWithout(thread.named, parts: ["\nruntime stack:", "::inner at ", "::middle at ", missingCaller, "::leaves at ", "::failsAtOnce at "], left: "::between at ", what: "deep-astray-thread")
+	let thread = runtimeTraced("deep-astray-thread", source: "{failsOnThreadSource().replace("runtimeFatal(\"raised on a thread\")", with: "_ = leaves(1)")}\n{leavesTwice}{failsDeep()}")
+	requireInOrderWithout(thread.named, parts: ["\nruntime stack:", "::inner at ", "::middle at ", missingCaller, "::leaves at ", "::failsOnceMainParks at "], left: "::between at ", what: "deep-astray-thread")
 end 'a list says that a caller may be missing where the frame records of the program\'s code end below a whole door, on whichever stack'
 
 test 'a call of an address with no code, in a function that a door runs, lists that function and every caller'
@@ -542,7 +550,7 @@ test 'a list says that a caller may be missing where its frame records end early
 	requireInOrderWithout(named.named, parts: ["::between at ", "::leaving at ", "::main at "], left: missingCaller, what: "astray")
 	let torn = runtimeTraced("astray-torn", source: failsAstray(tornDoors))
 	requireInOrder(torn.named, parts: ["::between at ", missingCaller, "::leaving at ", "::main at "], what: "astray-torn")
-	let waiting = runtimeTraced("astray-waiting", source: failsOnThreadSource.replace("\t_ = eventWait(", with: "{strayRecord}\t_ = eventWait("))
+	let waiting = runtimeTraced("astray-waiting", source: failsOnThreadSource().replace("\t_ = eventWait(", with: "{strayRecord}\t_ = eventWait("))
 	requireInOrder(waiting.named, parts: ["\nruntime stack:", "\ngreen thread 0x", " waiting, id 1", "::main at ", missingCaller], what: "astray-waiting")
 	let alone = runtimeTraced("astray-alone", source: "function main() returns ExitCode\n{strayRecord}\tpanic(\"astray\")\nend 'main'\n")
 	requireInOrder(alone.named, parts: ["\nmain thread:", "::main at ", missingCaller], what: "astray-alone")
@@ -553,8 +561,8 @@ test 'the list of a thread that nothing broke says that no caller is missing'
 		let run = programTraced("unbroken-{i}", source: "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{source}")
 		requireInOrderWithout(run.named, parts: ["(in export::down)", "(in export::main)"], left: missingCaller, what: "unbroken-{i}")
 	end 'programs'
-	let thread = runtimeTraced("unbroken-thread", source: failsOnThreadSource)
-	requireInOrderWithout(thread.named, parts: ["\nruntime stack:", "::failsAtOnce at ", "\ngreen thread 0x"], left: missingCaller, what: "unbroken-thread")
+	let thread = runtimeTraced("unbroken-thread", source: failsOnThreadSource())
+	requireInOrderWithout(thread.named, parts: ["\nruntime stack:", "::failsOnceMainParks at ", "\ngreen thread 0x"], left: missingCaller, what: "unbroken-thread")
 end 'the list of a thread that nothing broke says that no caller is missing'
 
 // descendsForGood is a function that calls itself until the stack is spent.
@@ -566,8 +574,8 @@ let spendsOffThread = "function main() returns ExitCode\n\tlet call = offcallNew
 test 'an overflow of a thread\'s own stack lists the innermost calls and the outermost, whichever thread it is of'
 	let offThread = runtimeTraced("offthread-overflow", source: "{spendsOffThread}{descendsForGood}")
 	requireInOrderWithout(offThread.named, parts: ["panic: stack overflow at rip=0x", "\nruntime stack: ", "::descends at ", " left out", "::descends at ", "::spends at ", "::offthreadMain at "], left: missingCaller, what: "offthread-overflow")
-	let worker = runtimeTraced("thread-overflow", source: "{failsOnThreadSource.replace("\truntimeFatal(\"raised on a thread\")", with: "\t_ = __Raw.wrappingAdd(descends(context), right: 1)")}{descendsForGood}")
-	requireInOrderWithout(worker.named, parts: ["panic: stack overflow at rip=0x", "\nruntime stack: ", "::descends at ", " left out", "::descends at ", "::failsAtOnce at "], left: missingCaller, what: "thread-overflow")
+	let worker = runtimeTraced("thread-overflow", source: "{failsOnThreadSource().replace("\truntimeFatal(\"raised on a thread\")", with: "\t_ = __Raw.wrappingAdd(descends(context), right: 1)")}{descendsForGood}")
+	requireInOrderWithout(worker.named, parts: ["panic: stack overflow at rip=0x", "\nruntime stack: ", "::descends at ", " left out", "::descends at ", "::failsOnceMainParks at "], left: missingCaller, what: "thread-overflow")
 	let left = runtimeTraced("left-overflow", source: "{leavingMain("1")}function between(n Count) returns Count\n\treturn __Raw.wrappingAdd(descends(n), right: 1)\nend 'between'\n\n{descendsForGood}")
 	requireInOrderWithout(left.named, parts: ["panic: stack overflow at rip=0x", " running, id 1: ", "::descends at ", " left out", "::descends at ", "::between at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: missingCaller, what: "left-overflow")
 end 'an overflow of a thread\'s own stack lists the innermost calls and the outermost, whichever thread it is of'

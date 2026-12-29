@@ -267,9 +267,10 @@ test 'a blocking call that takes its processor back from the call of another gre
 end 'a blocking call that takes its processor back from the call of another green thread stops and starts it in the trace, and its run is logged'
 
 // heldScheduleSource is a test of the runtime for one processor whose main waits for an event that a thread of its own signals
-// lateMicros after the thread starts, long after the processor would have stopped, and then sleeps until an instant that has passed,
-// so that its timer is due before the processor looks for work.
-let heldScheduleSource = "let lateMicros = 30000 as Count\n\nfunction main() returns ExitCode\n\tlet context = __Raw.threadContext()\n\tlet entry = eventUserNew()\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextTestArgumentOffset, value: entry)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"signalsLate\"))\n\tstartThread(late)\n\tif eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic(\"the wait ended with no event\")\n\teventUserFree(entry)\n\tsleepTill(context, wake: nanotime(context), checkCancel: true)\n\treturn 0\nend 'main'\n\nfunction signalsLate(context Count)\n\tlet entry = __Raw.loadWord(context, offset: contextTestArgumentOffset)\n\tsleepMicros(context, micros: lateMicros)\n\teventSignal(entry)\n\tif stopThread(context) then scheduleLoop(context)\n\tpanic(\"the thread was woken after the drain\")\nend 'signalsLate'\n"
+// lateMicros after main has parked, long after the processor would have stopped, and then sleeps until an instant that has passed,
+// so that its timer is due before the processor looks for work. The thread is numbered among the scheduler's, since its stopThread
+// counts it idle: uncounted, it would have the deadlock check miss a thread that runs.
+let heldScheduleSource = "let lateMicros = 30000 as Count\n\nfunction main() returns ExitCode\n\tlet context = __Raw.threadContext()\n\tlet entry = eventUserNew()\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\tsetThreadStart(late, machine: takeThreadNumber(schedulerOfThread()), proc: noProc, spinning: false)\n\t__Raw.storeWord(late, offset: contextTestArgumentOffset, value: entry)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"signalsLate\"))\n\tstartThread(late)\n\tif eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic(\"the wait ended with no event\")\n\teventUserFree(entry)\n\tsleepTill(context, wake: nanotime(context), checkCancel: true)\n\treturn 0\nend 'main'\n\nfunction signalsLate(context Count)\n\tlet entry = __Raw.loadWord(context, offset: contextTestArgumentOffset)\n\tawaitParkedMain()\n\tsleepMicros(context, micros: lateMicros)\n\teventSignal(entry)\n\tif stopThread(context) then scheduleLoop(context)\n\tpanic(\"the thread was woken after the drain\")\nend 'signalsLate'\n"
 
 let heldScheduleName = "held-schedule"
 
@@ -277,7 +278,7 @@ let heldScheduleName = "held-schedule"
 let heldScheduleTrace = "ProcStart p=0\nGoCreate g=1 p=0\nGoStart g=1 p=0\nGoBlockNet g=1 p=0\nGoUnblock g=1 p=0\nGoStart g=1 p=0\nGoSleep g=1 p=0\nProcStop p=0\nProcStart p=0\nGoUnblock g=1 p=0\nGoStart g=1 p=0\nGoEnd g=1 p=0\n"
 
 test 'the held schedule keeps the processor for an event that comes late and stops it before a timer that is due already'
-	let stderr = tracedProbeStderr(heldScheduleName, source: heldScheduleSource, environment: ["{ir.maxProcsVariable}=1", "{ir.asyncTraceVariable}={ir.asyncTraceHeld}"])
+	let stderr = tracedProbeStderr(heldScheduleName, source: "{heldScheduleSource}{awaitsParkedMain}", environment: ["{ir.maxProcsVariable}=1", "{ir.asyncTraceVariable}={ir.asyncTraceHeld}"])
 	if not stderr.startsWith(heldScheduleTrace) then table.assertEqStr(stderr, expected: heldScheduleTrace, label: "the trace of the held schedule")
 end 'the held schedule keeps the processor for an event that comes late and stops it before a timer that is due already'
 
