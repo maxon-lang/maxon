@@ -754,9 +754,81 @@ function tryFallbackOf(program ReadProgram, e ast.NodeID) returns ast.NodeID thr
 	return fallback
 end 'tryFallbackOf'
 
+// LentRead is what is read through a lent var that is given a value after its binding: the form of its source, what is read,
+// and the name that was bound.
+type LentRead
+	var source as HeldOrigin
+	var held as HeldKind
+	var through as String
+
+	static function make(source HeldOrigin, held HeldKind, consumes through String) returns LentRead
+		return LentRead{source: source, held: held, through: through}
+	end 'make'
+end 'LentRead'
+
+// lentRead is what e reads through such a name: a view of the record that it lends, a clone of its cursor, or a record made
+// of its view.
+function lentRead(program ReadProgram, body HeldBody, e ast.NodeID) returns Option with LentRead throws Unread
+	var part = e
+	var held = HeldKind.view
+	if program.kindOf(e) == ast.NodeKind.callExpr 'call'
+		let found = methodCalled(program, call: e)
+		if not found.isSome() then return Option.none
+		let called = found.unwrap()
+		if called.method == "clone" 'cursor'
+			part = called.receiver
+			held = HeldKind.cursor
+		end 'cursor' else 'record'
+			let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: e))
+			if called.method != "make" or args.count() != 1 then return Option.none
+			part = ast.argValue(program.parsed.tree, id: args.get(0))
+			held = HeldKind.holder
+		end 'record'
+	end 'call'
+	if program.kindOf(part) != ast.NodeKind.memberExpr then return Option.none
+	let name = program.nameOf(ast.memberExprObj(program.parsed.tree, id: part))
+	let source = try lentSource(program, body: body, name: name)
+	if not source.isSome() then return Option.none
+	return Option.some(LentRead.make(source.unwrap(), held: held, through: name.clone()))
+end 'lentRead'
+
+// lentSource is the form of a name that is bound to what a call lends and then assigned, which its last value tells: a try
+// keeps what its fallback makes. A second name is bound to what a call lends of such a one. Any other name has none.
+function lentSource(program ReadProgram, body HeldBody, name String) returns Option with HeldOrigin throws Unread
+	var slot as Count
+	if not body.inits.find(name, slot: slot) then return Option.none
+	let bound = body.inits.valueAt(slot)
+	if not isLentCall(program, e: bound) then return Option.none
+	let assigned = try body.lastAssignment(program, target: name)
+	if assigned.isSome() 'assigned'
+		let value = ast.assignStmtValue(program.parsed.tree, id: try body.statementAt(assigned.unwrap()))
+		return Option.some(HeldOrigin.reassignedKeeping if program.kindOf(value) == ast.NodeKind.tryExpr else HeldOrigin.reassigned)
+	end 'assigned'
+	let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: bound))
+	if args.count() != 1 then return Option.none
+	let first = program.nameOf(ast.argValue(program.parsed.tree, id: args.get(0)))
+	let under = try lentSource(program, body: body, name: first)
+	if not under.isSome() then return Option.none
+	return Option.some(HeldOrigin.secondName)
+end 'lentSource'
+
+// isLentCall is whether e is a call of a declared function that returns borrowed.
+function isLentCall(program ReadProgram, e ast.NodeID) returns bool
+	if program.kindOf(e) != ast.NodeKind.callExpr then return false
+	let declared = program.calleeOf(e)
+	if not declared.isSome() then return false
+	return declared.unwrap().resultMode == "borrowed"
+end 'isLentCall'
+
 // traceRoots appends to roots the places that the value of e borrows of what outlives its statement: none for what the
 // expression makes.
 function traceRoots(program ReadProgram, body HeldBody, e ast.NodeID, mutates roots StringList) throws Unread
+	let read = try lentRead(program, body: body, e: e)
+	if read.isSome() 'lent'
+		// What the name was bound to, and what it keeps, borrow the same lender.
+		try traceRoots(program, body: body, e: try body.initOf(read.unwrap().through), roots: roots)
+		return
+	end 'lent'
 	let kind = program.kindOf(e)
 	if kind == ast.NodeKind.nameExpr 'name'
 		try traceName(program, body: body, name: ast.nameExprName(program.parsed.tree, id: e).clone(), roots: roots)
@@ -857,14 +929,30 @@ function interpolatedCall(program ReadProgram, e ast.NodeID) returns Option with
 	return Option.none
 end 'interpolatedCall'
 
+// MethodCalled is what a call of a method is made on, and the method's name.
+type MethodCalled
+	var receiver as ast.NodeID
+	var method as String
+
+	static function make(receiver ast.NodeID, consumes method String) returns MethodCalled
+		return MethodCalled{receiver: receiver, method: method}
+	end 'make'
+end 'MethodCalled'
+
+function methodCalled(program ReadProgram, call ast.NodeID) returns Option with MethodCalled
+	let callee = ast.callExprCallee(program.parsed.tree, id: call)
+	if program.kindOf(callee) != ast.NodeKind.memberExpr then return Option.none
+	return Option.some(MethodCalled.make(ast.memberExprObj(program.parsed.tree, id: callee), method: ast.memberExprName(program.parsed.tree, id: callee).clone()))
+end 'methodCalled'
+
 // heldReceiverOf is what a call of a method that a generated type declares is made on: 'current' and 'clone' are all that a case
 // calls so.
 function heldReceiverOf(program ReadProgram, call ast.NodeID) returns Option with ast.NodeID
-	let callee = ast.callExprCallee(program.parsed.tree, id: call)
-	if program.kindOf(callee) != ast.NodeKind.memberExpr then return Option.none
-	let member = ast.memberExprName(program.parsed.tree, id: callee).clone()
-	if member != "current" and member != "clone" then return Option.none
-	return Option.some(ast.memberExprObj(program.parsed.tree, id: callee))
+	let found = methodCalled(program, call: call)
+	if not found.isSome() then return Option.none
+	let called = found.unwrap()
+	if called.method != "current" and called.method != "clone" then return Option.none
+	return Option.some(called.receiver)
 end 'heldReceiverOf'
 
 // genericValue is what a call gives that runs a function value in a type over a type parameter: what the closure that it is
@@ -885,6 +973,8 @@ end 'genericValue'
 // heldKind is what the value of e is: what a start gives is a promise, and an item of a literal, what a generic call gives and
 // what an interpolation writes are what stands in them.
 function heldKind(program ReadProgram, body HeldBody, e ast.NodeID) returns HeldKind throws Unread
+	let read = try lentRead(program, body: body, e: e)
+	if read.isSome() then return read.unwrap().held
 	let kind = program.kindOf(e)
 	// A String that a cast gives is the place that the cast is given.
 	if kind == ast.NodeKind.castExpr and ast.typeRefName(program.parsed.tree, id: ast.castExprTarget(program.parsed.tree, id: e)) == "String" then return try heldKind(program, body: body, e: ast.castExprE(program.parsed.tree, id: e))
@@ -1090,6 +1180,8 @@ end 'returnsParameter'
 
 // sourceOf is the form of the expression that the value is.
 function sourceOf(program ReadProgram, body HeldBody, e ast.NodeID) returns HeldOrigin throws Unread
+	let read = try lentRead(program, body: body, e: e)
+	if read.isSome() then return read.unwrap().source
 	let kind = program.kindOf(e)
 	if kind == ast.NodeKind.nameExpr then return HeldOrigin.walked if body.walked.has(program.nameOf(e)) else HeldOrigin.named
 	if kind == ast.NodeKind.memberExpr 'member'
