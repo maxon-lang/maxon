@@ -2228,6 +2228,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 17:53:20 | 41d7d479 | Name the stage, function, file and line of a compiler death | 579061 | 10404 | 10254 | 9956 | 28361728 | 2158.2 | 2277.2 | eric-pc x64-windows | Instructions +3.72% since f885fe9b | 5412 | 125784 | 1.5 | 1.1 | 0.0 | 32170 | — | 283987165633 (index 97.695814, 31851772) |
 | 2026-12-29 18:11:46 | 381c79e4 | The tests of what a compiler was at hold on Windows | 579061 | 10425 | 10830 | 10000 | 28361728 | 2162.0 | 2277.0 | eric-pc x64-windows | Instructions +3.69% since f885fe9b | 5406 | 125784 | 34.6 | 2.1 | 0.5 | 33120 | — | 283952076806 (index 97.664306, 31851772) |
 | 2026-12-29 18:28:00 | dacc3354 | A foreign call whose worker ended takes a reply that is there, and no callback without a wake | 579061 | 10480 | 10059 | 9957 | 28361728 | 2166.4 | 2280.5 | eric-pc x64-windows | Instructions +3.98% since f885fe9b | 5443 | 125792 | 5.6 | 1.2 | 0.9 | 32735 | — | 283783813915 (index 97.942770, 31851772) |
+| 2026-12-29 18:36:48 | 975f8b9b | from and to name a value at every place that names one | 579074 | 11949 | 10978 | 10676 | 28362560 | 2164.5 | 2276.7 | eric-pc x64-windows | C2 +6.9%, Lint +8.4%, Instructions +3.78% since f885fe9b | — | 125792 | 4.6 | — | 0.9 | 35451 | — | 283956462091 (index 97.757911, 31851772) |
 
 ## Accepted rises
 
@@ -3622,6 +3623,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 17:53:20 | 41d7d479 | eric-pc x64-windows | 6 | 51684789 | 11508.5 | 15593 | 1202.2 | 1.998 | 2.31 | 1.86 | — | 31836995 | 2.000 |
 | 2026-12-29 18:11:46 | 381c79e4 | eric-pc x64-windows | 6 | 51684789 | 11508.5 | 15453 | 1204.6 | 1.998 | 2.24 | 1.82 | — | 31836995 | 2.000 |
 | 2026-12-29 18:28:00 | dacc3354 | eric-pc x64-windows | 6 | 51685550 | 11508.6 | 15531 | 1198.1 | 1.998 | 2.25 | 1.82 | — | 31836995 | 2.000 |
+| 2026-12-29 18:36:48 | 975f8b9b | eric-pc x64-windows | 6 | 51685550 | 11508.6 | 17453 | 1204.8 | 1.998 | 2.02 | 1.80 | — | 31836995 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
