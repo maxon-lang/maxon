@@ -19,6 +19,7 @@ export type Trace
 	// turns the run log on and holds the trace from then (scratch.Registry.startTrace), so that an order from then on writes it.
 	static function start(options Options) returns Trace
 		if options.trace == "" then return Trace.off()
+		if holdsAt(options, hold: TraceHold.meet) then _ = scratch.OrderHold.cleared(options.trace)
 		let origin = try await options.scratches.startTrace(options.trace.clone(), heldAt: exitHeldAt(options)) otherwise panic("driver: the scratch registry ended before the compile")
 		return Trace{path: options.trace.clone(), origin: origin, prepared: origin}
 	end 'start'
@@ -103,7 +104,8 @@ function exitHeldAt(options Options) returns Option with scratch.ExitPoint
 		extend gives Option.some(scratch.ExitPoint.taken)
 		prepare or
 		task or
-		write gives Option.none
+		write or
+		meet gives Option.none
 	end 'which'
 end 'exitHeldAt'
 
@@ -138,7 +140,7 @@ end 'traceClaimEnded'
 // until an order has closed the scratch registry; `lay` and `extend` hold it before it sends the registry its tasks, and
 // those the order added, until an order's exit has taken the trace, and that exit until they are sent; `order` holds the
 // order task, once it has added its tasks, until an order's exit has begun, and that exit until a task the order added has
-// ended (scratch.OrderHold).
+// ended (scratch.OrderHold); `meet` holds two parses of the compile until both are open (meetHeld).
 let traceHoldVariable = "MAXON_TRACE_HOLD"
 
 // TraceHold is a point of a traced compile that traceHoldVariable may hold it at.
@@ -149,6 +151,7 @@ enum TraceHold
 	extend
 	write
 	order
+	meet
 end 'TraceHold'
 
 // traceHoldAsked is the point that traceHoldVariable names, read once for a traced compile (Options.traceHold).
@@ -180,6 +183,24 @@ function traceHeld(options Options, hold TraceHold) returns bool
 	printError("{commandline.programName}: trace: held at {hold}\n")
 	return true
 end 'traceHeld'
+
+// meetHeld is where TraceHold.meet holds the first two parses on stations of those that wait on the scan alone: each marks that
+// its station has taken it up and, where it runs, waits for the other's mark, so both are open at once however few processors run
+// them. Neither waits on the other in the graph, and a skipped one marks all the same, so the wait ends. A compile with fewer
+// such parses holds none, nor does one that runs one task at a time, where the second could not start.
+function meetHeld(ctx frozen with Context, task Count, runs bool)
+	if ctx.turns.isSome() or not holdsAt(ctx.compile.options, hold: TraceHold.meet) then return
+	var parses = TaskIDs.create(0)
+	for at in 0 upto ctx.graph.tasks.count() 'tasks'
+		if ctx.graph.taskAt(at).stage != Stage.parse or not ctx.graph.taskAt(at).onStation then continue 'tasks'
+		if ctx.graph.taskAt(ctx.graph.inputAt(at, k: 0)).stage != Stage.scan then continue 'tasks'
+		parses.push(at)
+		if parses.count() == 2 then break 'tasks'
+	end 'tasks'
+	if parses.count() < 2 or not parses.contains(task) then return
+	if runs then _ = traceHeld(ctx.compile.options, hold: TraceHold.meet)
+	scratch.OrderHold.of(ctx.compile.options.trace).meet(parses.get(0) == task, waits: runs)
+end 'meetHeld'
 
 // holdForTest holds the compile at hold until the process exits, where traceHoldVariable says so.
 function holdForTest(options Options, hold TraceHold)

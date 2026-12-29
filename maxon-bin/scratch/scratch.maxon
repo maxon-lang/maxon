@@ -450,7 +450,8 @@ end 'ExitPoint'
 // OrderHold is a testing aid of MAXON_TRACE_HOLD that pins an order's exit against what the compile sends the registry while
 // that exit goes on. The compile waits until the exit has reached its point (awaitExit), so that what it sends then is queued
 // behind it, and the exit waits until the compile has answered (answer). Neither waits where it could await a message, so each
-// tells the other by a directory beside the trace.
+// tells the other by a directory beside the trace. The two tasks of a compile that TraceHold.meet holds tell each other by the
+// same directories (meet).
 export type OrderHold
 	let reached as FilePath
 	let answered as FilePath
@@ -460,7 +461,7 @@ export type OrderHold
 	end 'of'
 
 	// cleared is the hold of a compile traced to trace, with the marks that an earlier run left removed.
-	static function cleared(trace String) returns Option with OrderHold
+	export static function cleared(trace String) returns Option with OrderHold
 		let hold = OrderHold.of(trace)
 		for mark in [hold.reached.clone(), hold.answered.clone()] 'marks'
 			let stuck = project.removeAfterRun(mark)
@@ -484,6 +485,12 @@ export type OrderHold
 		self.mark(reached)
 		self.awaitMark(answered)
 	end 'awaitCompile'
+
+	// meet marks that one of two tasks has come, the first of them or the second, and where it waits, waits until the other has.
+	export function meet(first bool, waits bool)
+		self.mark(answered.clone() if first else reached.clone())
+		if waits then self.awaitMark(reached.clone() if first else answered.clone())
+	end 'meet'
 
 	// mark makes the mark at, which every task the order added makes as it ends.
 	function mark(at FilePath)
