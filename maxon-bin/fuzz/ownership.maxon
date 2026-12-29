@@ -128,6 +128,7 @@ enum OwnershipDoor
 	lentKept
 	walkedRead
 	fieldsDrained
+	heldForm
 end 'OwnershipDoor'
 
 typealias OwnershipDoors = Array with OwnershipDoor
@@ -137,7 +138,7 @@ typealias OwnershipDoors = Array with OwnershipDoor
 function drawnDoors() returns OwnershipDoors
 	var out = OwnershipDoors.create(0)
 	for door in OwnershipDoor.allCases 'doors'
-		if door != OwnershipDoor.droppedDefault and door != OwnershipDoor.partsOrdered then out.push(door)
+		if door != OwnershipDoor.droppedDefault and door != OwnershipDoor.partsOrdered and door != OwnershipDoor.heldForm then out.push(door)
 	end 'doors'
 	for _ in 0 upto manyShapesWeight - 1 'more'
 		out.push(OwnershipDoor.returnedWords)
@@ -243,6 +244,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		lentKept gives "a closure over a type parameter that is lent a function value"
 		walkedRead gives "a read of an array in the body of a parallel loop that changes each element"
 		fieldsDrained gives "arrays beside each other, each left empty, with one given a value in between"
+		heldForm gives "a form that holds or borrows a value, whose lender meets a conflict"
 	end 'door'
 end 'ownershipDoorName'
 
@@ -338,6 +340,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		lentKept gives "Where the type shows no such place, the closure is judged instead, at each instance of the code that makes it: one that is lent a value whose type mentions a type parameter, which stands there for a function type ..., and may keep the value is E3925 at that use ... The closure may leave the value alone ... and give it to a call of a function value that only borrows it and whose type shows no place for it. Every other use may keep it"
 		walkedRead gives "While it changes its element, the loop holds the array to be changed ... the body has no read of the array in it, by whichever name it reaches it (E3962) ... no view of it made before the loop is still held, nor a value that holds one (E3186)"
 		fieldsDrained gives "once a walk has run to its end the array holds nothing, so dropping it ... drops nothing, until the array is used again (a push, a read, a call that is given it or what holds it ...). A use of what lies beside it, another field of the same record or another variable, is no use of it ... A record with a destructor is ended by a call of one also where walks left all its arrays empty (E3919)"
+		heldForm gives "It is bound to a local with let or var, which holds each place it borrows for the local's scope: changing or moving one there is E3186 ... What it may not do (E3927): borrow a temporary, which ends with its statement ... an async call lends its coroutine what ... until the promise is awaited (E3943)"
 	end 'door'
 end 'ownershipDoorRule'
 
@@ -438,7 +441,8 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		functionHeld or
 		armTemporary or
 		walkedRead or
-		fieldsDrained gives false
+		fieldsDrained or
+		heldForm gives false
 	end 'door'
 end 'ownershipDoorSeen'
 
@@ -536,7 +540,8 @@ function takesCondition(door OwnershipDoor) returns bool
 		armTemporary or
 		lentKept or
 		walkedRead or
-		fieldsDrained gives false
+		fieldsDrained or
+		heldForm gives false
 	end 'door'
 end 'takesCondition'
 
@@ -725,6 +730,10 @@ type CaseDraw
 	var lent as LentDraw
 	// parts seeds the draws of a door that composes its case from parts of its own.
 	var parts as Count
+	// cell is the cell of the table of forms (heldforms.maxon) that a case of its door writes.
+	var cell as HeldCell
+	// neighbour is whether a calmed case of a cell that is impossible writes the cell's neighbour and not nothing.
+	var neighbour as bool
 
 	// draw chooses a case of door.
 	static function draw(mutates rng Rand, door OwnershipDoor) returns CaseDraw
@@ -745,7 +754,7 @@ type CaseDraw
 		let holders = [Holder.arrayView, Holder.record, Holder.tuple, Holder.iterator]
 		let froms = [ReturnFrom.letParameter, ReturnFrom.mutatesParameter, ReturnFrom.local, ReturnFrom.consumesParameter]
 		let seconds = [SecondUse.none, SecondUse.destruct, SecondUse.read]
-		var d = CaseDraw{door: door, condition: condition, fails: fails, innerFails: innerFails, changes: changes, readsAfter: readsAfter, same: same, bind: try bind.get(rng.pick(bind.count())) otherwise panic("fuzz: a draw past the binds"), fallback: try fallbacks.get(rng.pick(fallbacks.count())) otherwise panic("fuzz: a draw past the fallbacks"), target: Lender.receiver, holder: try holders.get(rng.pick(holders.count())) otherwise panic("fuzz: a draw past the holders"), from: try froms.get(rng.pick(froms.count())) otherwise panic("fuzz: a draw past the returns"), lend: AsyncLend.view, into: MoveInto.binding, use: try seconds.get(rng.pick(seconds.count())) otherwise panic("fuzz: a draw past the uses"), held: 0, replaces: false, lent: LentDraw.draw(rng), parts: 0}
+		var d = CaseDraw{door: door, condition: condition, fails: fails, innerFails: innerFails, changes: changes, readsAfter: readsAfter, same: same, bind: try bind.get(rng.pick(bind.count())) otherwise panic("fuzz: a draw past the binds"), fallback: try fallbacks.get(rng.pick(fallbacks.count())) otherwise panic("fuzz: a draw past the fallbacks"), target: Lender.receiver, holder: try holders.get(rng.pick(holders.count())) otherwise panic("fuzz: a draw past the holders"), from: try froms.get(rng.pick(froms.count())) otherwise panic("fuzz: a draw past the returns"), lend: AsyncLend.view, into: MoveInto.binding, use: try seconds.get(rng.pick(seconds.count())) otherwise panic("fuzz: a draw past the uses"), held: 0, replaces: false, lent: LentDraw.draw(rng), parts: 0, cell: HeldCell.first(), neighbour: false}
 		let toOwner = rng.chance(halfTheTime)
 		if toOwner and (d.fallback == Fallback.local or d.fallback == Fallback.nested) then d.target = Lender.fallbackOwner
 		if rng.chance(halfTheTime) then d.lend = AsyncLend.place
@@ -753,6 +762,7 @@ type CaseDraw
 		d.held = rng.pick(heldChoices)
 		d.replaces = rng.chance(halfTheTime)
 		d.parts = rng.uint64()
+		if door == OwnershipDoor.heldForm then d.cell = cellInTurn(HeldSort.written, turn: d.parts)
 		return d
 	end 'draw'
 
@@ -795,12 +805,16 @@ type CaseText
 	var ruled as bool
 	var breaks as bool
 	var codes as StringList
+	// also are the codes of refusals of the conflict that another rule may make beside the case's own.
+	var also as StringList
 	var kinds as project.CountList
 	var stage as RefusalStage
 	var open as bool
+	// refusedText is whether the text itself is refused, so that no form of the program writes its calls otherwise.
+	var refusedText as bool
 
 	static function make(consumes body StringList, consumes facts String) returns CaseText
-		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), kinds: project.CountList.create(0), stage: RefusalStage.standing, open: false}
+		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), also: StringList.create(0), kinds: project.CountList.create(0), stage: RefusalStage.standing, open: false, refusedText: false}
 	end 'make'
 
 	// judged records the truth: refused by the stated rule or not, and broken at run time as one of shown shows. code is the
@@ -1310,7 +1324,8 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		armTemporary or
 		lentKept or
 		walkedRead or
-		fieldsDrained gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
+		fieldsDrained or
+		heldForm gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
 	end 'door'
 end 'heldOnward'
 
@@ -1781,7 +1796,8 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		armTemporary or
 		lentKept or
 		walkedRead or
-		fieldsDrained gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
+		fieldsDrained or
+		heldForm gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
 	end 'door'
 end 'heldShapesOf'
 
@@ -2120,6 +2136,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		lentKept gives lentKeptCase(d, helper: helper, calm: calm)
 		walkedRead gives walkedReadCase(d, helper: helper, calm: calm)
 		fieldsDrained gives fieldsDrainedCase(d, helper: helper, calm: calm)
+		heldForm gives heldFormCase(d, helper: helper, calm: calm)
 	end 'door'
 end 'caseText'
 
@@ -2132,6 +2149,7 @@ export type OwnershipCase implements TruthUnit
 	var ruled as bool
 	var broken as bool
 	var codes as StringList
+	var also as StringList
 	var kinds as project.CountList
 	// first and last are the lines of the case's helpers and its function, counted from 1.
 	var first as Count
@@ -2141,9 +2159,10 @@ export type OwnershipCase implements TruthUnit
 	// differences are the codes that the case's awaited form adds to what its direct form gets (FormDifference).
 	var differences as StringList
 	var open as bool
+	var refusedText as bool
 
 	static function make(number Count, d CaseDraw, written CaseText, first Count, last Count, calming bool) returns OwnershipCase
-		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, stage: written.stage, differences: StringList.create(0), open: written.open}
+		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), also: written.also.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, stage: written.stage, differences: StringList.create(0), open: written.open, refusedText: written.refusedText}
 	end 'make'
 
 	// differ records that the case's awaited form meets difference, which refuses a case that the rule accepts.
@@ -2192,13 +2211,17 @@ export type OwnershipCase implements TruthUnit
 		return not open and (not ruled or broken)
 	end 'seen'
 
+	export function textRefused() returns bool
+		return refusedText
+	end 'textRefused'
+
 	function leftOpen() returns bool
 		return open
 	end 'leftOpen'
 
-	// expects is whether code is the one a refusal of the case carries, as its rule gives it where the rule refuses it.
+	// expects is whether code is one that a refusal of the case carries, as its rule gives it where the rule refuses it.
 	export function expects(code String) returns bool
-		return codes.contains(code)
+		return codes.contains(code) or also.contains(code)
 	end 'expects'
 
 	// expectedCode is the first of the codes that a refusal of the case carries.
@@ -2318,7 +2341,18 @@ type OwnershipGen
 		end 'nested'
 		let last = OwnershipDoor.droppedDefault if rng.chance(droppedPercent) else OwnershipDoor.partsOrdered
 		draws.push(CaseDraw.draw(rng, door: last))
+		self.takeCells()
 	end 'draw'
+
+	// takeCells adds the cells of the table of forms that are the seed's, the next written one and the next impossible one,
+	// after every draw of the other doors, which they leave as it is.
+	function takeCells(mutates self)
+		for sort in HeldSort.allCases 'sorts'
+			var d = CaseDraw.draw(rng, door: OwnershipDoor.heldForm)
+			d.cell = cellInTurn(sort, turn: seed)
+			draws.push(d)
+		end 'sorts'
+	end 'takeCells'
 
 	// line is the line of the source the next line written is.
 	function line() returns Count
@@ -2418,3 +2452,34 @@ export function generateOwnershipOf(picks OwnershipPicks, library String) return
 	end 'picks'
 	return all.write(library)
 end 'generateOwnershipOf'
+
+// HeldPick is which cells of one sort of the table of forms a program holds.
+export enum HeldPick
+	// arms are the first cell that each arm of the table's matches decides.
+	arms
+	every
+end 'HeldPick'
+
+// generateHeldCells writes one program of cells of the table of forms, those that are written or, where impossible, those
+// that a diagnostic refuses, each with the fix that its code names where calm.
+export function generateHeldCells(impossible bool, calm bool, pick HeldPick, library String) returns OwnershipProgram
+	let sort = HeldSort.impossible if impossible else HeldSort.written
+	let cells = match pick 'pick'
+		arms gives representativeCells(sort)
+		every gives cellsOfSort(sort)
+	end 'pick'
+	var calmed = project.CountList.create(0)
+	for at in 0 upto cells.count() 'calmed'
+		if calm then calmed.push(table.successor(at))
+	end 'calmed'
+	var all = OwnershipGen.new(0, library: library, calmed: calmed, form: OwnershipForm.direct, unformed: project.CountList.create(0))
+	var rng = Rand.new(0)
+	for cell in cells 'cells'
+		var d = CaseDraw.draw(rng, door: OwnershipDoor.partsOrdered)
+		d.door = OwnershipDoor.heldForm
+		d.cell = cell.clone()
+		d.neighbour = true
+		all.draws.push(d)
+	end 'cells'
+	return all.write(library)
+end 'generateHeldCells'

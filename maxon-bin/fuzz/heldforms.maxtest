@@ -1,0 +1,56 @@
+// The table of forms that hold a value, held to the list of ast.ValueSource and to the turn in which its cells are taken. What the
+// check makes of its cells is the test of driver/fuzzownership.maxtest, of its manual file and of the ownership lane.
+
+// gateSeeds is how many seeds the gate's step takes, and fewestOfGate how many cells of a sort they take at least.
+let gateSeeds = 200 as Count
+
+let fewestOfGate = 180 as Count
+
+// heldSourcesOf are the sources that write the value source, none where the table says why there are none.
+function heldSourcesOf(source ast.ValueSource) returns HeldOrigins
+	return match sourceForms(source) 'forms'
+		by(sources) gives sources.clone()
+		without(_) gives HeldOrigins.create(0)
+	end 'forms'
+end 'heldSourcesOf'
+
+test 'each source of the table of forms is one that its value source names, and each that is named is of it'
+	var named = 0 as Count
+	for source in ast.ValueSource.allCases 'sources'
+		for form in heldSourcesOf(source) 'forms'
+			named = table.successor(named)
+			if valueSourceOf(form) != source then panic("fuzz: {form.rawValue} is listed as {source.name}, and is {valueSourceOf(form).name}")
+		end 'forms'
+	end 'sources'
+	if named != HeldOrigin.allCases.count() then panic("fuzz: {named} sources are listed of {HeldOrigin.allCases.count()}")
+end 'each source of the table of forms is one that its value source names, and each that is named is of it'
+
+typealias TakenCells = table.StringMap with Count
+
+// cellsTaken is how many cells of the sort the turns from 1 to last take.
+function cellsTaken(sort HeldSort, last Count) returns Count
+	var taken = table.StringMap.new() as TakenCells
+	for turn in 1 to last 'turns'
+		let text = cellInTurn(sort, turn: turn).text()
+		if not taken.has(text) then taken.insert(text, value: turn)
+	end 'turns'
+	return taken.count()
+end 'cellsTaken'
+
+test 'the seeds of a round of the table take every written and every impossible cell, and those of the gate few twice'
+	for sort in HeldSort.allCases 'sorts'
+		let taken = cellsTaken(sort, last: tableSize())
+		let cells = cellsOfSort(sort).count()
+		if taken != cells then panic("fuzz: a round takes {taken} of {cells} {sort.name} cells")
+		let early = cellsTaken(sort, last: gateSeeds)
+		if early < fewestOfGate then panic("fuzz: the first {gateSeeds} seeds take {early} {sort.name} cells")
+	end 'sorts'
+end 'the seeds of a round of the table take every written and every impossible cell, and those of the gate few twice'
+
+test 'the counts by answer cover every cell of the table of forms once'
+	var counted = 0 as Count
+	for one in answerCounts() 'answers'
+		counted = try counted + one.cells otherwise panic("fuzz: more cells than a count holds")
+	end 'answers'
+	if counted != everyCell().count() then panic("fuzz: {counted} cells are counted of {everyCell().count()}")
+end 'the counts by answer cover every cell of the table of forms once'

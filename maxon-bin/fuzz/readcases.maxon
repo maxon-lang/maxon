@@ -1,0 +1,100 @@
+// A generated program read back from its text: what a reader of a table of forms looks names up in. It knows no table, so each
+// table's reader stands beside it (heldread.maxon).
+
+union Unread implements Error
+	// unrecognised is a text that a reader finds no cell in, with why: it never guesses one.
+	unrecognised(why String)
+
+	function reason() returns String
+		return match self 'unread'
+			unrecognised(why) gives why.clone()
+		end 'unread'
+	end 'reason'
+end 'Unread'
+
+typealias ReadFunctions = table.StringMap with ast.FuncDecl
+
+typealias ReadAliases = table.StringMap with ast.AliasDecl
+
+typealias ReadRecords = table.StringMap with ast.TypeDecl
+
+// ReadProgram is a parsed program with its top-level declarations by name.
+type ReadProgram
+	var parsed as ast.ParsedModule
+	var functions as ReadFunctions
+	var aliases as ReadAliases
+	var records as ReadRecords
+
+	static function of(source String) returns ReadProgram
+		let parsed = generatedModule(source)
+		var functions = ReadFunctions.new()
+		var aliases = ReadAliases.new()
+		var records = ReadRecords.new()
+		for decl in parsed.decls 'decls'
+			match decl 'decl'
+				funcDecl(f) then functions.insert(f.name.clone(), value: f.clone())
+				aliasDecl(a) then aliases.insert(a.name.clone(), value: a.clone())
+				typeDecl(t) then records.insert(t.name.clone(), value: t.clone())
+				constDecl(_) then continue 'decls'
+				enumDecl(_) then continue 'decls'
+				unionDecl(_) then continue 'decls'
+				interfaceDecl(_) then continue 'decls'
+				extensionDecl(_) then continue 'decls'
+			end 'decl'
+		end 'decls'
+		return ReadProgram{parsed: parsed, functions: functions, aliases: aliases, records: records}
+	end 'of'
+
+	function kindOf(node ast.NodeID) returns ast.NodeKind
+		return parsed.tree.kindOf(node)
+	end 'kindOf'
+
+	function listed(ref diag.U32) returns ast.NodeIDList
+		var out = ast.NodeIDList.create(0)
+		ast.pushListed(parsed.tree, ref: ref, out: out)
+		return out
+	end 'listed'
+
+	function subtree(node ast.NodeID) returns ast.NodeIDList
+		var out = ast.NodeIDList.create(0)
+		ast.subtreeNodes(parsed.tree, root: node, out: out)
+		return out
+	end 'subtree'
+
+	function functionNamed(name String) returns ast.FuncDecl throws Unread
+		var slot as Count
+		if not functions.find(name, slot: slot) then throw Unread.unrecognised("no function '{name}' is declared")
+		return functions.valueAt(slot).clone()
+	end 'functionNamed'
+
+	function declares(name String) returns bool
+		return functions.has(name)
+	end 'declares'
+
+	// nameOf is the name that node reads, and empty where it is no name.
+	function nameOf(node ast.NodeID) returns String
+		if self.kindOf(node) != ast.NodeKind.nameExpr then return ""
+		return ast.nameExprName(parsed.tree, id: node).clone()
+	end 'nameOf'
+
+	// calleeOf is the declared function that a call names, a static one of a record included, and none where it calls a value.
+	function calleeOf(call ast.NodeID) returns Option with ast.FuncDecl
+		let callee = ast.callExprCallee(parsed.tree, id: call)
+		let named = self.nameOf(callee)
+		if named != "" 'named'
+			var slot as Count
+			if not functions.find(named, slot: slot) then return Option.none
+			return Option.some(functions.valueAt(slot).clone())
+		end 'named'
+		if self.kindOf(callee) != ast.NodeKind.memberExpr then return Option.none
+		let owner = self.nameOf(ast.memberExprObj(parsed.tree, id: callee))
+		if owner == "" then return Option.none
+		var at as Count
+		if not records.find(owner, slot: at) then return Option.none
+		let member = ast.memberExprName(parsed.tree, id: callee).clone()
+		for method in records.valueAt(at).methods 'methods'
+			if method.isStatic and method.name == member then return Option.some(method.clone())
+		end 'methods'
+		return Option.none
+	end 'calleeOf'
+end 'ReadProgram'

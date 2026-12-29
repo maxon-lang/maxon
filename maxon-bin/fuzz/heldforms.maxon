@@ -1,0 +1,1134 @@
+// The table of the forms that hold or borrow a value, as cases of the ownership generator (ownership.maxon). A cell is what is
+// held, the expression that it comes from, where it is kept, what then becomes of its lender and where that lender lies. Its
+// text is composed of a fragment of each, its answer (HeldAnswer) of small matches over two or three of them with no default, so
+// that a new member of an axis does not build until every meeting of it is answered. The cells that are written and those that
+// a diagnostic refuses are taken in turn by the seed, never drawn.
+
+// HeldKind is what is held. Its lender is an array of Strings, or for a source that is a call of a function value that owns one,
+// that function value.
+enum HeldKind
+	place = "a lent place"
+	view = "a view"
+	cursor = "a cursor"
+	holder = "a record of a view"
+	function = "a function value"
+	mutatingFunction = "a function value that changes its captures"
+end 'HeldKind'
+
+// HeldOrigin is the expression that what is held comes from.
+enum HeldOrigin
+	named = "a name"
+	called = "a call"
+	calledOwner = "a call of a function value that owns the lender"
+	calledBorrower = "a call of a function value that borrows the lender"
+	conditional = "a conditional"
+	matched = "a match"
+	tryFallback = "the fallback of a try over a call that does not return its argument itself"
+	tryReturningArgument = "the fallback of a try over a call that returns its argument itself"
+	tryLeaving = "a try that leaves on a failure"
+	tupleMember = "a member of a tuple that a call gives"
+	omittedDefault = "a call that leaves out the lender, which a default makes"
+end 'HeldOrigin'
+
+typealias HeldOrigins = Array with HeldOrigin
+
+// HeldDestination is where it is kept until it is read.
+enum HeldDestination
+	bound = "bound to a name"
+	assigned = "assigned to a var"
+	fieldAssigned = "assigned to a field of a record"
+	tupleItem = "an item of a tuple"
+	captured = "captured by a closure"
+	coroutine = "lent to a coroutine until its await"
+end 'HeldDestination'
+
+// HeldConflict is what becomes of the lender before the read.
+enum HeldConflict
+	replaced = "replaced"
+	changed = "changed in place"
+	moved = "moved away"
+	ended = "made and ended by the statement"
+end 'HeldConflict'
+
+// HeldLender is where the lender lies. One that a statement makes lies in none of them and is written with the first.
+enum HeldLender
+	variable = "a variable of the function"
+	parameterPart = "a field of a parameter given mutates"
+	localField = "a field of a local record"
+end 'HeldLender'
+
+// Unwritable is why no text writes a cell, each reason with the sentence that proves it.
+enum Unwritable
+	noBorrowedResultType = "a function type writes no borrowed result, so no call of a function value lends a place"
+	nameMakesNothing = "reading a name evaluates nothing, so no statement reads a name and makes the lender that it ends"
+	capturesByName = "a closure captures names alone, and a value that its statement makes has none"
+	defaultUnnamed = "no name of the caller reaches what a default makes, so nothing there replaces, changes or moves it"
+	outlivesStatement = "a parameter and a local record outlive the statements of their function, so no statement ends a field of one"
+end 'Unwritable'
+
+// HeldAnswer is the answer of a cell.
+union HeldAnswer
+	// ruled is a cell that is written, whose conflict the rule refuses with the code.
+	ruled(code String)
+	// kept is a cell that is written and that the rule accepts, since what is held keeps its lender for as long as it is read.
+	kept
+	// impossible is a cell whose forms do not go together: its text is refused with the code whatever becomes of the lender.
+	impossible(code String)
+	// unwritable is a cell that no text writes.
+	unwritable(reason Unwritable)
+
+	function isUnwritable() returns bool
+		return match self 'answer'
+			ruled(_) gives false
+			kept gives false
+			impossible(_) gives false
+			unwritable(_) gives true
+		end 'answer'
+	end 'isUnwritable'
+
+	function label() returns String
+		return match self 'answer'
+			ruled(_) gives "ruled"
+			kept gives "kept"
+			impossible(code) gives "impossible {code}"
+			unwritable(reason) gives "unwritable {reason.name}"
+		end 'answer'
+	end 'label'
+end 'HeldAnswer'
+
+// SourceForms are the members of HeldOrigin that write a member of ast.ValueSource, or why the table has none.
+union SourceForms
+	by(sources HeldOrigins)
+	without(reason String)
+end 'SourceForms'
+
+// sourceForms holds the table to the list that the ownership pass matches on: a new way for a value to come about does not build
+// until it is written here or its absence is explained.
+function sourceForms(source ast.ValueSource) returns SourceForms
+	return match source 'source'
+		samePlace gives SourceForms.by([HeldOrigin.tryLeaving])
+		view gives SourceForms.without("not yet: a member that is a view of its record")
+		converted gives SourceForms.without("not yet: a cast")
+		chosen gives SourceForms.by([HeldOrigin.conditional])
+		matched gives SourceForms.by([HeldOrigin.matched])
+		tried gives SourceForms.by([HeldOrigin.tryFallback, HeldOrigin.tryReturningArgument])
+		named gives SourceForms.by([HeldOrigin.named])
+		part gives SourceForms.by([HeldOrigin.tupleMember])
+		called gives SourceForms.by([HeldOrigin.called, HeldOrigin.calledOwner, HeldOrigin.calledBorrower, HeldOrigin.omittedDefault])
+		awaited gives SourceForms.without("the awaited form of the program writes every call so (forms.maxon)")
+		parts gives SourceForms.without("not yet: a literal of what holds it")
+		closure gives SourceForms.without("a function value that is called is a closure here")
+		started gives SourceForms.without("not yet: a promise as what is held")
+		computed gives SourceForms.without("it holds what it computed, which borrows nothing")
+		constant gives SourceForms.without("it holds nothing")
+		never gives SourceForms.without("it gives no value")
+	end 'source'
+end 'sourceForms'
+
+// valueSourceOf is the class of the expression that a source writes.
+function valueSourceOf(source HeldOrigin) returns ast.ValueSource
+	return match source 'source'
+		named gives ast.ValueSource.named
+		called or
+		calledOwner or
+		calledBorrower or
+		omittedDefault gives ast.ValueSource.called
+		conditional gives ast.ValueSource.chosen
+		matched gives ast.ValueSource.matched
+		tryFallback or
+		tryReturningArgument gives ast.ValueSource.tried
+		tryLeaving gives ast.ValueSource.samePlace
+		tupleMember gives ast.ValueSource.part
+	end 'source'
+end 'valueSourceOf'
+
+// HeldMeeting is a match that may refuse a cell, over the members that it names. A new one is listed where `decision` asks them.
+enum HeldMeeting
+	heldSource
+	sourceConflict
+	heldConflict
+	heldDestination
+	exception
+	lenderConflict
+end 'HeldMeeting'
+
+// HeldDecision is the answer of a cell and the arm that gave it: cells of one arm have one.
+type HeldDecision
+	var answer as HeldAnswer
+	var arm as String
+
+	static function make(consumes answer HeldAnswer, consumes arm String) returns HeldDecision
+		return HeldDecision{answer: answer, arm: arm}
+	end 'make'
+end 'HeldDecision'
+
+// HeldMet is what a meeting says of a cell, none where it lets it pass, and the members that it asked of.
+type HeldMet
+	var answer as Option with HeldAnswer
+	var asked as String
+
+	static function make(consumes answer Option with HeldAnswer, consumes asked String) returns HeldMet
+		return HeldMet{answer: answer, asked: asked}
+	end 'make'
+end 'HeldMet'
+
+// HeldCell is a cell of the table.
+type HeldCell
+	var held as HeldKind
+	var source as HeldOrigin
+	var destination as HeldDestination
+	var conflict as HeldConflict
+	var lender as HeldLender
+
+	static function make(held HeldKind, source HeldOrigin, destination HeldDestination, conflict HeldConflict, lender HeldLender) returns HeldCell
+		return HeldCell{held: held, source: source, destination: destination, conflict: conflict, lender: lender}
+	end 'make'
+
+	// first is the cell that a case of another door has, which reads none.
+	static function first() returns HeldCell
+		return HeldCell.make(HeldKind.place, source: HeldOrigin.named, destination: HeldDestination.bound, conflict: HeldConflict.replaced, lender: HeldLender.variable)
+	end 'first'
+
+	function text() returns String
+		return "{held.rawValue} from {source.rawValue}, {destination.rawValue}, its lender {lender.rawValue}, {conflict.rawValue}"
+	end 'text'
+
+	function answer() returns HeldAnswer
+		return self.decision().answer.clone()
+	end 'answer'
+
+	// decision is what the meetings say: a cell that one cannot write is unwritable, else the first that refuses it decides,
+	// else what keeps its lender is kept, else the conflict is ruled.
+	function decision() returns HeldDecision
+		var refusal as Option with HeldDecision
+		refusal = Option.none
+		for meeting in HeldMeeting.allCases 'meetings'
+			let met = self.meet(meeting)
+			if not met.answer.isSome() then continue 'meetings'
+			let said = met.answer.clone().unwrap()
+			let decided = HeldDecision.make(said.clone(), arm: "{meeting.name} {met.asked}")
+			if said.isUnwritable() then return decided
+			if not HeldSort.impossible.takes(said) then panic("fuzz: {self.text()}: a meeting writes a cell, which the last alone does")
+			if not refusal.isSome() then refusal = Option.some(decided)
+		end 'meetings'
+		if refusal.isSome() then return refusal.clone().unwrap()
+		if self.keeps() then return HeldDecision.make(HeldAnswer.kept, arm: "kept {held.name} {source.name} {destination.name} {lender.name}")
+		let code = self.code()
+		return HeldDecision.make(HeldAnswer.ruled(code), arm: "ruled {destination.name} {conflict.name}")
+	end 'decision'
+
+	// meet asks a meeting of the members that it names, which are its arm's.
+	function meet(meeting HeldMeeting) returns HeldMet
+		return match meeting 'meeting'
+			lenderConflict gives HeldMet.make(self.lenderUnderConflict(), asked: "{lender.name} {conflict.name}")
+			heldSource gives HeldMet.make(self.heldFromSource(), asked: "{held.name} {source.name}")
+			sourceConflict gives HeldMet.make(self.sourceUnderConflict(), asked: "{source.name} {conflict.name}")
+			heldConflict gives HeldMet.make(self.heldUnderConflict(), asked: "{held.name} {conflict.name}")
+			heldDestination gives HeldMet.make(self.heldInDestination(), asked: "{held.name} {destination.name}")
+			exception gives HeldMet.make(self.excepted(), asked: "{held.name} {source.name} {destination.name}")
+		end 'meeting'
+	end 'meet'
+
+	// lenderUnderConflict: a new place of a lender answers, for each conflict, whether no text writes it there or the rule refuses
+	// it whatever is held.
+	function lenderUnderConflict() returns Option with HeldAnswer
+		return match lender 'lender'
+			variable gives Option.none
+			parameterPart gives match conflict 'conflict'
+				replaced or
+				changed gives Option.none
+				moved gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
+				ended gives Option.some(HeldAnswer.unwritable(Unwritable.outlivesStatement))
+			end 'conflict'
+			localField gives match conflict 'conflict'
+				replaced or
+				changed or
+				moved gives Option.none
+				ended gives Option.some(HeldAnswer.unwritable(Unwritable.outlivesStatement))
+			end 'conflict'
+		end 'lender'
+	end 'lenderUnderConflict'
+
+	// heldFromSource is what refuses to give what is held from the source. A new member of either answers whether a text of the
+	// source gives that kind, and with what code the rule meant refuses one that does not.
+	function heldFromSource() returns Option with HeldAnswer
+		return match held 'held'
+			place gives match source 'source'
+				named or
+				called or
+				tryFallback or
+				tryReturningArgument or
+				tryLeaving or
+				tupleMember or
+				omittedDefault gives Option.none
+				calledOwner or
+				calledBorrower gives Option.some(HeldAnswer.unwritable(Unwritable.noBorrowedResultType))
+				conditional or
+				matched gives Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
+			end 'source'
+			view or
+			cursor or
+			holder gives Option.none
+			function or
+			mutatingFunction gives match source 'source'
+				named or
+				called or
+				conditional or
+				matched or
+				tryFallback or
+				tryReturningArgument or
+				tryLeaving or
+				tupleMember gives Option.none
+				// A function that returns a closure over what it is lent or owns.
+				calledOwner or
+				calledBorrower or
+				omittedDefault gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			end 'source'
+		end 'held'
+	end 'heldFromSource'
+
+	// sourceUnderConflict is what refuses the conflict of a source's lender. A new source answers which conflicts no text can
+	// bring about, since nothing names its lender.
+	function sourceUnderConflict() returns Option with HeldAnswer
+		return match source 'source'
+			named gives match conflict 'conflict'
+				replaced or
+				changed or
+				moved gives Option.none
+				ended gives Option.some(HeldAnswer.unwritable(Unwritable.nameMakesNothing))
+			end 'conflict'
+			called or
+			calledOwner or
+			conditional or
+			matched or
+			tryFallback or
+			tryReturningArgument or
+			tryLeaving or
+			tupleMember gives Option.none
+			calledBorrower gives match conflict 'conflict'
+				replaced or
+				changed or
+				moved gives Option.none
+				ended gives Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
+			end 'conflict'
+			omittedDefault gives match conflict 'conflict'
+				replaced or
+				changed or
+				moved gives Option.some(HeldAnswer.unwritable(Unwritable.defaultUnnamed))
+				ended gives Option.none
+			end 'conflict'
+		end 'source'
+	end 'sourceUnderConflict'
+
+	// heldUnderConflict is what refuses the conflict of the lender of what is held.
+	function heldUnderConflict() returns Option with HeldAnswer
+		return match held 'held'
+			place or
+			view or
+			cursor or
+			holder gives Option.none
+			function or
+			mutatingFunction gives match conflict 'conflict'
+				replaced or
+				changed or
+				moved gives Option.none
+				ended gives Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
+			end 'conflict'
+		end 'held'
+	end 'heldUnderConflict'
+
+	// heldInDestination is what refuses to keep what is held in the destination. A new member of either answers the code of the
+	// rule that refuses the store, or none where the destination takes it.
+	function heldInDestination() returns Option with HeldAnswer
+		return match held 'held'
+			place gives match destination 'destination'
+				bound or
+				assigned or
+				captured or
+				coroutine gives Option.none
+				fieldAssigned gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow.clone() if source == HeldOrigin.tryReturningArgument else self.movedPlaceCode()))
+				tupleItem gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow.clone() if self.givesNamedPlace() else self.movedPlaceCode()))
+			end 'destination'
+			view or
+			cursor or
+			holder gives Option.none
+			function or
+			mutatingFunction gives match destination 'destination'
+				bound or
+				captured or
+				coroutine gives Option.none
+				assigned gives self.functionAssigned()
+				fieldAssigned or
+				tupleItem gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			end 'destination'
+		end 'held'
+	end 'heldInDestination'
+
+	// movedPlaceCode refuses to move a lent place: what a parameter lends is a borrow, and what a local does is a part of it.
+	function movedPlaceCode() returns String
+		return match lender 'lender'
+			parameterPart gives diag.errMoveOutOfBorrow.clone()
+			variable or
+			localField gives diag.errMoveOutOfField.clone()
+		end 'lender'
+	end 'movedPlaceCode'
+
+	// ownsTuple is whether the call that gives what is held in a tuple gives one that it owns, and lends none.
+	function ownsTuple() returns bool
+		return match held 'held'
+			cursor or
+			holder gives true
+			place or
+			view or
+			function or
+			mutatingFunction gives false
+		end 'held'
+	end 'ownsTuple'
+
+	// givesNamedPlace is whether the source gives the place that a name stands for, and not what a call lends alone.
+	function givesNamedPlace() returns bool
+		return match source 'source'
+			named or
+			tryReturningArgument gives true
+			tupleMember gives conflict != HeldConflict.ended
+			called or
+			calledOwner or
+			calledBorrower or
+			conditional or
+			matched or
+			tryFallback or
+			tryLeaving or
+			omittedDefault gives false
+		end 'source'
+	end 'givesNamedPlace'
+
+	// excepted is the refusal of the cells that three of their members refuse, or two that no function above asks of.
+	function excepted() returns Option with HeldAnswer
+		// Another call of a function value that changes its captures is a change of what the first call gave.
+		if self.mutatingMaker() and (destination == HeldDestination.assigned or destination == HeldDestination.fieldAssigned) then return Option.some(HeldAnswer.impossible(diag.errExclusivity))
+		return match held 'held'
+			place gives self.placeException()
+			// A lent try lends the cursor or the record itself, which is moved out of no borrow, and a var takes none that its
+			// statement makes again.
+			cursor or
+			holder gives self.lentRecordException() if source == HeldOrigin.tryReturningArgument else Option.none
+			view or
+			function gives Option.none
+			mutatingFunction gives self.lentMutating()
+		end 'held'
+	end 'excepted'
+
+	// ownerChanges is whether the function value that owns the array changes what it captured: one that does not is copied where it is
+	// moved, and no call changes it.
+	function ownerChanges() returns bool
+		return source == HeldOrigin.calledOwner and (conflict == HeldConflict.changed or conflict == HeldConflict.moved)
+	end 'ownerChanges'
+
+	// mutatingMaker is whether the function value that the source calls changes its captures: one that borrows a local does so
+	// only where it may.
+	function mutatingMaker() returns bool
+		return self.ownerChanges() or (self.source == HeldOrigin.calledBorrower and lender != HeldLender.parameterPart)
+	end 'mutatingMaker'
+
+	// lentMutating: a call of a function that returns borrowed lends a value that changes its captures to be read alone, and a
+	// call of it changes it.
+	function lentMutating() returns Option with HeldAnswer
+		return match source 'source'
+			called or
+			tryFallback or
+			tryReturningArgument or
+			tryLeaving gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable))
+			tupleMember gives match destination 'destination'
+				bound or
+				captured gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
+				assigned or
+				fieldAssigned or
+				tupleItem or
+				coroutine gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable))
+			end 'destination'
+			named or
+			calledOwner or
+			calledBorrower or
+			conditional or
+			matched or
+			omittedDefault gives Option.none
+		end 'source'
+	end 'lentMutating'
+
+	// placeException: a place is bound where a call lends it, and what a name stands for already is moved to no other name. A
+	// member of the tuple that the statement itself makes is bound to no name, and may be assigned where a lent place was.
+	function placeException() returns Option with HeldAnswer
+		if source != HeldOrigin.named and source != HeldOrigin.tupleMember then return Option.none
+		if conflict == HeldConflict.ended 'ofCall'
+			return match destination 'destination'
+				bound or
+				captured gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
+				assigned or
+				fieldAssigned or
+				tupleItem or
+				coroutine gives Option.none
+			end 'destination'
+		end 'ofCall'
+		return match destination 'destination'
+			bound or
+			captured gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
+			assigned or
+			fieldAssigned or
+			tupleItem gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
+			coroutine gives Option.none
+		end 'destination'
+	end 'placeException'
+
+	function lentRecordException() returns Option with HeldAnswer
+		return match destination 'destination'
+			bound or
+			captured or
+			coroutine gives Option.none
+			assigned gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+			fieldAssigned or
+			tupleItem gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
+		end 'destination'
+	end 'lentRecordException'
+
+	// functionAssigned: a var that a call lends a function value may be given another so lent, and one that owns its value none that
+	// borrows.
+	function functionAssigned() returns Option with HeldAnswer
+		return match source 'source'
+			called or
+			tryFallback or
+			tryReturningArgument or
+			tryLeaving gives Option.none
+			named or
+			calledOwner or
+			calledBorrower or
+			conditional or
+			matched or
+			tupleMember or
+			omittedDefault gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+		end 'source'
+	end 'functionAssigned'
+
+	// borrowsThroughBinding is whether the closure borrows its lender through a 'let' bound to what a call lends of it: a closure
+	// that does not mutate its captures takes over a local that it names, and borrows one that is itself a borrow.
+	function borrowsThroughBinding() returns bool
+		return held == HeldKind.function and lender != HeldLender.parameterPart
+	end 'borrowsThroughBinding'
+
+	// keeps is whether the rule accepts the conflict: a closure borrows the place that it names and not the value there, so a
+	// field may be given another value while it is only held. A coroutine takes over what the statement makes, and a borrowed
+	// result bound to what a lent try falls back to keeps it.
+	function keeps() returns bool
+		let toCoroutine = destination == HeldDestination.coroutine
+		let namesPart = self.isFunction() and lender != HeldLender.variable and not self.borrowsThroughBinding()
+		if namesPart and (conflict == HeldConflict.replaced or conflict == HeldConflict.changed) then return not toCoroutine
+		if conflict != HeldConflict.ended then return false
+		return match source 'source'
+			called or
+			calledOwner or
+			tryLeaving or
+			tupleMember or
+			omittedDefault gives toCoroutine
+			tryFallback gives held == HeldKind.place
+			tryReturningArgument gives held == HeldKind.place or toCoroutine
+			// An arm ends what it makes.
+			conditional or
+			matched gives false
+			named or
+			calledBorrower gives false
+		end 'source'
+	end 'keeps'
+
+	function isFunction() returns bool
+		return match held 'held'
+			function or
+			mutatingFunction gives true
+			place or
+			view or
+			cursor or
+			holder gives false
+		end 'held'
+	end 'isFunction'
+
+	// holdsForScope is whether a name that the source reads holds the lender for its scope, which refuses the conflict too.
+	function holdsForScope() returns bool
+		if self.borrowsThroughBinding() then return conflict != HeldConflict.ended
+		return match source 'source'
+			// A closure that a name holds keeps a whole variable that it reads from being replaced, and any part of one from being moved.
+			named gives (not self.isFunction() or lender == HeldLender.variable or conflict == HeldConflict.moved) and conflict != HeldConflict.ended
+			calledBorrower or
+			tupleMember gives not self.isFunction() and conflict != HeldConflict.ended
+			called or
+			calledOwner or
+			conditional or
+			matched or
+			tryFallback or
+			tryReturningArgument or
+			tryLeaving or
+			omittedDefault gives false
+		end 'source'
+	end 'holdsForScope'
+
+	// code is the one that the rule refuses the conflict of a written cell with. A new conflict or destination answers the rule
+	// that holds the lender there.
+	function code() returns String
+		return match conflict 'conflict'
+			ended gives self.endedCode()
+			replaced or
+			changed or
+			moved gives match destination 'destination'
+				bound or
+				assigned or
+				fieldAssigned or
+				tupleItem or
+				captured gives diag.errExclusivity.clone()
+				coroutine gives diag.errLentToCoroutine.clone()
+			end 'destination'
+		end 'conflict'
+	end 'code'
+
+	// endedCode: a member of a temporary that owns storage is moved out of it where it is kept by itself.
+	function endedCode() returns String
+		if source != HeldOrigin.tupleMember or not self.ownsTuple() then return diag.errBorrowEscapes.clone()
+		return match destination 'destination'
+			bound or
+			tupleItem or
+			captured gives diag.errMoveOutOfField.clone()
+			assigned or
+			fieldAssigned or
+			coroutine gives diag.errBorrowEscapes.clone()
+		end 'destination'
+	end 'endedCode'
+
+	// breaks is whether the read after the conflict finds freed or moved memory: a closure reads the place that it names as the
+	// change left it, and has read it when a coroutine that called it is under way. One that borrows through a binding reads what
+	// the binding was lent, which a change in place leaves where it lies.
+	function breaks() returns bool
+		if not self.isFunction() or destination == HeldDestination.coroutine or conflict == HeldConflict.moved then return true
+		return self.borrowsThroughBinding() and conflict == HeldConflict.replaced
+	end 'breaks'
+end 'HeldCell'
+
+typealias HeldCells = Array with HeldCell
+
+// tableSize is how many cells the table has.
+function tableSize() returns Count
+	return try HeldKind.allCases.count() * HeldOrigin.allCases.count() * HeldDestination.allCases.count() * HeldConflict.allCases.count() * HeldLender.allCases.count() otherwise panic("fuzz: more cells than a count holds")
+end 'tableSize'
+
+// cellAt is the cell at place in the one order of the table, the lender turning fastest.
+function cellAt(place Count) returns HeldCell
+	var rest = place
+	let lender = takeMember(rest, from: HeldLender.allCases)
+	let conflict = takeMember(rest, from: HeldConflict.allCases)
+	let destination = takeMember(rest, from: HeldDestination.allCases)
+	let source = takeMember(rest, from: HeldOrigin.allCases)
+	return HeldCell.make(takeMember(rest, from: HeldKind.allCases), source: source, destination: destination, conflict: conflict, lender: lender)
+end 'cellAt'
+
+// takeMember is the member of an axis that the last digit of rest names, which it takes off.
+function takeMember(mutates rest Count, from Array with T) uses T returns T where T implements Copyable
+	let at = try rest mod from.count() otherwise panic("fuzz: an axis of no member")
+	rest = try rest / from.count() otherwise panic("fuzz: an axis of no member")
+	return (try from.get(at) otherwise panic("fuzz: a place past its axis")).clone()
+end 'takeMember'
+
+function everyCell() returns HeldCells
+	var out = HeldCells.create(0)
+	for place in 0 upto tableSize() 'places'
+		out.push(cellAt(place))
+	end 'places'
+	return out
+end 'everyCell'
+
+// AnswerCount is how many cells have an answer, the impossible ones told apart by their code and the unwritable ones by their
+// reason.
+type AnswerCount
+	var answer as String
+	var cells as Count
+
+	static function make(consumes answer String, cells Count) returns AnswerCount
+		return AnswerCount{answer: answer, cells: cells}
+	end 'make'
+end 'AnswerCount'
+
+typealias AnswerCounts = Array with AnswerCount
+
+function answerCounts() returns AnswerCounts
+	var out = AnswerCounts.create(0)
+	for cell in everyCell() 'cells'
+		let label = cell.answer().label()
+		var found = false
+		for i in 0 upto out.count() 'answers'
+			let one = out.get(i)
+			if one.answer != label then continue 'answers'
+			out.set(i, value: AnswerCount.make(label.clone(), cells: table.successor(one.cells)))
+			found = true
+		end 'answers'
+		if not found then out.push(AnswerCount.make(label.clone(), cells: 1))
+	end 'cells'
+	return out
+end 'answerCounts'
+
+// HeldSort is a sort of cells that a program can write.
+enum HeldSort
+	written
+	impossible
+
+	function takes(answer HeldAnswer) returns bool
+		return match answer 'answer'
+			ruled(_) gives self == HeldSort.written
+			kept gives self == HeldSort.written
+			impossible(_) gives self == HeldSort.impossible
+			unwritable(_) gives false
+		end 'answer'
+	end 'takes'
+end 'HeldSort'
+
+function cellsOfSort(sort HeldSort) returns HeldCells
+	var out = HeldCells.create(0)
+	for cell in everyCell() 'cells'
+		if sort.takes(cell.answer()) then out.push(cell.clone())
+	end 'cells'
+	return out
+end 'cellsOfSort'
+
+// representativeCells are the first cell of the sort that each arm decides.
+function representativeCells(sort HeldSort) returns HeldCells
+	var out = HeldCells.create(0)
+	var arms = StringList.create(0)
+	for cell in cellsOfSort(sort) 'cells'
+		let arm = cell.decision().arm.clone()
+		if arms.contains(arm) then continue 'cells'
+		arms.push(arm)
+		out.push(cell.clone())
+	end 'cells'
+	return out
+end 'representativeCells'
+
+function commonDivisor(a Count, b Count) returns Count
+	var larger = a
+	var smaller = b
+	while smaller > 0 'reducing'
+		let rest = larger mod smaller
+		larger = smaller
+		smaller = rest
+	end 'reducing'
+	return larger
+end 'commonDivisor'
+
+// strideOf is the step by which the cells are taken: coprime to their number, so that every cell comes once before any comes
+// again, and near its golden section, so that the cells of a few seeds lie far from each other on every axis.
+function strideOf(count Count) returns Count
+	var stride = try (count * 618) / 1000 + 1 otherwise panic("fuzz: more cells than a count holds")
+	while commonDivisor(count, b: stride) != 1 'searching'
+		stride = table.successor(stride)
+	end 'searching'
+	return stride
+end 'strideOf'
+
+// cellInTurn is the cell of the sort that a turn takes: the first one from the turn's own place on. The turns of one round of the
+// table start at each of its places once, so a round takes every cell of the sort. It goes on by a step that sets it far from the places
+// of the turns beside it, which would take the same cell otherwise. Every seed asks, so nothing here walks the whole table.
+function cellInTurn(sort HeldSort, turn Count) returns HeldCell
+	let count = tableSize()
+	let stride = strideOf(count)
+	var place = steppedBy(try turn mod count otherwise panic("fuzz: a table of no cell"), stride: stride, count: count)
+	let step = steppedBy(stride, stride: stride, count: count)
+	for _ in 0 upto count 'places'
+		let cell = cellAt(place)
+		if sort.takes(cell.answer()) then return cell
+		place = try (place + step) mod count otherwise panic("fuzz: a place past its range")
+	end 'places'
+	panic("fuzz: the table has no {sort.name} cell")
+end 'cellInTurn'
+
+function steppedBy(turn Count, stride Count, count Count) returns Count
+	return try (turn * stride) mod count otherwise panic("fuzz: a turn past its range")
+end 'steppedBy'
+
+// HeldText writes a cell. calm writes the accepted neighbour, whose conflict meets a second lender, b, alike in every way.
+type HeldText
+	var cell as HeldCell
+	var helper as String
+	var calm as bool
+
+	static function make(cell HeldCell, helper String, calm bool) returns HeldText
+		return HeldText{cell: cell.clone(), helper: helper.clone(), calm: calm}
+	end 'make'
+
+	// lentToRun is whether the lenders are parameters of a function of the case.
+	function lentToRun() returns bool
+		return cell.lender == HeldLender.parameterPart
+	end 'lentToRun'
+
+	// inRow is whether each lender is a field of a record.
+	function inRow() returns bool
+		return match cell.lender 'lender'
+			variable gives false
+			parameterPart or
+			localField gives true
+		end 'lender'
+	end 'inRow'
+
+	function lender(name String) returns String
+		return "{name}.cells" if self.inRow() else name.clone()
+	end 'lender'
+
+	// heldType is the type of what is held, as a parameter takes it.
+	function heldType() returns String
+		return match cell.held 'held'
+			place gives "String"
+			view gives "ArrayView {kwWith} String"
+			cursor gives "ArrayIterator {kwWith} String"
+			holder gives "{helper}Holder"
+			function gives "Reader"
+			mutatingFunction gives "Doer"
+		end 'held'
+	end 'heldType'
+
+	// taken is a parameter that takes what is held to read it: a call of one that changes its captures changes it.
+	function taken(name String) returns String
+		let convention = match cell.held 'held'
+			place or
+			view or
+			cursor or
+			holder or
+			function gives ""
+			mutatingFunction gives "{kwMutates} "
+		end 'held'
+		return "{convention}{name} {self.heldType()}"
+	end 'taken'
+
+	// givenType is the type of the result of a call that makes it of its lender.
+	function givenType() returns String
+		if cell.held == HeldKind.place then return "{kwBorrowed} String"
+		return self.heldType()
+	end 'givenType'
+
+	// from is what is held, made of the lender.
+	function from(lender String) returns String
+		if cell.isFunction() then return "(({kwFunction}() {kwGives} {helper}Slow({lender})) {kwAs} {self.heldType()})"
+		return "{helper}Of({lender})"
+	end 'from'
+
+	// madeOf is what is held, made of the lender name.
+	function madeOf(name String) returns String
+		return self.from("p{name}" if cell.borrowsThroughBinding() else self.lender(name))
+	end 'madeOf'
+
+	// owner is a function value that owns an array made of the pick.
+	function owner() returns String
+		return "{helper}Keep(textsOf(pick))"
+	end 'owner'
+
+	// fresh is a new value of the lender's type.
+	function fresh() returns String
+		return self.owner() if cell.source == HeldOrigin.calledOwner else "textsOf(pick)"
+	end 'fresh'
+
+	// ends is whether the statement makes the lender: a case that is calm makes it before.
+	function ends() returns bool
+		return cell.conflict == HeldConflict.ended and not calm
+	end 'ends'
+
+	// met is the lender that the source is given.
+	function met(ends bool) returns String
+		if ends then return self.fresh()
+		return self.lender("a")
+	end 'met'
+
+	// takenFromName is whether a member of a tuple is taken from a name that holds the tuple. A member that the statement ends is
+	// taken from the call, and so is its neighbour's, but where the tuple owns storage: no member moves out of a temporary.
+	function takenFromName() returns bool
+		return cell.conflict != HeldConflict.ended or (calm and cell.ownsTuple())
+	end 'takenFromName'
+
+	// before are the statements that bind what the source names.
+	function before() returns StringList
+		var out = StringList.create(0)
+		if cell.borrowsThroughBinding() and cell.source != HeldOrigin.calledOwner 'lent'
+			out.push("{kwLet} pa = {helper}Borrow({self.lender("a")})")
+			out.push("{kwLet} pc = {helper}Borrow({self.lender("c")})")
+		end 'lent'
+		out.append(self.named())
+		return out
+	end 'before'
+
+	function named() returns StringList
+		let made = "{introducer(cell.held == HeldKind.mutatingFunction)} n = {self.madeOf("a")}"
+		let other = "{introducer(cell.held == HeldKind.mutatingFunction)} m = {self.madeOf("c")}"
+		let isFunction = cell.isFunction()
+		return match cell.source 'source'
+			named gives [made]
+			called gives [made] if isFunction else StringList.create(0)
+			calledBorrower gives ["{introducer(cell.mutatingMaker())} g = ({kwFunction}() {kwGives} {helper}Of({self.lender("a")})) {kwAs} {helper}Maker"]
+			tupleMember gives self.tupleBefore(made)
+			tryLeaving gives [made] if isFunction else StringList.create(0)
+			tryFallback gives [other] if isFunction else StringList.create(0)
+			tryReturningArgument gives [other]
+			calledOwner or
+			conditional or
+			matched or
+			omittedDefault gives StringList.create(0)
+		end 'source'
+	end 'named'
+
+	function tupleBefore(made String) returns StringList
+		if not self.takenFromName() then return StringList.create(0)
+		if cell.isFunction() then return [made.clone(), "{kwLet} t = {helper}Pair(n)"]
+		return ["{kwLet} t = {helper}Pair({self.lender("a")})"]
+	end 'tupleBefore'
+
+	// value is the source's expression, over a lender that its statement makes where ends.
+	function value(ends bool) returns StringList
+		let met = self.met(ends)
+		let given = self.from(met) if ends else self.madeOf("a")
+		let other = self.madeOf("c")
+		let isFunction = cell.isFunction()
+		return match cell.source 'source'
+			named gives ["n"]
+			called gives ["{helper}Lend(n)"] if isFunction else [given]
+			calledOwner gives ["{met}()"]
+			calledBorrower gives ["g()"]
+			conditional gives ["({given} {kwIf} formYes() {kwElse} {other})"]
+			matched gives matchOfArms("formYes()", label: "m", first: [given], after: [other])
+			tryFallback gives ["({kwTry} {helper}Item({helper}Pair(m), no: formYes()) {kwOtherwise} {given})"] if isFunction else ["({kwTry} {helper}Try({self.lender("c")}, no: formYes()) {kwOtherwise} {given})"]
+			tryReturningArgument gives ["({kwTry} {helper}Same(m, no: formYes()) {kwOtherwise} {helper}Lend({given}))"]
+			tryLeaving gives ["({kwTry} {helper}Same(n, no: formNo()) {kwOtherwise} {panicking("left")})"] if isFunction else ["({kwTry} {helper}Try({met}, no: formNo()) {kwOtherwise} {panicking("left")})"]
+			tupleMember gives ["t.0"] if self.takenFromName() else ["{helper}Pair({met}).0"]
+			omittedDefault gives ["{helper}By(1)"] if ends else ["{helper}By(1, a: {met})"]
+		end 'source'
+	end 'value'
+
+	// carried is a value that borrows what the source's does, which a var or a field must hold already to be given that.
+	function carried() returns StringList
+		// A cursor and a record move out of a name once.
+		if cell.source == HeldOrigin.named or (cell.source == HeldOrigin.tupleMember and (cell.held != HeldKind.view or cell.conflict == HeldConflict.ended)) then return [self.madeOf("a")]
+		return self.value(false)
+	end 'carried'
+
+	function read(name String) returns String
+		return printed("{helper}Read({name})")
+	end 'read'
+
+	// keeping are the statements that put the value in its destination, and reading those that read it there.
+	function keeping() returns StringList
+		let value = self.value(self.ends())
+		let called = cell.held == HeldKind.mutatingFunction
+		return match cell.destination 'destination'
+			bound gives spliced("{introducer(called)} r = ", lines: value, after: "")
+			assigned gives joined(joined(spliced("{kwVar} r = ", lines: self.carried(), after: ""), after: [self.read("r")]), after: spliced("r = ", lines: value, after: ""))
+			fieldAssigned gives joined(joined(spliced("{kwVar} h = {helper}Slot.make(", lines: self.carried(), after: ")"), after: [self.read("h.item")]), after: spliced("h.item = ", lines: value, after: ""))
+			tupleItem gives spliced("{introducer(called)} h = (", lines: value, after: ", 1 {kwAs} Tag)")
+			captured gives self.capturing(value)
+			coroutine gives joined(spliced("{kwLet} q = {kwAsync} {helper}Read(", lines: value, after: ")"), after: ["sleep(1)"])
+		end 'destination'
+	end 'keeping'
+
+	// capturing binds the value and a closure that reads it: a value that holds a borrow is borrowed by a closure that may change
+	// what it captured, and moves into no other.
+	function capturing(value StringList) returns StringList
+		let borrowed = match cell.held 'held'
+			place or
+			function gives true
+			view or
+			cursor or
+			holder or
+			mutatingFunction gives false
+		end 'held'
+		var out = spliced("{introducer(not borrowed)} r = ", lines: value, after: "")
+		out.push("{introducer(not borrowed)} k = ({kwFunction}() {kwGives} {helper}Read(r)) {kwAs} {"Reader" if borrowed else "Doer"}")
+		return out
+	end 'capturing'
+
+	function reading() returns String
+		return match cell.destination 'destination'
+			bound or
+			assigned gives self.read("r")
+			fieldAssigned gives self.read("h.item")
+			tupleItem gives self.read("h.0")
+			captured gives printed("k()")
+			coroutine gives printed("{kwAwait} q")
+		end 'destination'
+	end 'reading'
+
+	// changing is the statement that the lender meets, or none where the statement of the value ends it.
+	function changing() returns StringList
+		let place = self.lender("b" if calm else "a")
+		return match cell.conflict 'conflict'
+			replaced gives ["{place} = {self.fresh()}"]
+			changed gives ["_ = {place}()"] if cell.source == HeldOrigin.calledOwner else ["{place}.clear()"]
+			moved gives ["{helper}End({place})"]
+			ended gives StringList.create(0)
+		end 'conflict'
+	end 'changing'
+
+	// lines are the statements of the case over the lenders a, b and c.
+	function lines() returns StringList
+		var out = self.before()
+		out.append(self.keeping())
+		out.append(self.changing())
+		out.push(self.reading())
+		return out
+	end 'lines'
+
+	function lentType() returns String
+		return "{helper}Maker" if cell.source == HeldOrigin.calledOwner else "Texts"
+	end 'lentType'
+
+	// ownerType is the type of what holds the lender: the record it is a field of, or itself.
+	function ownerType() returns String
+		return "{helper}Row" if self.inRow() else self.lentType()
+	end 'ownerType'
+
+	function body() returns StringList
+		var out = StringList.create(0)
+		for name in ["a", "b", "c"] 'lenders'
+			let held = "{helper}Row.make({self.fresh()})" if self.inRow() else self.fresh()
+			out.push("{introducer(name != "c")} {name} = {held}")
+		end 'lenders'
+		if self.lentToRun() 'run'
+			out.push("{helper}Run(a, b: b, c: c, pick: pick)")
+			return out
+		end 'run'
+		out.append(self.lines())
+		return out
+	end 'body'
+
+	// making is the body of a function that makes what is held of the array it is lent.
+	function making() returns String
+		let item = tried("a.get(0)", fallback: panicking("empty"))
+		return match cell.held 'held'
+			place gives item
+			view gives slice("a", count: 1)
+			cursor gives tried("a.createIterator()", fallback: panicking("empty"))
+			holder gives "{helper}Holder.make({slice("a", count: 1)})"
+			function or
+			mutatingFunction gives self.from("a")
+		end 'held'
+	end 'making'
+
+	// readingBody reads what a parameter v holds, across a wait in which another strand may change what it borrows.
+	function readingBody() returns StringList
+		let first = match cell.held 'held'
+			place gives "v"
+			view gives tried("v.get(0)", fallback: panicking("empty"))
+			cursor gives "v.current()"
+			holder gives tried("v.view.get(0)", fallback: panicking("empty"))
+			function or
+			mutatingFunction gives "v()"
+		end 'held'
+		if cell.isFunction() then return ["{kwReturn} {first}"]
+		return ["sleep(2)", "{kwReturn} digestText({first})"]
+	end 'readingBody'
+
+	// helpers are the declarations that the case's lines name, in an order that is the same for every cell.
+	function helpers() returns Blocks
+		let held = self.heldType()
+		let given = self.givenType()
+		let maker = "{helper}Maker"
+		let isFunction = cell.isFunction()
+		let lent = self.lentType()
+		let mutating = " {kwMutates} {kwCaptures}" if cell.mutatingMaker() else ""
+		var all = Blocks.create(0)
+		if cell.held == HeldKind.holder then all.push(fieldRecord("{helper}Holder", field: "view", kind: "ArrayView {kwWith} String"))
+		if isFunction then all.push(block("{kwFunction} {helper}Slow(a Texts) {kwReturns} Tag", label: "{helper}Slow", body: ["{kwLet} v = ({tried("a.get(0)", fallback: quoted("emptied"))}).trim()", "sleep(2)", "{kwReturn} digestText(v)"]))
+		if cell.borrowsThroughBinding() then all.push(block("{kwFunction} {helper}Borrow(v Texts) {kwReturns} {kwBorrowed} Texts", label: "{helper}Borrow", body: ["{kwReturn} v"]))
+		all.push(block("{kwFunction} {helper}Of(a Texts) {kwReturns} {given}", label: "{helper}Of", body: ["{kwReturn} {self.making()}"]))
+		all.push(block("{kwFunction} {helper}Read({self.taken("v")}) {kwReturns} Tag", label: "{helper}Read", body: self.readingBody()))
+		all.push(block("{kwFunction} {helper}Lend(v {held}) {kwReturns} {kwBorrowed} {held}", label: "{helper}Lend", body: ["{kwReturn} v"]))
+		all.push(block("{kwFunction} {helper}Same(v {held}, no bool) {kwReturns} {kwBorrowed} {held} {kwThrows} Boom", label: "{helper}Same", body: ["{kwIf} no {kwThen} {kwThrow} Boom.bang", "{kwReturn} v"]))
+		all.push(block("{kwFunction} {helper}Try(a Texts, no bool) {kwReturns} {given} {kwThrows} Boom", label: "{helper}Try", body: ["{kwIf} no {kwThen} {kwThrow} Boom.bang", "{kwReturn} {helper}Of(a)"]))
+		// No function makes a function value of an array it is lent (E3925), so the one tried for its source lends it out of a tuple.
+		all.push(block("{kwFunction} {helper}Item(t ({held}, Tag), no bool) {kwReturns} {kwBorrowed} {held} {kwThrows} Boom", label: "{helper}Item", body: ["{kwIf} no {kwThen} {kwThrow} Boom.bang", "{kwReturn} t.0"]))
+		all.push(self.pair())
+		all.push(["{kwTypealias} {maker} = {kwFunction}() {kwReturns} {held}{mutating}"])
+		if cell.ownerChanges() then all.push(block("{kwFunction} {helper}Again({kwMutates} a Texts) {kwReturns} {held}", label: "{helper}Again", body: ["a = textsOf(7)", "{kwReturn} {helper}Of(a)"]))
+		all.push(self.keep(maker))
+		all.push(block("{kwFunction} {helper}By(n Tag, a Texts = textsOf(5)) {kwReturns} {given}", label: "{helper}By", body: ["{kwReturn} {helper}Of(a)"]))
+		all.push(fieldRecord("{helper}Slot", field: "item", kind: held))
+		if self.inRow() then all.push(fieldRecord("{helper}Row", field: "cells", kind: lent))
+		// The lender that is moved is the field itself, but for a parameter's, which is refused.
+		all.push(block("{kwFunction} {helper}End({kwConsumes} gone {lent})", label: "{helper}End", body: ["{kwLet} last = gone"]))
+		if self.lentToRun() then all.push(block("{kwFunction} {helper}Run({kwMutates} a {self.ownerType()}, {kwMutates} b {self.ownerType()}, c {self.ownerType()}, pick Tag)", label: "{helper}Run", body: self.lines()))
+		return namedBlocks(all, by: self.body())
+	end 'helpers'
+
+	// pair gives what is held as a member of a tuple beside a number: a view and a place in a tuple that is lent, and what no lent
+	// tuple holds, as it owns storage, in one that the function makes.
+	function pair() returns StringList
+		let name = "{helper}Pair"
+		let held = self.heldType()
+		return match cell.held 'held'
+			place or
+			view gives block("{kwFunction} {name}(a Texts) {kwReturns} {kwBorrowed} ({held}, Tag)", label: name, body: ["{kwReturn} ({self.making()}, 1)"])
+			cursor or
+			holder gives block("{kwFunction} {name}(a Texts) {kwReturns} ({held}, Tag)", label: name, body: ["{kwReturn} ({self.making()}, 1)"])
+			function or
+			mutatingFunction gives block("{kwFunction} {name}(f {held}) {kwReturns} {kwBorrowed} ({held}, Tag)", label: name, body: ["{kwReturn} (f, 1)"])
+		end 'held'
+	end 'pair'
+
+	// keep gives a function value that owns the array, and gives what is held of it. One that changes its array in each call owns it
+	// through a let.
+	function keep(maker String) returns StringList
+		let name = "{helper}Keep"
+		if cell.ownerChanges() then return block("{kwFunction} {name}({kwConsumes} a Texts) {kwReturns} {maker}", label: name, body: ["{kwLet} own = a", "{kwReturn} {kwFunction}() {kwGives} {helper}Again(own)"])
+		return block("{kwFunction} {name}({kwConsumes} a Texts) {kwReturns} {maker}", label: name, body: ["{kwReturn} {kwFunction}() {kwGives} {helper}Of(a)"])
+	end 'keep'
+end 'HeldText'
+
+// fieldRecord is a record of one field that its make takes.
+function fieldRecord(name String, field String, kind String) returns StringList
+	var body = ["{kwExport} {kwVar} {field} {kwAs} {kind}", ""]
+	body.append(block("{kwStatic} {kwFunction} make({kwConsumes} {field} {kind}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("{field}: {field}")}"]))
+	return block("{kwType} {name}", label: name, body: body)
+end 'fieldRecord'
+
+// declaredName is the name that the declaration of a block declares.
+function declaredName(declaration StringList) returns String
+	let words = (try declaration.get(0) otherwise panic("fuzz: a declaration of no line")).split(" ")
+	let named = try words.get(1) otherwise panic("fuzz: a declaration of no name")
+	let parts = named.split("(")
+	return (try parts.get(0) otherwise panic("fuzz: a declaration of no name")).clone()
+end 'declaredName'
+
+// namedBlocks are the declarations of all that body names, itself or through others of them, in their order.
+function namedBlocks(all Blocks, by StringList) returns Blocks
+	var text = by.joined(separator: "\n")
+	var out = Blocks.create(0)
+	for at in 0 upto all.count() 'backwards'
+		let declaration = try all.get(all.count() - at - 1) otherwise panic("fuzz: a block past its list")
+		if not containsText(text, needle: declaredName(declaration)) then continue 'backwards'
+		text = "{text}\n{declaration.joined(separator: "\n")}"
+		out.insert(0, value: declaration.clone())
+	end 'backwards'
+	return out
+end 'namedBlocks'
+
+// meetingCodes are those that a text whose forms do not go together may get beside the one meant, which the lane asks for
+// apart: the text breaks what the conflict is ruled by too.
+function meetingCodes() returns StringList
+	return [diag.errExclusivity.clone(), diag.errLentToCoroutine.clone(), diag.errMoveOutOfBorrow.clone(), diag.errUseAfterMove.clone()]
+end 'meetingCodes'
+
+// heldFormCase writes the cell of d. The rule refuses the conflict with the lender of what is held while that is read after it,
+// whatever the check says. Calmed, the conflict meets another lender. A cell that is impossible has no accepted neighbour, so a
+// calmed case of one is a case of nothing, unless d asks for the neighbour, which is refused as the case is.
+function heldFormCase(d CaseDraw, helper String, calm bool) returns CaseText
+	let answer = d.cell.answer()
+	let written = HeldText.make(d.cell, helper: helper, calm: calm)
+	let nothing = calm and not d.neighbour and HeldSort.impossible.takes(answer)
+	var out = CaseText.make([printed("pick")] if nothing else written.body(), facts: d.cell.text())
+	if not nothing then out.helpers = written.helpers()
+	out.refusedText = HeldSort.impossible.takes(answer)
+	if out.refusedText then out.also = meetingCodes()
+	if d.cell.destination == HeldDestination.coroutine and d.cell.holdsForScope() then out.also = [diag.errExclusivity.clone()]
+	match answer 'answer'
+		ruled(code) then out.judged(true, broken: d.cell.breaks(), code: code, shown: movedKinds() if d.cell.conflict == HeldConflict.moved else holderKinds())
+		kept then out.judged(false, broken: false, code: diag.errBorrowEscapes, shown: holderKinds())
+		impossible(code) then out.judged(true, broken: false, code: code, shown: holderKinds())
+		unwritable(reason) then panic("fuzz: {d.cell.text()}: {reason.rawValue}")
+	end 'answer'
+	return out
+end 'heldFormCase'

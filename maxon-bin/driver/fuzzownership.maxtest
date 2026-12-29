@@ -143,3 +143,52 @@ test 'the ownership lane fails two forms of a program that get other codes for a
 	if outputDifference(direct, second: direct, forms: forms).isSome() then panic("fuzz: one output in both forms is a difference")
 	waitsFaultSays("an output that differs", fault: outputDifference(direct, second: awaited, forms: forms), fragment: "at line 2 the direct form prints 'two' where the awaited one prints 'three'")
 end 'the ownership lane fails two forms of a program that get other codes for a case or print other lines'
+
+// cellFaults are what the check of a program of cells says against what each states: an error that its cell does not carry or
+// that no cell owns, or a cell that is to be refused and gets no error of its code.
+function cellFaults(impossible bool, calm bool, pick fuzz.HeldPick) returns String
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.ownership
+	let program = fuzz.generateHeldCells(impossible, calm: calm, pick: pick, library: checkoutLibrary(options))
+	let checked = unitsRun(options, source: program.source, runs: false)
+	var said = ast.StringList.create(0)
+	codesSaid(checked, cases: program.cases, said: said)
+	var text = ""
+	var refused = project.CountList.create(0)
+	for (i, code) in checked.rejectedCodes.enumerated() 'errors'
+		let line = try checked.rejectedLines.get(i) otherwise panic("fuzz: an error with no line")
+		let at = unitAt(program.cases, line: line)
+		if not at.isSome() 'outside'
+			text = "{text}\n{code} at line {line}, of no cell"
+			continue 'errors'
+		end 'outside'
+		let unit = try program.cases.get(at.unwrap()) otherwise panic("fuzz: no case at its place")
+		refused.push(unit.unitNumber())
+		let accepted = not impossible and (calm or not unit.refused())
+		if accepted or not unit.expects(code) then text = "{text}\n{code} at line {line}: {unit.text()}"
+	end 'errors'
+	for unit in program.cases 'cases'
+		let expected = impossible or (unit.refused() and not calm)
+		let got = said.contains(codeOfCase(unit.unitNumber(), code: unit.expectedCode())) if impossible else refused.contains(unit.unitNumber())
+		if expected and not got then text = "{text}\nnot refused with {unit.expectedCode()}: {unit.text()}"
+	end 'cases'
+	process.ended()
+	if text == "" then return text
+	return "{program.cases.count()} cells, impossible {impossible}, calm {calm}:{text}"
+end 'cellFaults'
+
+// neighbourFaults are the cellFaults of the cells of a sort, as they are and calmed.
+function neighbourFaults(impossible bool, pick fuzz.HeldPick) returns String
+	return "{cellFaults(impossible, calm: false, pick: pick)}{cellFaults(impossible, calm: true, pick: pick)}"
+end 'neighbourFaults'
+
+test 'a cell of each arm of the table of forms that is impossible is refused with its code whatever becomes of its lender'
+	let faults = neighbourFaults(true, pick: fuzz.HeldPick.arms)
+	if faults != "" then panic("fuzz: {faults}")
+end 'a cell of each arm of the table of forms that is impossible is refused with its code whatever becomes of its lender'
+
+test 'a written cell of each arm of the table of forms is refused with its code or accepted, and accepted calmed'
+	let faults = neighbourFaults(false, pick: fuzz.HeldPick.arms)
+	if faults != "" then panic("fuzz: {faults}")
+end 'a written cell of each arm of the table of forms is refused with its code or accepted, and accepted calmed'
