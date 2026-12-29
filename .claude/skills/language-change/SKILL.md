@@ -89,6 +89,10 @@ choosing a spelling, rule or message, see how maxon does it, and follow maxon un
   (`maxon-bin/fuzz/keywords.maxon`), so a rename edits that constant.
 - Anything else that builds Maxon in strings (the self tests, the generators' tests over tiny grammars): grep for
   the old form; the tests catch what grep misses.
+- **A new form that holds or borrows a value fills its row in the tables of forms** (`maxon-bin/fuzz/heldforms.maxon`,
+  `collectionforms.maxon`, `functionforms.maxon`): a new kind of expression, a new place that keeps a value, a new way to end
+  or change one, a collection that lends. The build or a test stops where a match has no answer for it; answer each cell by
+  what `docs/SUBSET.md` says, never by what the check does today.
 
 ## 5. The converter
 

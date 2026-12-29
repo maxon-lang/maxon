@@ -343,9 +343,11 @@ Main's last decided CI verdict (the newest commit of main whose status `ci/main-
 - **A bug in what a program does is a gap in the oracles too.** For a wrong value, a memory error, a leak, a hang or a
   race that the compiler let through, run the failing program under `maxon interp` with the fix undone. If the
   interpreter reports it, no program had the shape: the fix's test is one, and `fuzz` gets the shape, shown by a run of its
-  lane that finds the hole with the fix undone. A shape that no generator can hold is named in the commit message with the
-  reason. If it stays silent, teach it to see the class in the same change, with a test that is red under `interp`
-  before the fix. What it cannot see by design (the optimizer's and the backend's work, the machine) goes to `--sanitize`
+  lane that finds the hole with the fix undone. A mended hole of the ownership rules fills its row in the tables of forms
+  (`maxon-bin/fuzz/heldforms.maxon`), and those of its neighbours, the cells that differ from it in one member. A shape that no
+  generator can hold is named in the commit message with the reason. If it stays silent, teach it to see the class in the
+  same change, with a test that is red under `interp` before the fix. What it cannot see by design (the optimizer's and the
+  backend's work, the machine) goes to `--sanitize`
   or `--verify-ir` the same way. The commit message says in one line which oracle sees the bug now. An oracle's change
   larger than the fix is a finding of its own, filed with the program.
 - **A test holds on every system it is for and under any load**: it checks order, counts and grid, never how late a wake is.
