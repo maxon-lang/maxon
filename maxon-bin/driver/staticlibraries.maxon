@@ -168,14 +168,16 @@ function packageLeft(path String, declaring String, home ast.Home) returns Optio
 end 'packageLeft'
 
 // staticLibrariesOf reads the static libraries that the foreign types of the modules reached name, and has each type's made a
-// part. errs takes what is wrong with them, each at the library's name in its type's clause.
-function staticLibrariesOf(c Compile, p ast.Project, reached ReachedModules, mutates errs diag.ErrorList) returns StaticLibraries
+// part, which a compile that links a program keeps where nothing refused it (refused): a type that the check refused has no key to
+// name its part by. errs takes what is wrong with the libraries, each at the library's name in its type's clause.
+function staticLibrariesOf(c Compile, p ast.Project, reached ReachedModules, refused bool, mutates errs diag.ErrorList) returns StaticLibraries
 	if c.options.declarationsOnly or not ast.takesForeignTypes(c.options.target) then return StaticLibraries.none()
 	var files = StaticLibraryFiles.make(c.taker.rechecks())
+	let keeps = linksProgram(c.goal) and not refused
 	for m in 0 upto p.moduleCount() 'modules'
 		if not isReached(reached, m: m) then continue 'modules'
 		for ref in libraryTypesOf(p, m: m) 'types'
-			readForeignType(c, p: p, ref: ref, td: ast.moduleDecl(p, ref: ref).record().unwrap(), files: files, errs: errs)
+			readForeignType(c, p: p, ref: ref, td: ast.moduleDecl(p, ref: ref).record().unwrap(), keeps: keeps, files: files, errs: errs)
 		end 'types'
 	end 'modules'
 	return exchange(files.found, value: StaticLibraries.none())
@@ -183,7 +185,7 @@ end 'staticLibrariesOf'
 
 // readForeignType makes the part of the foreign type td, which names a static library, and nothing of one that names none. A
 // clause that the check refuses names nothing here.
-function readForeignType(c Compile, p ast.Project, ref ast.DeclRef, td ast.TypeDecl, mutates files StaticLibraryFiles, mutates errs diag.ErrorList)
+function readForeignType(c Compile, p ast.Project, ref ast.DeclRef, td ast.TypeDecl, keeps bool, mutates files StaticLibraryFiles, mutates errs diag.ErrorList)
 	let m = ast.modIndex(ref.module)
 	let clause = ast.foreignLibraries(p, ms: ast.ModuleState.idle(ref.module), module: ref.module, td: td)
 	if not clause.isSome() then return
@@ -214,7 +216,7 @@ function readForeignType(c Compile, p ast.Project, ref ast.DeclRef, td ast.TypeD
 	let part = objects.foreignPartOf(functions, archives: archives, opensLibraries: opensLibraries, support: files.supportFile(p.home, name: foreignSupportArchive(c.options.target)), systemNames: files.supportFile(p.home, name: foreignSystemNames(c.options.target)), platform: c.options.target)
 	var others = objects.OtherTargetLibraries.create(0)
 	match consumes part 'part'
-		laid(layout) then keepPart(c, clause: PartClause.make(foreignKeyOf(p, ref: ref), module: ref.module, names: names, places: places.clone()), layout: layout, found: files.found)
+		laid(layout) then keepPart(keeps, p: p, ref: ref, names: names, places: places.clone(), layout: layout, found: files.found)
 		refused(findings, another) then others = refusedOthers(errs, p: p, module: ref.module, findings: findings, places: places, others: another)
 	end 'part'
 	judgeLibraries(p, module: ref.module, places: places, identities: identities, others: others, judged: files.found.judged)
@@ -240,11 +242,13 @@ function judgeLibraries(p ast.Project, module diag.ModuleID, places LibraryPlace
 	end 'libraries'
 end 'judgeLibraries'
 
-// keepPart keeps a part for the link, which a compile that ends before it has no use of.
-function keepPart(c Compile, consumes clause PartClause, consumes layout objects.PartLayout, mutates found StaticLibraries)
-	if not linksProgram(c.goal) then return
-	found.parts.push(backend.ForeignPart.make(clause.owner.clone(), layout: layout))
-	found.clauses.push(clause)
+// keepPart keeps the part of the foreign type at ref for the link, where the compile keeps one (staticLibrariesOf). The type is
+// asked for its key only then.
+function keepPart(keeps bool, p ast.Project, ref ast.DeclRef, consumes names ast.StringList, consumes places LibraryPlaces, consumes layout objects.PartLayout, mutates found StaticLibraries)
+	if not keeps then return
+	let owner = foreignKeyOf(p, ref: ref)
+	found.parts.push(backend.ForeignPart.make(owner.clone(), layout: layout))
+	found.clauses.push(PartClause.make(owner, module: ref.module, names: names, places: places))
 end 'keepPart'
 
 // pushRefusedPart reports, at the libraries of its type, a part that the link could not place in the image.

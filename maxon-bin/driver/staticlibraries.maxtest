@@ -24,10 +24,15 @@ test 'a static library that changes while a compile holds it is linked as it was
 	made.ended()
 end 'a static library that changes while a compile holds it is linked as it was read, and the compile knows that it moved'
 
-// staticProgram is a program whose foreign type names a static library, where written is the text of its String literal, and
-// declares the function of C called declared.
+// staticType is a foreign type that names a static library, where written is the text of its String literal, and declares the
+// function of C called declared.
+function staticType(written String, declared String) returns String
+	return "foreign type Strings has library \"{written}\"\n\tforeign function {declared}(k CInt) returns CInt\nend 'Strings'\n"
+end 'staticType'
+
+// staticProgram is a program of staticType.
 function staticProgram(written String, declared String) returns String
-	return "foreign type Strings has library \"{written}\"\n\tforeign function {declared}(k CInt) returns CInt\nend 'Strings'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+	return "{staticType(written, declared: declared)}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 end 'staticProgram'
 
 // staticErrors are the errors of a check for target of staticProgram, in a directory of its own for use, which holds the
@@ -106,6 +111,23 @@ test 'a name of a static library leads where its target says, on a Windows host 
 		Expect.equal(placeWord("C:x.lib", system: windows, hostSystem: host), expected: "nowhere")
 	end 'hosts'
 end 'a name of a static library leads where its target says, on a Windows host as on another'
+
+// A type declared twice has none of the members that the compiler supplies, and so nothing for a part to be kept under, by a
+// compile that goes on past the refusal: a lint's, and that of a build with the lint's rules.
+test 'a foreign type with a static library that is declared twice is refused on every target, and no part of it is kept'
+	let linuxArm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	let refused = "E3006 duplicate definition of 'Strings' — already declared as `type Strings`"
+	for (target, fixture, declared) in [(ast.Target.windowsX64(), "glue_md.lib", "glue_sort"), (ast.Target.linuxX64(), "elf/x64/strings.a", "strings_sum_gcc"), (linuxArm64, "elf/arm64/strings.a", "strings_sum_gcc"), (macos, "macho/glue.a", "glue_sort")] 'targets'
+		for goal in [Goal.linted, Goal.executable] 'goals'
+			var made = TestDirectory.make("static-libraries", of: "declared-twice")
+			writeLibrary(FilePath.joinedSpelling(made.path, name: "glue.lib"), content: fileBytes("{partFixtureDirectory}/{fixture}"))
+			writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: staticProgram("glue.lib", declared: declared))
+			writeTestFile(FilePath.joinedSpelling(made.path, name: "second{sourceExtension}"), text: staticType("glue.lib", declared: declared))
+			table.assertEqStr(errorsIn(made, target: target, goal: goal, tier: diag.CodeTier.lint), expected: refused, label: "{target.name()}")
+		end 'goals'
+	end 'targets'
+end 'a foreign type with a static library that is declared twice is refused on every target, and no part of it is kept'
 
 function writeLibrary(path String, content ByteArray)
 	try File.writeBinary(try FilePath.from(path) otherwise panic("{path} is not a path"), content: content) otherwise panic("{path} cannot be written")
