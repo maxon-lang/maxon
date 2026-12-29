@@ -1,0 +1,34 @@
+// A `return` in a closure that names no result is held to what the closure's value gives. While that value has an error, as in
+// the middle of an edit, or never comes, no result is known, and the names in the `return` are answered all the same.
+let UnresultedReturns = "typealias Percent = int(0 to 100)\n\nenum Bad implements Error\n\tworse\nend 'Bad'\n\nfunction num(ok bool) returns Percent throws Bad\n\tif not ok then throw Bad.worse\n\treturn 7\nend 'num'\n\nfunction main() returns ExitCode\n\tlet alpha = 5 as Percent\n\tlet f = function() gives (try num(false) otherwise return alpha) + missing\n\tlet g = function() gives panic(\"\{try num(false) otherwise return alpha\}\")\n\treturn 0\nend 'main'\n"
+
+let AlphaLine = 12
+
+let ErroneousValueLine = 13
+
+let NeverLine = 14
+
+function alphaReferences(mutates client LspClient) returns String throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: UnresultedReturns)
+	return try client.references(TestDocumentUri, line: AlphaLine, character: 5)
+end 'alphaReferences'
+
+test 'a name in a return is hovered where the value of its closure has an error or never comes'
+	_ = try expectHoverOnWord(UnresultedReturns, line: ErroneousValueLine, word: "alpha", needle: "Percent")
+	_ = try expectHoverOnWord(UnresultedReturns, line: NeverLine, word: "alpha", needle: "Percent")
+end 'a name in a return is hovered where the value of its closure has an error or never comes'
+
+test 'a name in a return is a reference where the value of its closure has an error or never comes'
+	var client = LspClient.start()
+	let found = try alphaReferences(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "reading the references of a name that a return in a closure reads")
+		return
+	end 'failed'
+	client.release()
+	let erroneous = columnOn(UnresultedReturns, line: ErroneousValueLine, word: "alpha")
+	let never = columnOn(UnresultedReturns, line: NeverLine, word: "alpha")
+	try Expect.contains(found, needle: "{ErroneousValueLine}:{erroneous}-", message: "the return in the closure whose value has an error reads `alpha`")
+	try Expect.contains(found, needle: "{NeverLine}:{never}-", message: "the return in the closure whose value never comes reads `alpha`")
+end 'a name in a return is a reference where the value of its closure has an error or never comes'

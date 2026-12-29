@@ -1830,8 +1830,8 @@
   may change (`E2013`), so a borrowing parameter of such a type is declared `mutates`.
 - An inferred closure result widens bare numbers to the unnamed type of their family, including inside tuples,
   arrays and maps (see "Function values" in SUBSET.md). To keep a numeric alias, give the closure a result type
-  or write it where a function type is expected. A `return` inside the closure's expression is held to that result (`E3005`),
-  where maxon takes a value of any type there.
+  or write it where a function type is expected. A `return` inside the closure's expression is held to that result (`E3005`,
+  or `E3057` for a number that may not fit), where maxon takes a value of any type there.
 - Floats (see "Floats" in SUBSET.md) have no interval analysis: an operation over a float that is not a constant gives `FullRangeFloat`,
   where maxon carries the interval of its operands, so a value maxon proves fits a narrower float alias needs `try ... as`
   here. A float `as` and a `return` to a narrower float alias that may not fit fail with `ArithmeticError.overflow` (a NaN

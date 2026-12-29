@@ -2354,7 +2354,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/linear-types/a-closure-that-builds-a-linear-value-cannot-fill-a-mapped-array.maxon:24:41: Cannot return 'Resp' from function declared to return 'Code'
+error E3005: specs/linear-types/a-closure-that-builds-a-linear-value-cannot-fill-a-mapped-array.maxon:24:41: Cannot return 'Resp' from closure whose result is 'Code'
 ```
 
 <!-- test: a-linear-value-passes-through-a-generic-function-that-consumes-it -->

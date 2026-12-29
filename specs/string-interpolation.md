@@ -2454,6 +2454,45 @@ end 'main'
 [Pt(7)]
 ```
 
+### A name may end the expression after a `return`
+
+The end of the interpolation ends the expression, so a value of one word is read there as at the end of a line: the name after
+a `return` is what it returns, also where the name is a word of the language.
+
+<!-- test: interp-ends-after-a-returned-name -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function word(ok bool) returns String throws Bad
+	if not ok then throw Bad.worse
+	return "word".clone()
+end 'word'
+
+function returned(consumes a String) returns String
+	return "{try word(false) otherwise return a}"
+end 'returned'
+
+function keyword(consumes from String) returns String
+	return "{try word(false) otherwise return from}"
+end 'keyword'
+
+function closed(consumes a String) returns String
+	let f = function() gives "{try word(false) otherwise return a.clone()}{try word(false) otherwise return "none"}"
+	return f()
+end 'closed'
+
+function main() returns ExitCode
+	let from = 3
+	print("{returned("one")} {keyword("two")} {closed("three")} {from:03d} {from}\n")
+	return 0
+end 'main'
+```
+```stdout
+one two three 003 3
+```
+
 ### The expression boundary is exact around a format specifier
 
 The `:` that opens a format specifier is the one place a token legitimately follows the expression,

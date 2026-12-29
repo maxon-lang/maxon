@@ -19,10 +19,13 @@ release's version as its heading when the release is cut.
 #### Closures
 
 - A `return` inside a closure that writes no `returns` (in a `try`'s `otherwise`, or in its handler block) gives a value of
-  the type that the closure's expression gives, as in a function that writes that type. A value of another type, or one
-  outside that type's range, is `E3005` at the `return`, where 0.7.0 compiled it and returned the value as it stood. A
-  closure whose expression never comes (a `panic`) and that returns from inside it is `E2015`.
-  Fix: return a value of the closure's result, or write the result: `function() returns T gives …`.
+  the type that the closure's expression gives, as in a function that writes that type. A value of another type, or a
+  constant outside that type's range, is `E3005` at the `return`, and a number that may be outside it is `E3057`, where
+  0.7.0 compiled each and returned the value as it stood. A closure whose expression never comes (a `panic`) and that
+  returns from inside it is `E2015`.
+  Fix: return a value of the closure's result, or write the result: `function() returns T gives …`. Narrow a number that
+  may not fit: `otherwise return try n as Percent otherwise 100`. A closure whose expression never comes and that returns
+  no value is written for a function type that returns nothing: `(function() gives …) as Action`.
 
 #### Float conversion
 

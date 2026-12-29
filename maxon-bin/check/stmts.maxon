@@ -1865,7 +1865,7 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		refuseDeferredReturn(c, p: p, ms: ms, s: s, errs: errs)
 		return
 	end 'deferred'
-	if awaitsResult(c) then return
+	if awaitsResult(c, p: p, ms: ms, value: value, errs: errs) then return
 	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
 	if ret == ast.noType 'inferred'
 		if not c.inClosure or value == 0 then panic("check: a closure's return checked before its result is known")
@@ -1875,10 +1875,7 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
 	if ret == p.builtins.voidTy 'void'
 		if value != 0 and c.inClosure 'closure'
-			let given = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
-			if given != ast.noType and given != ret and given != p.builtins.neverTy 'valued'
-				failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "the closure gives {nameOfType(p, ms: ms, t: given)}, and its function type returns nothing; call something that returns nothing, or give the function type a result", errs: errs)
-			end 'valued'
+			checkGivesNothing(c, p: p, ms: ms, value: value, errs: errs)
 			return
 		end 'closure'
 		if value != 0 'given'
@@ -1905,6 +1902,22 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	_ = returnedAs(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), t: t, errs: errs)
 end 'checkReturn'
 
+// checkGivesNothing types value, which a return of a closure that gives nothing gives, as a statement: a call of what returns
+// nothing or never comes back, whose failure a try there may ignore. Any value is refused, and so is one that only the type
+// of its place could type, which no place here has.
+function checkGivesNothing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	c.statement = value
+	let given = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+	let untyped = given == ast.noType and failsForPlaceAlone(errs, mark: mark)
+	if untyped then errs.truncate(mark)
+	if untyped or (given != ast.noType and given != p.builtins.voidTy and given != p.builtins.neverTy) 'valued'
+		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: diag.closureReturnsValue(), errs: errs)
+	end 'valued' else 'nothing'
+		requireReplyHandled(c, p: p, ms: ms, e: value, errs: errs)
+	end 'nothing'
+end 'checkGivesNothing'
+
 // returnedAs is the type of the value of node, of type t, once a return of the function being checked gives it: the declared
 // type, which it is converted to at node, none for a value that never comes, or noType after it refused at at one that goes
 // to no value of the declared type. A return whose branches are each returned by themselves asks it of each of them
@@ -1927,14 +1940,34 @@ function returnedAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
 	if entry.result == ast.ResultConv.resultBorrowed and lendsContents(p, ms: ms, t: t, want: ret) then return ret
 	let brand = heldBrand(entry.retBrand)
-	return ret if coerce(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, wrong: Mismatch.returned, errs: errs, brand: brand) else ast.noType
+	return ret if coerce(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, wrong: Mismatch.returned(returnerOf(c)), errs: errs, brand: brand) else ast.noType
 end 'returnedAs'
 
-// awaitsResult is whether the return being checked stands in the value that gives its closure's result, which is being read to
-// find it: the return is noted, and is checked once the result is known (checkInferredReturn).
-function awaitsResult(mutates c Checker) returns bool
+function returnerOf(c Checker) returns Returner
+	return Returner.closure if c.inClosure else Returner.declared
+end 'returnerOf'
+
+// awaitsResult is whether the return being checked, of value, stands in the value that gives its closure's result, which is
+// being read to find it: the return is noted, and is checked once the result is known (checkInferredReturn). Where no result
+// comes, this reading is the only one, so it types value, with nothing wanted, and tells what no result could mend.
+function awaitsResult(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, mutates errs diag.ErrorList) returns bool
 	if not c.inClosure or not c.closureFrameAt(c.activeClosure).inferring then return false
-	c.closureFrameAt(c.activeClosure).returnsDeferred = true
+	if value == 0 'bare'
+		if c.closureFrameAt(c.activeClosure).noted == ReturnsNoted.none then c.closureFrameAt(c.activeClosure).noted = ReturnsNoted.bare
+		return true
+	end 'bare'
+	c.closureFrameAt(c.activeClosure).noted = ReturnsNoted.valued
+	let around = AroundReading.now(c)
+	var found = diag.ErrorList.create(0)
+	c.statement = value
+	_ = checkExpr(c, p: p, ms: ms, e: value, errs: found)
+	for error in found 'found'
+		if needsPlaceType(error) 'mends'
+			around.restore(c)
+			continue 'found'
+		end 'mends'
+		errs.push(error.clone())
+	end 'found'
 	return true
 end 'awaitsResult'
 
@@ -1942,6 +1975,7 @@ end 'awaitsResult'
 // gives by itself. Where a return of the closure stands in value, value is then read again with that result known, which holds
 // each such return to it as to one that the closure states.
 function checkInferredReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, mutates errs diag.ErrorList)
+	c.closureFrameAt(c.activeClosure).bodyValue = value
 	var result = resultFound(c, p: p, ms: ms, value: value)
 	if result == ast.noType 'unknown'
 		let mark = errs.count()
@@ -1951,11 +1985,13 @@ function checkInferredReturn(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		inferReturned(c, p: p, ms: ms, s: s, value: value, errs: errs)
 		c.closureFrameAt(c.activeClosure).inferring = false
 		result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
-		if result == ast.noType or not c.closureFrameAt(c.activeClosure).returnsDeferred then return
+		let noted = c.closureFrameAt(c.activeClosure).noted
+		if result == ast.noType or noted == ReturnsNoted.none then return
 		// What is remembered of the reading, and the next one, start from a result that is not known.
 		ms.funcs.openEntry(c.fn).retTy = ast.noType
 		if result == p.builtins.neverTy 'never'
-			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).declNode()), code: diag.errUnsupportedFeature, cause: diag.ErrorCause.needsExpectedType, msg: diag.closureResultNeverComes(), errs: errs)
+			let remedy = diag.closureStatesResult() if noted == ReturnsNoted.valued else diag.closureStatesNothing()
+			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).declNode()), code: diag.errUnsupportedFeature, cause: diag.ErrorCause.needsExpectedType, msg: diag.closureResultNeverComes(remedy), errs: errs)
 			return
 		end 'never'
 		errs.truncate(mark)
@@ -1977,7 +2013,7 @@ function inferReturned(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if given == ast.noType then return
 	if hint != ast.noType and not keepsOwnType(c, p: p, ms: ms, t: given, hint: hint) 'hinted'
 		ms.funcs.openEntry(c.fn).retTy = hint
-		_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: given, target: hint, wrong: Mismatch.returned, errs: errs)
+		_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: given, target: hint, wrong: Mismatch.returned(returnerOf(c)), errs: errs)
 		return
 	end 'hinted'
 	let result = arithmeticAlias(c, p: p, ms: ms, e: value, t: given)

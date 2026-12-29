@@ -109,59 +109,73 @@ end 'resultHintAround'
 
 typealias SurroundingsList = Array with Surroundings
 
-// FailedReadings are, by the expression, the surroundings that a reading whose errors were dropped found it wrong in.
-typealias FailedReadings = table.IntMap with SurroundingsList
+// Remembered is what readings of expressions found, by the expression and the surroundings it was read among. What was found
+// stands in found, and its surroundings at the same place.
+type Remembered uses T
+	var places as table.IntMap with table.Places
+	var surroundings as SurroundingsList
+	var found as Array with T
+
+	static function new() returns Self
+		return Self{places: table.IntMap.new(), surroundings: SurroundingsList.create(0), found: Array.create(0)}
+	end 'new'
+
+	// has is whether a reading of e left something, among whatever surroundings.
+	function has(e ast.NodeID) returns bool
+		return places.has(e as Count)
+	end 'has'
+
+	// placeOf is where what a reading of e found stands, where one read it among the surroundings that it has here, about to be
+	// read where place expects it.
+	function placeOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, place Expected) returns Option with Count
+		var slot as Count
+		if not places.find(e as Count, slot: slot) then return Option.none
+		for at in places.valueAt(slot) 'each'
+			if table.itemAt(surroundings, at: at).areHere(c, p: p, ms: ms, place: place) then return Option.some(at)
+		end 'each'
+		return Option.none
+	end 'placeOf'
+
+	function note(mutates self, e ast.NodeID, consumes around Surroundings, consumes what T) where T implements Droppable
+		if not places.has(e as Count) then places.insert(e as Count, value: table.Places.create(0))
+		places.expect(e as Count, what: "remembered reading").push(found.count())
+		surroundings.push(around)
+		found.push(what)
+	end 'note'
+end 'Remembered'
+
+// FailedReadings remember the expressions that a reading whose errors were dropped found wrong.
+typealias FailedReadings = Remembered with bool
 
 // failedAs is whether the expression e was read where a value of want of brand brand is expected, among the surroundings it has
 // here, and found wrong, by a reading whose errors were dropped.
 function failedAs(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID, brand ast.Brand) returns bool
-	var slot as Count
-	if not c.failedReadings.find(e as Count, slot: slot) then return false
-	let place = Expected.make(want, brand: brand, isHint: false)
-	for around in c.failedReadings.valueAt(slot) 'each'
-		if around.areHere(c, p: p, ms: ms, place: place) then return true
-	end 'each'
-	return false
+	return c.failedReadings.placeOf(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: false)).isSome()
 end 'failedAs'
 
 // noteFailedAs remembers what failedAs asks. stores is as in surroundingsOf.
 function noteFailedAs(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, stores Count, want ast.TypeID, brand ast.Brand)
-	if not c.failedReadings.has(e as Count) then c.failedReadings.insert(e as Count, value: SurroundingsList.create(0))
 	let around = surroundingsOf(c, p: p, ms: ms, e: e, stores: stores, expected: Expected.make(want, brand: brand, isHint: false))
-	c.failedReadings.expect(e as Count, what: "failed reading").push(around)
+	c.failedReadings.note(e, around: around, what: true)
 end 'noteFailedAs'
 
-// ResultFound is the result that the value of a closure's body gave among the surroundings around.
-type ResultFound
-	var around as Surroundings
-	var result as ast.TypeID
-
-	static function make(consumes around Surroundings, result ast.TypeID) returns Self
-		return Self{around: around, result: result}
-	end 'make'
-end 'ResultFound'
-
-typealias ResultFoundList = Array with ResultFound
-
-typealias ResultsFound = table.IntMap with ResultFoundList
+// ResultsFound remember the results that the values of closures' bodies gave.
+typealias ResultsFound = Remembered with ast.TypeID
 
 // resultFound is the result that value, which gives the result of the closure being checked and holds a return of it, gave
 // among these surroundings in an earlier reading, or noType where none did. A closure in d others that each hold a return is
 // so read again for each of the d, and not twice as often at each.
 function resultFound(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID) returns ast.TypeID
-	var slot as Count
-	if not c.resultsFound.find(value as Count, slot: slot) then return ast.noType
-	for found in c.resultsFound.valueAt(slot) 'each'
-		if found.around.areHere(c, p: p, ms: ms, place: expectedOfBody(c)) then return found.result
-	end 'each'
-	return ast.noType
+	return match c.resultsFound.placeOf(c, p: p, ms: ms, e: value, place: expectedOfBody(c)) 'found'
+		some(at) gives table.itemAt(c.resultsFound.found, at: at)
+		none gives ast.noType
+	end 'found'
 end 'resultFound'
 
 // noteResultFound remembers what resultFound asks, once the reading that found result is forgotten.
 function noteResultFound(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, result ast.TypeID)
-	if not c.resultsFound.has(value as Count) then c.resultsFound.insert(value as Count, value: ResultFoundList.create(0))
 	let around = surroundingsOf(c, p: p, ms: ms, e: value, stores: c.brandsTaken.count(), expected: expectedOfBody(c))
-	c.resultsFound.expect(value as Count, what: "result found").push(ResultFound.make(around, result: result))
+	c.resultsFound.note(value, around: around, what: result)
 end 'noteResultFound'
 
 // expectedOfBody is what the closure being checked, which states no result, expects of the value of its body.
@@ -183,19 +197,8 @@ end 'StatedPart'
 
 typealias StatedParts = Array with StatedPart
 
-// JoinMade is what the reading of a place that joins values found among the surroundings around: which of them were read twice.
-type JoinMade
-	var around as Surroundings
-	var parts as StatedParts
-
-	static function make(consumes around Surroundings, consumes parts StatedParts) returns Self
-		return Self{around: around, parts: parts}
-	end 'make'
-end 'JoinMade'
-
-typealias JoinsOfPlace = Array with JoinMade
-
-typealias JoinsMade = table.IntMap with JoinsOfPlace
+// JoinsMade remember, of the places that join values, which of the values were read twice.
+typealias JoinsMade = Remembered with StatedParts
 
 typealias PartsKnown = table.IntMap with StatedPart
 
@@ -204,20 +207,18 @@ typealias PartsKnown = table.IntMap with StatedPart
 // stands is known then, so the values join as they did, and none is read to find that out: a value in d others, each of which
 // joins it, is read again for each of the d, and not twice as often at each.
 function recallJoin(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, place Expected) returns bool
-	for made in c.joinsMade.expect(e as Count, what: "join made").clone() 'made'
-		if not made.around.areHere(c, p: p, ms: ms, place: place) then continue 'made'
-		for part in made.parts 'parts'
-			c.partsKnown.insert(part.node as Count, value: part.clone())
-		end 'parts'
-		return true
-	end 'made'
-	return false
+	let at = c.joinsMade.placeOf(c, p: p, ms: ms, e: e, place: place)
+	if not at.isSome() then return false
+	for part in table.itemAt(c.joinsMade.found, at: at.unwrap()).clone() 'parts'
+		c.partsKnown.insert(part.node as Count, value: part.clone())
+	end 'parts'
+	return true
 end 'recallJoin'
 
 // endRecalled ends the reading of e that recallJoin began: a part that an error kept it from is known to no later one.
 function endRecalled(mutates c Checker, e ast.NodeID)
-	for made in c.joinsMade.expect(e as Count, what: "join made").clone() 'made'
-		for part in made.parts 'parts'
+	for at in c.joinsMade.places.expect(e as Count, what: "join made").clone() 'made'
+		for part in table.itemAt(c.joinsMade.found, at: at).clone() 'parts'
 			_ = c.partsKnown.remove(part.node as Count)
 		end 'parts'
 	end 'made'
@@ -230,9 +231,8 @@ function noteJoin(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.No
 	for at in from upto c.partsStated.count() 'parts'
 		parts.push(table.itemAt(c.partsStated, at: at).clone())
 	end 'parts'
-	if not c.joinsMade.has(e as Count) then c.joinsMade.insert(e as Count, value: JoinsOfPlace.create(0))
 	let around = surroundingsOf(c, p: p, ms: ms, e: e, stores: stores, expected: expected)
-	c.joinsMade.expect(e as Count, what: "join made").push(JoinMade.make(around, parts: parts))
+	c.joinsMade.note(e, around: around, what: parts)
 end 'noteJoin'
 
 // readStated reads part, whose first reading is known, as the type it was read again for, and gives the type that the first

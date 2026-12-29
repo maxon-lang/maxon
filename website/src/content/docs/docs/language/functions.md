@@ -471,9 +471,15 @@ arrays and maps. A named result keeps its type. After `var f = function() gives 
 `f = function() gives 2.0`. To return a particular alias, write `function() returns Ratio gives 0.5`.
 
 A `return` in the expression, in a `try`'s `otherwise` or its handler block, gives a value of that result, as in a
-function that writes it: a value of another type or outside its range is **E3005** at the `return`, and a bare `return`
-is legal only where the expression gives nothing (**E3013**). A closure whose expression never comes and that returns
-from inside it names its result (**E2015**).
+function that writes it: a value of another type, or a constant outside its range, is **E3005** at the `return`, a number
+that may be outside its range is **E3057** until it is narrowed (`otherwise return try n as Percent otherwise 100`), and a
+bare `return` is legal only where the expression gives nothing (**E3013**). A closure whose expression never comes and that
+returns from inside it names its result, or is written for a function type that returns nothing where the `return` has no
+value (**E2015**).
+
+Where the closure gives nothing, by its expression or by the function type it is written for, a `try` that is its expression
+may leave the error path without a value, as a statement does: with `otherwise ignore`, or with a handler block that runs off its
+end. In any other closure that is **E3059**.
 
 **A closure owns what it captures.** What a capture does depends on what is captured:
 

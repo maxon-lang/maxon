@@ -276,6 +276,14 @@ end 'OuterLevel'
 // CaptureSources holds by the local of a closure's capture the local it captured.
 export typealias CaptureSources = table.IntMap with ast.LocalID
 
+// ReturnsNoted are the returns met in a closure's value while it is read for the result: whether there was one, and whether
+// one gave a value.
+enum ReturnsNoted
+	none
+	bare
+	valued
+end 'ReturnsNoted'
+
 // ClosureFrame is the body of a closure being checked, and what it captured; mutatesCaptures is whether it is written
 // for a function type that mutates its captures.
 export type ClosureFrame
@@ -283,10 +291,11 @@ export type ClosureFrame
 	export var mutatesCaptures as bool
 	// resultHint is what the result of a sibling's closure hints the body's, noType for none.
 	export var resultHint as ast.TypeID
-	// inferring is whether the body is being read to find the result that it gives, and returnsDeferred whether a return in it
-	// waits for that (awaitsResult).
+	// bodyValue is the value that gives a closure its result where it names none, inferring whether it is being read to find that,
+	// and noted which returns in it wait for it (awaitsResult).
+	var bodyValue as ast.NodeID
 	var inferring as bool
-	var returnsDeferred as bool
+	var noted as ReturnsNoted
 	export var capturedOuter as ast.LocalIDList
 	export var capturedInner as ast.LocalIDList
 	export var captures as ast.CaptureList
@@ -294,7 +303,7 @@ export type ClosureFrame
 	var waitsFrom as WaitMarks
 
 	export static function make(fn ast.FuncID, consumes waitsFrom WaitMarks) returns ClosureFrame
-		return ClosureFrame{fn: fn, mutatesCaptures: false, resultHint: ast.noType, inferring: false, returnsDeferred: false, capturedOuter: ast.LocalIDList.create(0), capturedInner: ast.LocalIDList.create(0), captures: ast.CaptureList.create(0), waitsFrom: waitsFrom}
+		return ClosureFrame{fn: fn, mutatesCaptures: false, resultHint: ast.noType, bodyValue: 0 as ast.NodeID, inferring: false, noted: ReturnsNoted.none, capturedOuter: ast.LocalIDList.create(0), capturedInner: ast.LocalIDList.create(0), captures: ast.CaptureList.create(0), waitsFrom: waitsFrom}
 	end 'make'
 
 	function capturedInnerAt(at Count) returns borrowed ast.LocalID
@@ -669,7 +678,8 @@ export type Checker
 	// passing is how many tries that pass their failures on are around the code being checked.
 	export var passing as Count
 	export var bindings as Array with TryBinding
-	// statement is the try that stands alone as the statement being checked, which alone may ignore a failure.
+	// statement is the expression that stands alone as the statement being checked, or that a closure which gives nothing gives:
+	// a try there may ignore a failure.
 	export var statement as ast.NodeID
 	// statementCall is the call that stands alone as the statement being checked, which alone may call a built-in that gives no
 	// value.
@@ -1003,6 +1013,19 @@ function convertsInteger(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst 
 	return not assignable(p, ms: ms, src: src, dst: dst, targetReads: targetReads)
 end 'convertsInteger'
 
+// Returner is what a return leaves, as a refusal of its value names it. A closure may state no result.
+enum Returner
+	declared
+	closure
+
+	function words() returns String
+		return match self 'returner'
+			declared gives "function declared to return"
+			closure gives "closure whose result is"
+		end 'returner'
+	end 'words'
+end 'Returner'
+
 // A Mismatch is how the place that needs a value words one that is not of the type the place needs.
 union Mismatch
 	expectedGot
@@ -1012,7 +1035,7 @@ union Mismatch
 	operand(callee String, element bool)
 	// bare is the place without the type that holds it, which the messages about a function value leave out.
 	assignment(place String, bare String)
-	returned
+	returned(by Returner)
 
 	function isAssignment() returns bool
 		return match self 'm'
@@ -1020,7 +1043,7 @@ union Mismatch
 			expectedGot gives false
 			argument(_, _) gives false
 			operand(_, _) gives false
-			returned gives false
+			returned(_) gives false
 		end 'm'
 	end 'isAssignment'
 
@@ -1033,7 +1056,7 @@ union Mismatch
 			argument(_, element) gives element
 			operand(_, element) gives element
 			assignment(_, _) gives true
-			returned gives true
+			returned(_) gives true
 		end 'm'
 	end 'takesCodepoint'
 
@@ -1042,7 +1065,7 @@ union Mismatch
 		return match self 'm'
 			expectedGot gives lossy.clone()
 			assignment(_, _) gives lossy.clone()
-			returned gives lossy.clone()
+			returned(_) gives lossy.clone()
 			argument(label, _) gives "argument {label}: {lossy}"
 			operand(callee, _) gives "argument of '{callee}': {lossy}"
 		end 'm'
@@ -1065,7 +1088,7 @@ union Mismatch
 			argument(label, _) gives diag.argTypeMismatch(label, expected: expected, got: got)
 			operand(callee, _) gives diag.builtinArgTypeMismatch(callee, expected: expected, got: got)
 			assignment(place, _) gives diag.assignMismatch(got, place: place, expected: expected)
-			returned gives diag.returnTypeMismatch(got, expected: expected)
+			returned(by) gives diag.returnTypeMismatch(got, returner: by.words(), expected: expected)
 		end 'm'
 	end 'plainWords'
 
@@ -1075,7 +1098,7 @@ union Mismatch
 			argument(label, _) gives diag.argTypeMismatchCast(label, expected: expected, got: got)
 			operand(callee, _) gives diag.builtinArgTypeMismatchCast(callee, expected: expected, got: got)
 			assignment(place, _) gives diag.assignMismatchCast(got, place: place, expected: expected)
-			returned gives diag.returnTypeMismatch(got, expected: expected)
+			returned(by) gives diag.returnTypeMismatch(got, returner: by.words(), expected: expected)
 		end 'm'
 	end 'castWords'
 
@@ -1087,7 +1110,7 @@ union Mismatch
 			argument(label, _) gives diag.argNotConforming(label, got: got, iface: iface)
 			operand(callee, _) gives diag.argNotConforming("of '{callee}'", got: got, iface: iface)
 			assignment(place, _) gives diag.assignNotConforming(place, got: got, iface: iface)
-			returned gives diag.returnNotConforming(got, iface: iface)
+			returned(_) gives diag.returnNotConforming(got, iface: iface)
 		end 'm'
 	end 'conformWords'
 
@@ -1098,7 +1121,7 @@ union Mismatch
 			argument(label, element) gives "the collection" if element else "parameter {label}"
 			operand(callee, element) gives "the collection" if element else "the argument of '{callee}'"
 			assignment(place, _) gives place.clone()
-			returned gives "the result"
+			returned(_) gives "the result"
 		end 'm'
 	end 'openPlaceWords'
 
@@ -1109,7 +1132,7 @@ union Mismatch
 			argument(label, _) gives "Cannot pass a value as {label}, which is declared at the interface type '{iface}'"
 			operand(callee, _) gives "Cannot pass a value as the argument of '{callee}', which is declared at the interface type '{iface}'"
 			assignment(place, bare) gives "Cannot store a value into the {memberPlace(place, bare: bare)}, which is declared at the interface type '{iface}'"
-			returned gives "Cannot return a value from '{fn}' as the interface type '{iface}'"
+			returned(by) gives "Cannot return a value from {"the closure" if by == Returner.closure else "'{fn}'"} as the interface type '{iface}'"
 		end 'm'
 	end 'wideningWords'
 
@@ -1120,7 +1143,7 @@ union Mismatch
 			argument(label, _) gives diag.argTypeMismatchOpaque(label, expected: expected, reason: diag.opaqueTypeParameterReason())
 			operand(callee, _) gives "{diag.builtinArgTypeMismatch(callee, expected: expected, got: "type parameter")}: {diag.opaqueTypeParameterReason()}"
 			assignment(place, _) gives diag.assignMismatch("type parameter", place: place, expected: expected)
-			returned gives diag.returnTypeMismatch("type parameter", expected: expected)
+			returned(by) gives diag.returnTypeMismatch("type parameter", returner: by.words(), expected: expected)
 		end 'm'
 	end 'opaqueWords'
 
@@ -1131,7 +1154,7 @@ union Mismatch
 			argument(label, _) gives diag.functionValuePassed(label, expected: expected, hint: diag.functionValueHint())
 			operand(callee, _) gives diag.functionValuePassed("of '{callee}'", expected: expected, hint: diag.functionValueHint())
 			assignment(_, bare) gives diag.functionValueAssigned(bare, expected: expected, hint: diag.functionValueHint())
-			returned gives diag.functionValueReturned(expected, hint: diag.functionValueHint())
+			returned(by) gives diag.functionValueReturned(by.words(), expected: expected, hint: diag.functionValueHint())
 		end 'm'
 	end 'functionWords'
 
@@ -1142,7 +1165,7 @@ union Mismatch
 			argument(label, _) gives diag.argTypeMismatch(label, expected: expected, got: got)
 			operand(callee, _) gives diag.builtinArgTypeMismatch(callee, expected: expected, got: got)
 			assignment(_, bare) gives diag.functionShapeAssigned(bare, expected: expected, got: got)
-			returned gives diag.functionShapeReturned(expected, got: got)
+			returned(_) gives diag.functionShapeReturned(expected, got: got)
 		end 'm'
 	end 'shapeWords'
 end 'Mismatch'

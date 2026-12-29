@@ -65,7 +65,7 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let mark = errs.count()
 	let stated = c.partsStated.count()
 	let stores = c.brandsTaken.count()
-	let recalled = c.joinsMade.has(e as Count) and recallJoin(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: hinted))
+	let recalled = c.joinsMade.has(e) and recallJoin(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: hinted))
 	var t = visitExpr(c, p: p, ms: ms, e: e, errs: errs)
 	c.expect = outer
 	c.expectBrand = outerBrand
@@ -1622,13 +1622,13 @@ function checkPanic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 end 'checkPanic'
 
 // checkTry types a try: the value of its expression, or on a failure the value 'otherwise' gives or the jump it makes. One
-// that ignores a failure has no value, so it stands alone as a statement.
+// that ignores a failure has no value, so it stands alone as a statement or is all that a closure which gives nothing does.
 function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let want = c.expect
 	let guarded = ast.tryExprE(ms.tree(), id: e)
 	let failure = ast.tryFailure(ms.tree(), e: e)
 	let propagates = not failure.handles()
-	let alone = c.statement == e
+	let statement = c.statement == e
 	if propagates and c.tries.count() == 0 and defersHere(c, p: p, ms: ms) 'deferred'
 		refuseDeferredThrow(c, p: p, ms: ms, node: e, errs: errs)
 		return ast.noType
@@ -1682,6 +1682,8 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		mergeUnnamed(c, p: p, ms: ms, s: e, errors: caught.errors)
 		requireErrorsEnded(c, p: p, ms: ms, node: e, errors: caught.errors, errs: errs)
 	end 'unnamed'
+	// The value of a closure that names no result gives nothing where the call gives nothing, and is a value of it otherwise.
+	let alone = statement or (result == p.builtins.voidTy and c.inClosure and c.closureFrameAt(c.activeClosure).bodyValue == e)
 	match failure 'failure'
 		handler(block) then return checkTryHandler(c, p: p, ms: ms, e: e, handler: block, result: result, caught: caught, alone: alone, errs: errs)
 		ignores then return valuelessTry(c, p: p, ms: ms, e: e, alone: alone, errs: errs)
@@ -1704,8 +1706,8 @@ function checkTryFallback(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return t
 end 'checkTryFallback'
 
-// valuelessTry is the type of the try e, which gives no value on a failure: it stands alone as a statement where alone
-// says, and is refused anywhere else.
+// valuelessTry is the type of the try e, which gives no value on a failure: nothing wants one where alone says, and it is
+// refused anywhere else.
 function valuelessTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if not alone 'notAlone'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errErrorTypeMismatch, msg: diag.tryValueNeedsFallback(), errs: errs)
@@ -1741,7 +1743,7 @@ function impliesFallbackLocal(c Checker, ms ast.ModuleState, fallback ast.NodeID
 end 'impliesFallbackLocal'
 
 // checkTryHandler types the block handler of a try: it runs on a failure, binding the error when it names it. A handler that
-// leaves gives the try its expression's value; one that runs off its end gives none, so the try stands alone as a statement.
+// leaves gives the try its expression's value; one that runs off its end gives none (valuelessTry).
 function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handler ast.NodeID, result ast.TypeID, caught Caught, alone bool, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.fn == ast.noFunc 'noFunction'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to run a handler block in: give 'otherwise' the value to use", errs: errs)

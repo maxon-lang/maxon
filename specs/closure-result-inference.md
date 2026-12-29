@@ -251,7 +251,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/closure-result-inference/error.a-fallback-return-gives-the-closures-result.maxon:12:54: Cannot return 'String' from function declared to return 'Array with String'
+error E3005: specs/closure-result-inference/error.a-fallback-return-gives-the-closures-result.maxon:12:54: Cannot return 'String' from closure whose result is 'Array with String'
 ```
 
 <!-- test: error.a-fallback-return-out-of-the-results-range -->
@@ -298,8 +298,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/closure-result-inference/error.a-fallback-return-of-another-type.maxon:14:52: Cannot return 'bool' from function declared to return 'Percent'
-error E3005: specs/closure-result-inference/error.a-fallback-return-of-another-type.maxon:15:52: Cannot return 'String' from function declared to return 'Percent'
+error E3005: specs/closure-result-inference/error.a-fallback-return-of-another-type.maxon:14:52: Cannot return 'bool' from closure whose result is 'Percent'
+error E3005: specs/closure-result-inference/error.a-fallback-return-of-another-type.maxon:15:52: Cannot return 'String' from closure whose result is 'Percent'
 ```
 
 <!-- test: error.a-handler-return-under-an-if -->
@@ -359,9 +359,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/closure-result-inference/error.a-handler-return-in-a-loop-and-a-match.maxon:16:19: Cannot return 'String' from function declared to return 'Percent'
+error E3005: specs/closure-result-inference/error.a-handler-return-in-a-loop-and-a-match.maxon:16:19: Cannot return 'String' from closure whose result is 'Percent'
 error E3005: specs/closure-result-inference/error.a-handler-return-in-a-loop-and-a-match.maxon:19:11: Value 4000 is outside the range of 'Percent' (int(0 to 100))
-error E3005: specs/closure-result-inference/error.a-handler-return-in-a-loop-and-a-match.maxon:20:17: Cannot return 'bool' from function declared to return 'Percent'
+error E3005: specs/closure-result-inference/error.a-handler-return-in-a-loop-and-a-match.maxon:20:17: Cannot return 'bool' from closure whose result is 'Percent'
 ```
 
 <!-- test: error.a-number-returned-where-the-closure-gives-text -->
@@ -382,7 +382,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/closure-result-inference/error.a-number-returned-where-the-closure-gives-text.maxon:12:53: Cannot return 'int' from function declared to return 'String'
+error E3005: specs/closure-result-inference/error.a-number-returned-where-the-closure-gives-text.maxon:12:53: Cannot return 'int' from closure whose result is 'String'
 ```
 
 <!-- test: error.a-nested-closures-return-is-its-own -->
@@ -415,8 +415,8 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/closure-result-inference/error.a-nested-closures-return-is-its-own.maxon:21:70: Value 4000 is outside the range of 'Percent' (int(0 to 100))
-error E3005: specs/closure-result-inference/error.a-nested-closures-return-is-its-own.maxon:22:98: Cannot return 'bool' from function declared to return 'Percent'
-error E3005: specs/closure-result-inference/error.a-nested-closures-return-is-its-own.maxon:23:97: Cannot return 'String' from function declared to return 'Percent'
+error E3005: specs/closure-result-inference/error.a-nested-closures-return-is-its-own.maxon:22:98: Cannot return 'bool' from closure whose result is 'Percent'
+error E3005: specs/closure-result-inference/error.a-nested-closures-return-is-its-own.maxon:23:97: Cannot return 'String' from closure whose result is 'Percent'
 ```
 
 <!-- test: error.a-closure-read-again-holds-its-return -->
@@ -461,7 +461,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value.maxon:12:60: the closure gives int, and its function type returns nothing; call something that returns nothing, or give the function type a result
+error E3005: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value.maxon:12:60: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
 ```
 
 <!-- test: error.a-bare-return-in-a-closure-that-gives-a-value -->
@@ -515,7 +515,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/closure-result-inference/error.a-closure-whose-value-never-comes-returns-from-inside.maxon:14:10: the closure's value never comes, so only a 'return' inside it would give its result, and nothing states that result's type; write it: 'function(...) returns T gives ...'
+error E2015: specs/closure-result-inference/error.a-closure-whose-value-never-comes-returns-from-inside.maxon:14:10: the closure's value never comes, so only a 'return' inside it says what the closure gives, and nothing states the type of that: write it, 'function(...) returns T gives ...'
 ```
 
 <!-- test: error.a-closure-tells-an-error-of-its-value-once -->
@@ -744,4 +744,352 @@ end 'main'
 ```
 ```stdout
 8 10 11 21 23 22
+```
+
+<!-- test: error.a-return-tells-its-own-error-where-the-value-has-one -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function sum(a Percent, b Percent) returns Percent
+	return (a + b) mod 100
+end 'sum'
+
+function first() returns Percent
+	let f = function() gives sum(try num(false) otherwise return absent, b: "text")
+	return f()
+end 'first'
+
+function second(late bool) returns Percent
+	let f = function() gives (try num(false) otherwise 'h'
+		if late then return hidden
+		return 8
+	end 'h') + missing
+	return f()
+end 'second'
+
+// The function literal has no type by itself, and what the closure gives, which would tell it, is not known: that is no error of it.
+function third() returns Percent
+	let f = function() gives (try num(false) otherwise return function(n) gives n) + missing
+	return f()
+end 'third'
+
+function main() returns ExitCode
+	print("{first()} {second(true)} {third()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-return-tells-its-own-error-where-the-value-has-one.maxon:18:27: argument type mismatch for 'b': expected 'Percent', got 'String'
+error E2004: specs/closure-result-inference/error.a-return-tells-its-own-error-where-the-value-has-one.maxon:18:63: Undefined variable 'absent'
+error E2004: specs/closure-result-inference/error.a-return-tells-its-own-error-where-the-value-has-one.maxon:24:23: Undefined variable 'hidden'
+error E2004: specs/closure-result-inference/error.a-return-tells-its-own-error-where-the-value-has-one.maxon:26:13: Undefined variable 'missing'
+error E2004: specs/closure-result-inference/error.a-return-tells-its-own-error-where-the-value-has-one.maxon:32:83: Undefined variable 'missing'
+```
+
+<!-- test: error.a-return-tells-its-own-error-where-the-value-never-comes -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let f = function() gives panic("{try num(false) otherwise return absent}")
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/closure-result-inference/error.a-return-tells-its-own-error-where-the-value-never-comes.maxon:14:10: the closure's value never comes, so only a 'return' inside it says what the closure gives, and nothing states the type of that: write it, 'function(...) returns T gives ...'
+error E2004: specs/closure-result-inference/error.a-return-tells-its-own-error-where-the-value-never-comes.maxon:14:67: Undefined variable 'absent'
+```
+
+<!-- test: error.a-closure-whose-value-never-comes-returns-nothing-from-inside -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+typealias Action = function()
+
+function main() returns ExitCode
+	let f = function() gives panic("{try num(false) otherwise return}")
+	let g = (function() gives panic("{try num(false) otherwise return}")) as Action
+	f()
+	g()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/closure-result-inference/error.a-closure-whose-value-never-comes-returns-nothing-from-inside.maxon:16:10: the closure's value never comes, so only a 'return' inside it says what the closure gives, and nothing states the type of that: the 'return' has no value, so write the closure as a value of a function type that returns nothing, '(function(...) gives ...) as Action' with 'typealias Action = function(...)'
+```
+
+<!-- test: a-closure-whose-value-never-comes-returns-nothing-as-its-function-type-says -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+typealias Action = function()
+
+function main() returns ExitCode
+	let f = (function() gives panic("{try num(false) otherwise return}")) as Action
+	f()
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+done
+```
+
+<!-- test: error.a-return-that-needs-a-narrowing-in-a-closure -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let f = function(n Count) gives try num(false) otherwise return n
+	let g = function(n Count) gives try num(false) otherwise return try n as Percent otherwise 100
+	print("{f(3)} {g(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/closure-result-inference/error.a-return-that-needs-a-narrowing-in-a-closure.maxon:14:66: the value may not fit Percent (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: error.a-closures-value-of-another-type-names-no-declaration -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+typealias Read = function() returns Percent
+
+type Shape
+	export var sides as Percent
+end 'Shape'
+
+function main() returns ExitCode
+	let read = (function() gives "text") as Read
+	let stated = function() returns Percent gives true
+	let made = function() returns Shape gives function(n Percent) gives n
+	print("{read()} {stated()} {made().sides}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-closures-value-of-another-type-names-no-declaration.maxon:20:31: Cannot return 'String' from closure whose result is 'Percent'
+error E3005: specs/closure-result-inference/error.a-closures-value-of-another-type-names-no-declaration.maxon:21:48: Cannot return 'bool' from closure whose result is 'Percent'
+error E3005: specs/closure-result-inference/error.a-closures-value-of-another-type-names-no-declaration.maxon:22:44: Cannot return 'function' from closure whose result is 'Shape': a function value is only usable where a function type declared with 'typealias' is expected
+```
+
+<!-- test: error.a-closure-that-gives-nothing-returns-a-value-of-no-type-of-its-own -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function saved(ok bool) throws Bad
+	if not ok then throw Bad.worse
+	print("saved\n")
+end 'saved'
+
+typealias Action = function(bool)
+
+function main() returns ExitCode
+	let c = function(ok bool) gives try saved(ok) otherwise return Option.none
+	let d = function(ok bool) gives try saved(ok) otherwise return Array.create(0)
+	let e = (function(ok bool) gives 3 if ok else 4) as Action
+	let f = (function(ok bool) gives Option.none) as Action
+	let g = function(ok bool) gives try saved(ok) otherwise return absent
+	c(true)
+	d(true)
+	e(true)
+	f(true)
+	g(true)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value-of-no-type-of-its-own.maxon:14:72: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
+error E3005: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value-of-no-type-of-its-own.maxon:15:71: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
+error E3005: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value-of-no-type-of-its-own.maxon:16:37: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
+error E3005: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value-of-no-type-of-its-own.maxon:17:42: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
+error E2004: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value-of-no-type-of-its-own.maxon:18:65: Undefined variable 'absent'
+```
+
+<!-- test: a-closure-that-gives-nothing-returns-a-call-that-gives-nothing -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function saved(ok bool) throws Bad
+	if not ok then throw Bad.worse
+	print("saved\n")
+end 'saved'
+
+function stop(ok bool)
+	if not ok then print("stopped\n")
+end 'stop'
+
+function main() returns ExitCode
+	let c = function(ok bool) gives try saved(ok) otherwise return stop(ok)
+	let d = function(ok bool) gives try saved(ok) otherwise return panic("never")
+	c(false)
+	d(true)
+	return 0
+end 'main'
+```
+```stdout
+stopped
+saved
+```
+
+<!-- test: a-closure-that-gives-nothing-handles-a-failure-as-a-statement-does -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function saved(ok bool) throws Bad
+	if not ok then throw Bad.worse
+	print("saved\n")
+end 'saved'
+
+function names(ok bool) returns StringArray throws Bad
+	if not ok then throw Bad.worse
+	return ["a".clone(), "b".clone()]
+end 'names'
+
+typealias Action = function(bool)
+
+function twice(act Action)
+	act(true)
+	act(false)
+end 'twice'
+
+function main() returns ExitCode
+	let ignored = function(ok bool) gives try saved(ok) otherwise ignore
+	let told = function(ok bool) gives try saved(ok) otherwise (e) 'told'
+		print("failed: {e}\n")
+	end 'told'
+	let early = function(ok bool) gives try saved(ok) otherwise 'early'
+		if not ok then return try saved(ok) otherwise ignore
+		print("not reached\n")
+	end 'early'
+	twice(ignored)
+	twice(told)
+	twice(early)
+	twice(function(ok bool) gives try saved(ok) otherwise ignore)
+	twice(function(ok bool) gives try names(ok) otherwise ignore)
+	twice(function(ok) gives try names(ok) otherwise 'none'
+		print("no names\n")
+	end 'none')
+	return 0
+end 'main'
+```
+```stdout
+saved
+saved
+failed: worse
+saved
+saved
+no names
+```
+
+<!-- test: error.a-closure-whose-value-is-wanted-gives-one-on-a-failure -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+typealias Read = function(bool) returns Percent
+
+function ignored() returns Percent
+	let f = function(ok bool) gives try num(ok) otherwise ignore
+	return f(true)
+end 'ignored'
+
+function told() returns Percent
+	let f = function(ok bool) gives try num(ok) otherwise 'failed'
+		print("failed\n")
+	end 'failed'
+	return f(true)
+end 'told'
+
+function stated() returns Percent
+	let f = (function(ok bool) gives try num(ok) otherwise ignore) as Read
+	return f(true)
+end 'stated'
+
+function inside()
+	let f = function(ok bool) gives print("{try num(ok) otherwise ignore}\n")
+	f(true)
+end 'inside'
+
+function main() returns ExitCode
+	print("{ignored()} {told()} {stated()}\n")
+	inside()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3059: specs/closure-result-inference/error.a-closure-whose-value-is-wanted-gives-one-on-a-failure.maxon:16:34: type mismatch: 'a `try` used for its value needs a value on the error path too, but this `otherwise` handler catches the error without producing one (`otherwise ignore`, or a handler block that runs off its end) — give it a fallback value with `otherwise <expr>`, or make every path of the handler terminate (`return`/`throw`/`break`/`continue`)'
+error E3059: specs/closure-result-inference/error.a-closure-whose-value-is-wanted-gives-one-on-a-failure.maxon:21:34: type mismatch: 'a `try` used for its value needs a value on the error path too, but this `otherwise` handler catches the error without producing one (`otherwise ignore`, or a handler block that runs off its end) — give it a fallback value with `otherwise <expr>`, or make every path of the handler terminate (`return`/`throw`/`break`/`continue`)'
+error E3059: specs/closure-result-inference/error.a-closure-whose-value-is-wanted-gives-one-on-a-failure.maxon:28:35: type mismatch: 'a `try` used for its value needs a value on the error path too, but this `otherwise` handler catches the error without producing one (`otherwise ignore`, or a handler block that runs off its end) — give it a fallback value with `otherwise <expr>`, or make every path of the handler terminate (`return`/`throw`/`break`/`continue`)'
+error E3059: specs/closure-result-inference/error.a-closure-whose-value-is-wanted-gives-one-on-a-failure.maxon:33:42: type mismatch: 'a `try` used for its value needs a value on the error path too, but this `otherwise` handler catches the error without producing one (`otherwise ignore`, or a handler block that runs off its end) — give it a fallback value with `otherwise <expr>`, or make every path of the handler terminate (`return`/`throw`/`break`/`continue`)'
 ```

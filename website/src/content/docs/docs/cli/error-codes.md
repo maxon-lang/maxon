@@ -243,7 +243,9 @@ The source uses a construct this compiler does not implement, such as a static f
 
 The compiler reports it as:
 
-- `the closure's value never comes, so only a 'return' inside it would give its result, and nothing states that result's type; write it: 'function(...) returns T gives ...'`
+- `the closure's value never comes, so only a 'return' inside it says what the closure gives, and nothing states the type of that: {remedy}`
+- `write it, 'function(...) returns T gives ...'`
+- `the 'return' has no value, so write the closure as a value of a function type that returns nothing, '(function(...) gives ...) as Action' with 'typealias Action = function(...)'`
 - `Unsupported: reading '{name}' as a value here — it is a legal DECLARED name, but the token scans that re-derive Maxon's block structure read a bare '{name}' in this position as block structure and have no scope to tell them otherwise. Pass it under a different name, or read a differently-named binding`
 - `Unsupported: deferring field '{field}' of 'type {typeName}' to a 'self.{field} = …' assignment — the field's type owns heap, and a deferred slot holds its value across control flow with no place to release it on a path that assigns and then leaves without building the '{literal}'. Give the field in the literal instead`
 - `Unsupported: an empty array literal '[]' — its element type cannot be inferred; use 'Array with T' + '.create()' for an empty typed array`
@@ -594,8 +596,9 @@ The compiler reports it as:
 - `cannot assign to {place}: type '{got}' does not implement interface '{iface}'`
 - `return type mismatch: type '{got}' does not implement interface '{iface}'`
 - `'{typeName}' implements '{head}', where '{wanted}' is wanted`
-- `Cannot return '{got}' from function declared to return '{expected}'`
+- `Cannot return '{got}' from {returner} '{expected}'`
 - `type mismatch: '{name}' declares no return type, so it cannot return a value`
+- `type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result`
 - `Value {value} is outside the range of '{alias}' (float({low} to {high}))`
 - `Value {value} is outside the range of '{alias}' (int({low} to {high}))`
 - `The constant receiver '{constant}' of '{method}' takes the signed word int({low} to {high}), which binds 'Self', and the argument '{argument}' of '{param}' is outside it; cast the receiver to a type that holds both, as '({constant} as Full).{method}({argument})' with 'typealias Full = int(0 to u64.max)' does`
@@ -630,7 +633,7 @@ The compiler reports it as:
 - `a function value is only usable where a function type declared with 'typealias' is expected`
 - `cannot assign a value of type 'function' to {place}, which holds '{expected}': {hint}`
 - `cannot pass a value of type 'function' as argument {label}, which holds '{expected}': {hint}`
-- `Cannot return 'function' from function declared to return '{expected}': {hint}`
+- `Cannot return 'function' from {returner} '{expected}': {hint}`
 - `function type mismatch assigning to {place}: expected '{expected}', got '{got}'`
 - `function type mismatch in return: expected '{expected}', got '{got}'`
 - `one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known`

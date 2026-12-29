@@ -177,7 +177,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:21:24: Cannot return 'frozen with Part' from function declared to return 'Part'
+error E3005: specs/regions-audit/error.a-closure-returning-frozen-data-is-refused-where-the-function-type-returns-plain-data.maxon:21:24: Cannot return 'frozen with Part' from closure whose result is 'Part'
 ```
 
 <!-- test: a-result-through-a-function-value-over-mutable-captures-is-writable -->

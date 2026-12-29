@@ -481,7 +481,7 @@ end 'forms'
   'label'` and stands as a statement, as the value of a `let` or a `var`, on the right of an assignment, and after a
   `return`. The `e` it binds has the one error the `try` covers (a second error type is `E3991`), and need not be matched. A handler that leaves (a `return`, `throw`, `break`, `continue` or `panic`
   on every path) gives the `try` its expression's value; one that runs off its end gives none, so the `try` is a
-  statement of its own (`E3059`, as for `otherwise ignore`). A block handler may stand inside brackets, as in an argument or a
+  statement of its own, or what a closure that gives nothing gives (`E3059`, as for `otherwise ignore`). A block handler may stand inside brackets, as in an argument or a
   constant (see "Layout").
 - **A try before an assignment's target** covers the call that lends the place and passes its failure on before anything
   is written: `try nodes.get(key).visited = true`, where `get` is a `mutates self` method that throws and lends the node
@@ -489,8 +489,8 @@ end 'forms'
   `E2001`, since a handled failure leaves no place to write (a try block around the assignment handles it), and so is a
   try before a variable, which covers no call. The value is computed as any value, with a try of its own where it can fail.
 - `throws` names an enum or a union, and not an interface or anything else (`E3113`); a value that is neither cannot be
-  thrown (`E3005`). `otherwise ignore` gives no
-  value, so its `try` is a statement of its own (`E3059`).
+  thrown (`E3005`). `otherwise ignore` gives no value, so its `try` is a statement of its own, or what a closure that gives
+  nothing gives (`E3059`).
 - An error comes back from the call as a value: the function returns it beside its result, its case plus 1 in a
   register and 0 for none (`rdx` in the executable), and the call is followed by one branch on it. There are no unwind
   tables and nothing is allocated for an error of an enum; a failure drops what it leaves as any other exit does.
@@ -1290,7 +1290,9 @@ or pass the closure directly as `runR(function() gives 0.5)`.
 
 The expression alone gives the result, and a `return` inside it (in a `try`'s `otherwise`, or in its handler block) is held to
 that result as in a function that states it: with `num()` giving a `Percent`, `function() gives try num() otherwise return 4000`
-is `E3005` at the `return`. Where the expression only panics, the closure names the result that such a `return` gives (`E2015`).
+is `E3005` at the `return`, and `otherwise return n` with a wider `n` is `E3057` until it is narrowed (`try n as Percent`).
+Where the expression only panics, the closure names the result that such a `return` gives, or for a bare `return` is written for
+a function type that returns nothing (`E2015`).
 
 The inferred result of a closure keeps the alias that its operands share.
 `function(n Tally) gives n + 7` returns a `Tally` and fits `function(Tally) returns Tally`, its arithmetic held to the
