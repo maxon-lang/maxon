@@ -1238,6 +1238,49 @@ function entryBytesCountByteSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 	giveCount(vm, x: x, n: places.count())
 end 'entryBytesCountByteSpan'
 
+// The bytes of a line that rt.bytes.findLines writes: three words.
+let lineHitBytes = 24 as Count
+
+// entryBytesFindLinesSpans is rt.bytes.findLines (runtime/bytesearch.maxon's bytesFindLinesSpans), which looks at one line after another.
+function entryBytesFindLinesSpans(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let what = "a search for lines"
+	let needle = try spanBytes(vm, f: f, x: x, index: 1, what: what)
+	let bytes = try spanBytes(vm, f: f, x: x, index: 4, what: what)
+	let terminator = (countArg(vm, f: f, x: x, i: 8) and byteMask) as Byte
+	let countsLines = countArg(vm, f: f, x: x, i: 9) != 0
+	let output = try runInside(vm, f: f, x: x, at: 0, count: 0, what: what)
+	let most = collectionCount(vm, o: output) / lineHitBytes
+	var found = 0 as Count
+	var before = 0 as Count
+	var start = 0 as Count
+	// next is the first place at or after start where the needle lies.
+	var next = 0 as Count
+	while found < most and start < bytes.count() 'lines'
+		if next < start or start == 0 'next'
+			let rest = bytes.slice(start, endIndex: bytes.count()).toArray()
+			let place = placeOfRun(needle, bytes: rest)
+			if place == 0 then break 'lines'
+			next = ir.wrapSub(ir.wrapAdd(start, b: place), b: 1)
+		end 'next'
+		var stop = start
+		while stop < bytes.count() and byteOf(bytes, at: stop) != (terminator as Count) 'line'
+			stop = table.successor(stop)
+		end 'line'
+		stop = min(table.successor(stop), bytes.count())
+		if next < stop 'hit'
+			var words = ByteArray.create(0)
+			words.appendWord64(start as Word64)
+			words.appendWord64(stop as Word64)
+			words.appendWord64((before if countsLines else 0) as Word64)
+			try writeRun(vm, b: output, at: ir.wrapMul(found, b: lineHitBytes), bytes: words)
+			found = table.successor(found)
+		end 'hit'
+		before = table.successor(before)
+		start = stop
+	end 'lines'
+	giveCount(vm, x: x, n: found)
+end 'entryBytesFindLinesSpans'
+
 // placesOfByte is the positions, plus 1, of the bytes of a span, the arguments from 1 on, that are the byte of argument 0.
 function placesOfByte(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns table.Places throws Halt
 	let sought = (countArg(vm, f: f, x: x, i: 0) and byteMask) as Byte

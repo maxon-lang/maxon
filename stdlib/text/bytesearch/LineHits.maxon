@@ -1,0 +1,129 @@
+// The words of a line that __Builtins.bytesFindLines writes: its start, its stop and how many lines end before it.
+let LineStopOffset = 8 as Count
+
+let LinesBeforeOffset = 16 as Count
+
+let LineHitBytes = 24 as Count
+
+// wordsOf is where the words of a line begin.
+function wordsOf(index Count) returns Count
+	return try index * LineHitBytes otherwise panic("LineHits: a line that there is room for")
+end 'wordsOf'
+
+// sum is a place or a count that the bytes of a search bound.
+function sum(left Count, right Count) returns Count
+	return try left + right otherwise panic("LineHits: nothing lies past the bytes")
+end 'sum'
+
+// lengthOf is how many bytes lie from first to last.
+function lengthOf(first Count, last Count) returns Count
+	return try last - first otherwise panic("LineHits: a place lies before a later one")
+end 'lengthOf'
+
+/// The lines of some bytes that a needle starts in, many of them found in one search: for a program that takes every such line, one
+/// after another, and would else begin a search for each.
+public type LineHits
+	var words as ByteArray
+	let terminator as Byte
+	let countsLines as bool
+	var found = 0 as Count
+	// base is where the piece lies that the words are of, and passed how many lines end before it.
+	var base = 0 as Count
+	var passed = 0 as Count
+
+	/// Room for up to `most` lines of one search, which end with `terminator`. With `countsLines: false` a search leaves the lines
+	/// between those it finds uncounted, and `linesBefore` is 0.
+	public static function make(most Count, terminator Byte = 0x0A, countsLines bool = true) returns LineHits
+		if most == 0 then panic("LineHits.make: room for no line")
+		let room = try most * LineHitBytes otherwise panic("LineHits.make: too many lines")
+		return LineHits{words: ByteArray.filled(room, value: 0), terminator: terminator, countsLines: countsLines}
+	end 'make'
+
+	/// Finds the first lines of `within` that one of the needles starts in, from the start of a line on, in place of those found
+	/// before, and gives how many. It may find fewer than there is room for; there are no more only where it finds none. The next
+	/// search goes on from the stop of the last line.
+	public function find(mutates self, needles ByteNeedles, within ArrayView with Byte, from Count = 0) returns Count
+		found = 0
+		base = from
+		passed = 0
+		if not needles.isOne() 'several'
+			self.findEach(needles, within: within)
+			return found
+		end 'several'
+		while base < within.count() 'pieces'
+			let stop = self.pieceStop(within)
+			let piece = pieceOf(within, at: base, length: lengthOf(base, last: stop))
+			found = needles.linesIn(piece, terminator: terminator, countsLines: countsLines, into: words)
+			if found != 0 then return found
+			if countsLines then passed = sum(passed, right: ByteSearch.countByte(terminator, within: piece))
+			base = stop
+		end 'pieces'
+		return 0
+	end 'find'
+
+	/// How many lines the last search found.
+	public function count() returns Count
+		return found
+	end 'count'
+
+	/// Where a line starts, where it stops, after its terminator where it has one, and how many lines end between the place that the
+	/// search began at and its start. It panics where the last search found no line of that index.
+	public function line(index Count) returns (Count, Count, Count)
+		if index >= found then panic("LineHits.line: a line that was not found")
+		let at = wordsOf(index)
+		return (sum(base, right: self.word(at)), sum(base, right: self.word(sum(at, right: LineStopOffset))), sum(passed, right: self.word(sum(at, right: LinesBeforeOffset))))
+	end 'line'
+
+	function word(at Count) returns Count
+		return (try words.readWord64(at) otherwise panic("LineHits: a line that there is room for")) as Count
+	end 'word'
+
+	// pieceStop is the end of the piece from base on that one call searches: whole lines, or all of a line longer than a piece.
+	function pieceStop(within ArrayView with Byte) returns Count
+		let size = within.count()
+		if lengthOf(base, last: size) <= searchPieceBytes then return size
+		let past = sum(base, right: searchPieceBytes)
+		let last = try ByteSearch.findLastByte(terminator, within: within, before: past) as Count otherwise base
+		if last > base then return sum(last, right: 1)
+		return self.stopOf(past, within: within)
+	end 'pieceStop'
+
+	// findEach is find where there are several needles.
+	function findEach(mutates self, needles ByteNeedles, within ArrayView with Byte)
+		var at = base
+		var before = 0 as Count
+		while found < words.count() / LineHitBytes and at < within.count() 'lines'
+			let place = try needles.find(within, from: at) as Count otherwise return
+			let start = self.startOf(place, within: within, first: at)
+			let stop = self.stopOf(place, within: within)
+			if countsLines then before = sum(before, right: ByteSearch.countByte(terminator, within: pieceOf(within, at: at, length: lengthOf(at, last: start))))
+			self.put(start, stop: stop, before: before)
+			if countsLines then before = sum(before, right: 1)
+			at = stop
+		end 'lines'
+	end 'findEach'
+
+	// startOf is the start of the line that holds a place, which is no earlier than first, the start of one.
+	function startOf(place Count, within ArrayView with Byte, first Count) returns Count
+		let last = try ByteSearch.findLastByte(terminator, within: within, before: place) as Count otherwise return first
+		return max(sum(last, right: 1), first)
+	end 'startOf'
+
+	// stopOf is the place after the terminator of the line that holds a place, or the end of the bytes.
+	function stopOf(place Count, within ArrayView with Byte) returns Count
+		let last = try ByteSearch.findByte(terminator, within: within, from: place) as Count otherwise return within.count()
+		return sum(last, right: 1)
+	end 'stopOf'
+
+	function put(mutates self, start Count, stop Count, before Count)
+		let at = wordsOf(found)
+		self.setWord(at, value: lengthOf(base, last: start))
+		self.setWord(sum(at, right: LineStopOffset), value: lengthOf(base, last: stop))
+		self.setWord(sum(at, right: LinesBeforeOffset), value: before)
+		found = sum(found, right: 1)
+	end 'put'
+
+	function setWord(mutates self, at Count, value Count)
+		try words.writeWord64(at, value: value as Word64) otherwise panic("LineHits: a line that there is room for")
+	end 'setWord'
+end 'LineHits'

@@ -1,0 +1,133 @@
+// LineHits gives the lines that a look at one line after another gives: for texts of every length up to past the widest vectors' trip,
+// needles of several lengths and more than one, room for few lines and for many, with and without the count of the lines between.
+//> 0 differences
+//> across pieces: 3 lines, the last before 1048580 lines
+//> a line longer than a piece: 0 to 3000001, then 3000001 to 3000004
+//> for one needle: 0 to 3000001
+//> no line: 0
+
+typealias Tally = int(0 to u32.max)
+
+typealias NoiseState = int(0 to 65535)
+
+typealias TextLength = int(0 to 400)
+
+let terminator = 0x0A as Byte
+
+function sum(left Count, right Count) returns Count
+	return try left + right otherwise panic("a sum")
+end 'sum'
+
+// textOf is length bytes of a small alphabet, an eighth of them the ends of lines.
+function textOf(length TextLength, seed TextLength) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var state = seed as NoiseState
+	for _ in 0 upto length 'each'
+		state = ((state * 1103 + 12345) mod 65536) as NoiseState
+		let drawn = (state / 64) mod 8
+		bytes.push(terminator if drawn == 0 else (97 + drawn mod 3) as Byte)
+	end 'each'
+	return bytes
+end 'textOf'
+
+function startsAt(needle ByteArray, bytes ByteArray, at Count) returns bool
+	let here = try bytes.slice(at, endIndex: sum(at, right: needle.count())) otherwise return false
+	return here.equals(needle)
+end 'startsAt'
+
+// plainLines spells each line that a needle starts in as its start, its stop and the lines before it.
+function plainLines(needles ByteNeedleList, bytes ByteArray, counts bool) returns String
+	var spelled = ""
+	var start = 0 as Count
+	var before = 0 as Count
+	while start < bytes.count() 'lines'
+		var stop = start
+		var holds = false
+		while stop < bytes.count() 'line'
+			for needle in needles 'needles'
+				if startsAt(needle, bytes: bytes, at: stop) then holds = true
+			end 'needles'
+			stop = stop + 1
+			if bytes.get(stop - 1) == terminator then break 'line'
+		end 'line'
+		if holds then spelled = "{spelled}{start}-{stop}:{before if counts else 0} "
+		before = sum(before, right: 1)
+		start = stop
+	end 'lines'
+	return spelled
+end 'plainLines'
+
+function foundLines(needles ByteNeedles, bytes ByteArray, counts bool, most Count) returns String
+	var hits = LineHits.make(most, terminator: terminator, countsLines: counts)
+	var spelled = ""
+	var from = 0 as Count
+	var passed = 0 as Count
+	while hits.find(needles, within: bytes, from: from) != 0 'searches'
+		if hits.count() > most then return "more lines than there is room for"
+		var last = 0 as Count
+		for i in 0 upto hits.count() 'lines'
+			let (start, stop, before) = hits.line(i)
+			spelled = "{spelled}{start}-{stop}:{sum(passed, right: before)} "
+			from = stop
+			last = before
+		end 'lines'
+		if counts then passed = sum(passed, right: sum(last, right: 1))
+	end 'searches'
+	return spelled
+end 'foundLines'
+
+function linesOf(hits LineHits) returns String
+	var spelled = ""
+	for i in 0 upto hits.count() 'lines'
+		let (start, stop, _) = hits.line(i)
+		spelled = "{spelled}{"" if i == 0 else ", then "}{start} to {stop}"
+	end 'lines'
+	return spelled
+end 'linesOf'
+
+function main() returns ExitCode
+	var differences = 0 as Tally
+	let lists = [["a"], ["ab"], ["cabb"], ["a", "bb"], ["abc", "cab", "bca"], ["b\nc"]]
+	for length in 0 to 300 'lengths'
+		let bytes = textOf(length, seed: length + 7)
+		for (place, list) in lists.enumerated() 'needles'
+			// Each length takes half of the lists, and its neighbours the others, which keeps the run short in the interpreter.
+			if place mod 2 != (length / 2) mod 2 then continue 'needles'
+			var needles = ByteNeedleList.create(0)
+			for text in list 'texts'
+				needles.push(text.toByteArray())
+			end 'texts'
+			let ready = ByteNeedles.of(needles)
+			let counts = length mod 2 == 0
+			let most = 1 + (length mod 5) as Count
+			if foundLines(ready, bytes: bytes, counts: counts, most: most) != plainLines(needles, bytes: bytes, counts: counts) then differences = try differences + 1 otherwise panic("differences")
+		end 'needles'
+	end 'lengths'
+	print("{differences} differences\n")
+	// More than a call's piece of empty lines before the first line, and a line on each side of where the piece ends.
+	let needle = ByteNeedles.of(ByteNeedleList from ["needle".toByteArray()])
+	var long = ByteArray.filled(1048570, value: terminator)
+	long.append("needle\nneedle\n".toByteArray())
+	long.append(ByteArray.filled(8, value: terminator))
+	long.append("needle".toByteArray())
+	var hits = LineHits.make(1)
+	var from = 0 as Count
+	var found = 0 as Count
+	var before = 0 as Count
+	while hits.find(needle, within: long, from: from) != 0 'searches'
+		let (_, stop, passed) = hits.line(0)
+		from = stop
+		before = sum(before, right: sum(passed, right: 1 if found > 0 else 0))
+		found = sum(found, right: 1)
+	end 'searches'
+	print("across pieces: {found} lines, the last before {before} lines\n")
+	var wide = ByteArray.filled(2999994, value: 0x61)
+	wide.append("needle\nab\n".toByteArray())
+	hits = LineHits.make(4)
+	_ = hits.find(ByteNeedles.of(ByteNeedleList from ["ab".toByteArray(), "needle".toByteArray()]), within: wide)
+	print("a line longer than a piece: {linesOf(hits)}\n")
+	_ = hits.find(needle, within: wide)
+	print("for one needle: {linesOf(hits)}\n")
+	print("no line: {hits.find(needle, within: ByteArray.create(0))}\n")
+	return 0
+end 'main'

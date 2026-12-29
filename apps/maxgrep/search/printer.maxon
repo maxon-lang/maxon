@@ -15,8 +15,8 @@ export type Printer
 	export var out = ByteArray.create(0)
 	// begun is where what is written of the file starts in out.
 	var begun = 0 as Count
-	// path is the file's name as it is written.
-	var path = ""
+	// path is the file's name as it is written, in a buffer that every file's takes in turn.
+	var path = ByteArray.create(0)
 	var pathStart as ByteArray
 	var hasWritten = false
 	// pathFields is what every selected line of the file starts with, and contextPathFields every line around one, once the first is
@@ -32,10 +32,12 @@ export type Printer
 		return Printer{settings: settings.clone(), replacement: replacement, pathStart: ByteArray.create(0), lines: Lines.of(settings.terminator()), links: Links.make(settings), afterNumber: settings.matchSeparator.toByteArray()}
 	end 'make'
 
-	// begin makes the printer ready for another file.
-	export function begin(mutates self, consumes shownPath String)
-		links.begin(shownPath)
-		path = shownPath
+	// begin makes the printer ready for another file, whose name is written as that of its directory, or nothing, and then its own.
+	export function begin(mutates self, directory String, name String)
+		if links.isAsked() then links.begin("{directory}{name}")
+		path.clear()
+		path.append(directory.toByteArray())
+		path.append(name.toByteArray())
 		hasWritten = false
 		begun = out.count()
 		pathFields.clear()
@@ -72,12 +74,18 @@ export type Printer
 	end 'pushColored'
 
 	function pushPath(mutates self)
-		let color = settings.colors.path.clone()
-		let shown = path.clone()
 		if links.isOn() then self.push(links.opened(1, column: 1))
-		self.pushColored(shown, color: color)
+		self.pushName()
 		if links.isOn() then self.push(links.closed())
 	end 'pushPath'
+
+	// pushName writes the file's name in its color.
+	function pushName(mutates self)
+		let isColored = settings.colored and not settings.colors.path.isEmpty()
+		if isColored then self.push(settings.colors.path.clone())
+		pushSlice(out, bytes: path, first: 0, last: path.count())
+		if isColored then self.push(settings.colors.ended.clone())
+	end 'pushName'
 
 	// pushLineEnd ends a line of the report that is not the file's own.
 	function pushLineEnd(mutates self)
@@ -130,8 +138,7 @@ export type Printer
 		self.push(links.opened(number if settings.lineNumbers else 1, column: column.clone().unwrap() if column.isSome() else 1))
 		var isFirst = true
 		if isNamed 'path'
-			let (shown, color) = (path.clone(), settings.colors.path.clone())
-			self.pushColored(shown, color: color)
+			self.pushName()
 			isFirst = settings.nullAfterPath
 			if isFirst and not settings.lineNumbers and not hasColumn and not settings.byteOffsets 'alone'
 				self.push(links.closed())

@@ -7924,6 +7924,45 @@ end 'main'
 3, after the line end at 2, of 3 lines
 ```
 
+### LineHits
+
+`LineHits` finds the lines that a `ByteNeedles` starts in, many of them in one search: for a program that takes every such line,
+one after another, and would else begin a search for each. It is made once and used for any number of searches.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `LineHits.make(most Count, terminator Byte = 0x0A, countsLines bool = true)` | `LineHits` | | Room for up to `most` lines of one search, which end with `terminator`. With `countsLines: false` the lines before each are not counted, and are 0. It panics where `most` is 0. |
+| `find(needles ByteNeedles, within ArrayView with Byte, from Count = 0)` | `Count` | | Finds the first lines that a needle starts in, from the start of a line on, in place of those found before, and gives how many. It may find fewer than there is room for; there are no more only where it gives 0. The next search goes on from the stop of the last line. |
+| `count()` | `Count` | | How many lines the last search found. |
+| `line(index Count)` | `(Count, Count, Count)` | | Where a line starts, where it stops, after its terminator where it has one, and how many lines end between the place that the search began at and its start. It panics where the last search found no line of that index. |
+
+```maxon
+function main() returns ExitCode
+	let log = "ok\nERROR: disk\nok\nERROR: net".toByteArray()
+	let wanted = ByteNeedles.of(ByteNeedleList from ["ERROR".toByteArray()])
+	var hits = LineHits.make(64)
+	var from = 0 as Count
+	var number = 1 as Count
+	while hits.find(wanted, within: log, from: from) != 0 'searches'
+		let first = number
+		for i in 0 upto hits.count() 'lines'
+			let (start, stop, before) = hits.line(i)
+			number = try first + before otherwise panic("the number of a line")
+			let line = try log.slice(start, endIndex: stop) otherwise panic("a line of the log")
+			print("{number}: {String.from(line.toArray()).trim()}\n")
+			from = stop
+		end 'lines'
+		number = try number + 1 otherwise panic("the number of a line")
+	end 'searches'
+	return 0
+end 'main'
+```
+
+```stdout
+2: ERROR: disk
+4: ERROR: net
+```
+
 ### ByteSearchError
 
 | `ByteSearchError` case | When |

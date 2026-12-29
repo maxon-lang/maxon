@@ -377,15 +377,62 @@ end 'rolled'
 // bytesFindSpans is the position in a span of a byte array, plus 1, of the first place at which the bytes of another span lie in it,
 // or 0. An empty run of bytes lies at the start.
 function bytesFindSpans(needleBox Count, needleStart Count, needleCount Count, box Count, start Count, count Count, rarest Count) returns Count
-	if needleCount == 0 then return 1
-	if needleCount > count then return 0
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
 	let needle = collectionPlace(needleBox, index: needleStart, elementBytes: byteBytes)
 	sanitizeRange("rt.bytesFind", address: bytes, count: count)
 	sanitizeRange("rt.bytesFind", address: needle, count: needleCount)
-	if needleCount == 1 then return addressFindByte(bytes, size: count, byte: __Raw.loadByte(needle, offset: 0))
-	return spanFindRun(bytes, size: count, needle: needle, length: needleCount, rarest: rarest)
+	return addressFindBytes(bytes, size: count, needle: needle, length: needleCount, rarest: rarest)
 end 'bytesFindSpans'
+
+// addressFindBytes is bytesFindSpans of the bytes at two addresses.
+function addressFindBytes(bytes Count, size Count, needle Count, length Count, rarest Count) returns Count
+	if length == 0 then return 1
+	if length > size then return 0
+	if length == 1 then return addressFindByte(bytes, size: size, byte: __Raw.loadByte(needle, offset: 0))
+	return spanFindRun(bytes, size: size, needle: needle, length: length, rarest: rarest)
+end 'addressFindBytes'
+
+// The words of a line that bytesFindLinesSpans writes: its start, its stop, and how many lines end before it.
+let lineStopOffset = 8 as Count
+
+let linesBeforeOffset = 16 as Count
+
+let lineHitBytes = 24 as Count
+
+// bytesFindLinesSpans writes the lines of a span of a byte array in which the bytes of another span start, a line after the other and
+// lineHitBytes bytes for each, until output is full or no such line is left, and gives how many it wrote. A line stops after its
+// terminator, and the last of the span may have none.
+function bytesFindLinesSpans(output Count, needleBox Count, needleStart Count, needleCount Count, box Count, start Count, count Count, rarest Count, terminator Byte, countsLines bool) returns Count
+	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
+	let needle = collectionPlace(needleBox, index: needleStart, elementBytes: byteBytes)
+	let most = collectionLength(output) / lineHitBytes
+	var hit = collectionData(output)
+	sanitizeRange("rt.bytesFindLines", address: bytes, count: count)
+	sanitizeRange("rt.bytesFindLines", address: needle, count: needleCount)
+	sanitizeRange("rt.bytesFindLines", address: hit, count: most * lineHitBytes)
+	var found = 0 as Count
+	var before = 0 as Count
+	var at = 0 as Count
+	while found < most and at < count 'lines'
+		let rest = __Raw.wrappingAdd(bytes, right: at)
+		let left = __Raw.wrappingSub(count, right: at)
+		let place = addressFindBytes(rest, size: left, needle: needle, length: needleCount, rarest: rarest)
+		if place == 0 then break 'lines'
+		let past = __Raw.wrappingSub(place, right: 1)
+		let first = addressFindLastByte(rest, size: past, byte: terminator)
+		if countsLines then before = __Raw.wrappingAdd(before, right: addressCountByte(rest, size: first, byte: terminator))
+		let ending = addressFindByte(__Raw.wrappingAdd(rest, right: past), size: __Raw.wrappingSub(left, right: past), byte: terminator)
+		let stop = count if ending == 0 else __Raw.wrappingAdd(at, right: __Raw.wrappingAdd(past, right: ending))
+		__Raw.storeWord(hit, offset: 0, value: __Raw.wrappingAdd(at, right: first))
+		__Raw.storeWord(hit, offset: lineStopOffset, value: stop)
+		__Raw.storeWord(hit, offset: linesBeforeOffset, value: before)
+		hit = __Raw.wrappingAdd(hit, right: lineHitBytes)
+		found = __Raw.wrappingAdd(found, right: 1)
+		if countsLines then before = __Raw.wrappingAdd(before, right: 1)
+		at = stop
+	end 'lines'
+	return found
+end 'bytesFindLinesSpans'
 
 // alikeAt is whether the 8 bytes at an address are those of alike in the bits that count.
 function alikeAt(address Count, alike Count, bits Count) returns bool
@@ -562,9 +609,14 @@ end 'spanFindAlike'
 function bytesFindLastByteSpan(byte Byte, box Count, start Count, count Count) returns Count
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
 	sanitizeRange("rt.bytesFindLastByte", address: bytes, count: count)
+	return addressFindLastByte(bytes, size: count, byte: byte)
+end 'bytesFindLastByteSpan'
+
+// addressFindLastByte is bytesFindLastByteSpan of the bytes at an address.
+function addressFindLastByte(bytes Count, size Count, byte Byte) returns Count
 	let spread = spreadByte(byte)
 	let wanted = __Raw.vectorOfWords(spread, high: spread)
-	var stop = count
+	var stop = size
 	while stop >= spanVectorBytes 'vectors'
 		let at = __Raw.wrappingSub(stop, right: spanVectorBytes)
 		let mask = equalMask(bytes, at: at, wanted: wanted)
@@ -576,7 +628,7 @@ function bytesFindLastByteSpan(byte Byte, box Count, start Count, count Count) r
 		stop = __Raw.wrappingSub(stop, right: 1)
 	end 'bytes'
 	return 0
-end 'bytesFindLastByteSpan'
+end 'addressFindLastByte'
 
 // countRound is the most matches that a byte of the sums can hold, those of all the lanes that are added up in it.
 let countRound = 255 as Count
@@ -611,12 +663,17 @@ end 'matchesIn'
 function bytesCountByteSpan(byte Byte, box Count, start Count, count Count) returns Count
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
 	sanitizeRange("rt.bytesCountByte", address: bytes, count: count)
+	return addressCountByte(bytes, size: count, byte: byte)
+end 'bytesCountByteSpan'
+
+// addressCountByte is how many of the bytes at an address are byte.
+function addressCountByte(bytes Count, size Count, byte Byte) returns Count
 	var at = 0 as Count
 	var total = 0 as Count
 	#if arch(x64)
-		if count >= spanAvx2Least 'wide'
+		if size >= spanAvx2Least 'wide'
 			if __Builtins.cpuHasAvx2() 'has'
-				at = count - count mod spanVector256Bytes
+				at = size - size mod spanVector256Bytes
 				total = spanCountByte256(bytes, size: at, byte: byte)
 			end 'has'
 		end 'wide'
@@ -624,27 +681,27 @@ function bytesCountByteSpan(byte Byte, box Count, start Count, count Count) retu
 	let spread = spreadByte(byte)
 	let wanted = __Raw.vectorOfWords(spread, high: spread)
 	let ones = __Raw.vectorOfWords(lowBits, high: lowBits)
-	while __Raw.wrappingSub(count, right: at) >= spanVectorBytes 'rounds'
+	while __Raw.wrappingSub(size, right: at) >= spanVectorBytes 'rounds'
 		var sums = __Raw.vectorZero()
-		let vectors = min(__Raw.wrappingSub(count, right: at) / spanVectorBytes, countRound / (spanVectorBytes / wordBytes))
+		let vectors = min(__Raw.wrappingSub(size, right: at) / spanVectorBytes, countRound / (spanVectorBytes / wordBytes))
 		for _ in 0 upto vectors 'vectors'
 			sums = __Raw.vectorAddLanes64(sums, right: __Raw.vectorAnd(__Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: at), right: wanted), right: ones))
 			at = __Raw.wrappingAdd(at, right: spanVectorBytes)
 		end 'vectors'
 		total = __Raw.wrappingAdd(total, right: sumOfBytes(__Raw.wrappingAdd(__Raw.vectorWord(sums, lane: 0), right: __Raw.vectorWord(sums, lane: 1))))
 	end 'rounds'
-	if at < count and count >= spanVectorBytes 'last'
+	if at < size and size >= spanVectorBytes 'last'
 		// The last vector is read again, without the bytes of it that are counted.
-		let start = __Raw.wrappingSub(count, right: spanVectorBytes)
+		let start = __Raw.wrappingSub(size, right: spanVectorBytes)
 		let counted = (__Raw.wrappingSub(at, right: start) and laneMask) * __Raw.vectorMatchStride()
 		return __Raw.wrappingAdd(total, right: matchesIn(equalMask(bytes, at: start, wanted: wanted) shr counted))
 	end 'last'
-	while at < count 'bytes'
+	while at < size 'bytes'
 		if __Raw.loadByte(bytes, offset: at) == byte then total = __Raw.wrappingAdd(total, right: 1)
 		at = __Raw.wrappingAdd(at, right: 1)
 	end 'bytes'
 	return total
-end 'bytesCountByteSpan'
+end 'addressCountByte'
 
 #if arch(x64)
 	// spanCountByte256 is how many of the size bytes at an address, a multiple of spanVector256Bytes, are byte.

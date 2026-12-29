@@ -13,7 +13,8 @@ type PieceFeed implements Feed
 	end 'over'
 
 	export function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
-		let stop = min(plus(at, other: piece), bytes.count())
+		let room = length(buffer.count(), last: try buffer.capacity() as Count otherwise 0)
+		let stop = min(plus(at, other: min(piece, room)), bytes.count())
 		let count = length(at, last: stop)
 		buffer.append((try bytes.slice(at, endIndex: stop) otherwise throw StreamError.failed("a piece past the bytes")).toArray())
 		at = stop
@@ -69,6 +70,19 @@ test 'a walked file ends at the part that holds a NUL, wherever it is'
 	chosen.report = settings.Report.filesWithMatches
 	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.walked), expected: "x\nfound")
 end 'a walked file ends at the part that holds a NUL, wherever it is'
+
+test 'what is told of a file does not hang on the line lengths of the one before it'
+	var chosen = settings.Settings.standard(1)
+	chosen.report = settings.Report.filesWithMatches
+	let text = "ab\n{"no\n".repeated(30000)}\0\n"
+	var searcher = searcherOf("ab", chosen: chosen)
+	for before in ["", "{"x".repeated(200000)}\n"] 'before'
+		var first = PieceFeed.over(before, piece: 1000000, tellsEnd: true)
+		_ = searcher.search(first, shown: "before", origin: Origin.walked)
+		var feed = PieceFeed.over(text, piece: 1000000, tellsEnd: true)
+		Expect.equal(searcher.search(feed, shown: "x", origin: Origin.walked).found, expected: 1)
+	end 'before'
+end 'what is told of a file does not hang on the line lengths of the one before it'
 
 test 'a walked file without the needle is told of as one that is looked at for a NUL'
 	let texts = ["no\nno\n", "no\0no\n", "ab\nno\n", "no\nab", "no\0\nab\n", "no\nab\n\0", ""]

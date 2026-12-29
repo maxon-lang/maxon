@@ -229,7 +229,7 @@ export type Searcher
 	var tally = Tally.empty()
 
 	export static function make(settings frozen with settings.Settings, consumes pattern regex.Regex) returns Searcher
-		let finder = Finder.make(pattern, terminator: settings.terminator(), multiline: settings.multiline, invert: settings.invert)
+		let finder = Finder.make(pattern, terminator: settings.terminator(), multiline: settings.multiline, invert: settings.invert, numbers: settings.lineNumbers)
 		let parts = replacementOf(settings.replacement.clone(), finder: finder)
 		let hasReplacement = settings.replacement.isSome()
 		let asks = settings.colored or settings.onlyMatching or settings.columns or settings.perMatch or settings.stats
@@ -246,10 +246,11 @@ export type Searcher
 		return own
 	end 'apart'
 
-	// search searches what the feed gives as a file that is shown by a name, and gives what it found.
-	export function search(mutates self, mutates feed F, shown String, origin Origin) uses F returns Tally where F implements Feed
+	// search searches what the feed gives as a file that is shown by a name, after that of its directory where one is given, and gives
+	// what it found.
+	export function search(mutates self, mutates feed F, shown String, origin Origin, directory String = "") uses F returns Tally where F implements Feed
 		let startedAt = Clock.nowNanos() if settings.stats else 0
-		self.begin(shown, origin: origin)
+		self.begin(shown, origin: origin, directory: directory)
 		self.searchFed(feed)
 		if settings.stats then tally.elapsed = Clock.elapsedNanos(startedAt) as Count
 		if trouble.isSome() and tally.searched == 0 then return Tally.empty()
@@ -326,11 +327,14 @@ export type Searcher
 		return try buffer.capacity() as Count otherwise 0
 	end 'capacity'
 
-	function begin(mutates self, shown String, origin Origin)
+	function begin(mutates self, shown String, origin Origin, directory String = "")
 		finder.begin()
 		decoder.begin()
-		if settings.isJson then records.begin(shown)
-		printer.begin(shown.clone())
+		if settings.isJson then records.begin("{directory}{shown}")
+		printer.begin(directory, name: shown)
+		// A file starts with the room that every file does, whatever the lines of the one before it needed: what is read at once decides
+		// how far a file is looked at for a NUL.
+		if self.capacity() > roomAtFirst then buffer = ByteArray.create(roomAtFirst, zeroed: false)
 		buffer.clear()
 		tail.clear()
 		base = 0
@@ -481,19 +485,33 @@ export type Searcher
 	// plainPart is part where each selected line is written as it is.
 	function plainPart(mutates self, from Count)
 		var at = from
+		while finder.takesMany() 'many'
+			let found = finder.hitsFrom(buffer, from: at)
+			if found == 0 then return
+			let first = self.numberAt(at)
+			for i in 0 upto found 'hits'
+				let (start, stop, before) = finder.hit(i)
+				self.plainHit(start, stop: stop, place: plus(first, other: before))
+				at = stop
+			end 'hits'
+		end 'many'
 		while true 'lines'
 			let (start, stop) = try finder.nextPlaces(buffer, from: at) otherwise return
-			tally.lines = plus(tally.lines, other: 1)
-			let place = self.numberAt(start)
-			let isEnded = printer.plainLine(buffer, start: start, stop: stop, number: place)
-			if isEnded and settings.lineNumbers 'numbered'
-				number = plus(place, other: 1)
-				counted = stop
-			end 'numbered'
-			written = stop
+			self.plainHit(start, stop: stop, place: self.numberAt(start))
 			at = stop
 		end 'lines'
 	end 'plainPart'
+
+	// plainHit writes a selected line as it is, whose number is place.
+	function plainHit(mutates self, start Count, stop Count, place Count)
+		tally.lines = plus(tally.lines, other: 1)
+		let isEnded = printer.plainLine(buffer, start: start, stop: stop, number: place)
+		if settings.lineNumbers 'numbered'
+			number = plus(place, other: 1) if isEnded else place
+			counted = stop if isEnded else start
+		end 'numbered'
+		written = stop
+	end 'plainHit'
 
 	// passLines takes lines from those after the last selected one, which end the search once none is left.
 	function passLines(mutates self, first Count, last Count)

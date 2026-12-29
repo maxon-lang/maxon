@@ -7,6 +7,9 @@ let filesOfTask = 32 as Count
 
 let placesOfTask = 16 as Count
 
+// fewestOfTask is how many files a task has at least, however few are left.
+let fewestOfTask = 4 as Count
+
 // tasksHeld is how many tasks a worker holds, so that it never waits for the next.
 let tasksHeld = 2 as Count
 
@@ -15,6 +18,9 @@ type Task
 	var files = walk.FoundList.create(0)
 	var folders = walk.FolderList.create(0)
 	var places = walk.PlaceList.create(0)
+	// goesOn is whether the worker reads directories that it finds itself, up to as many as have a task's files, since there is
+	// enough for the others without them.
+	var goesOn = false
 	// pieces is what the task of an ordered run is instead, which have tickets that follow one another.
 	var pieces = Pieces.create(0)
 	var firstTicket = 0 as Count
@@ -104,10 +110,13 @@ service Worker has stopPolicy Drain
 		if not given.pieces.isEmpty() then return self.workInOrder(given)
 		if given.rooms.isEmpty() then given.rooms.push(ByteArray.create(roomOfOutput, zeroed: false))
 		var batch = Batch.of(place)
-		for directory in given.places 'places'
-			var listing = surveyor.read(directory)
+		var found = 0 as Count
+		while not given.places.isEmpty() 'places'
+			var listing = surveyor.read(given.places.pop())
 			batch.left.places.append(exchange(listing.places, value: walk.PlaceList.create(0)))
+			found = search.plus(found, other: listing.files.names.count())
 			given.folders.push(listing.files)
+			if given.goesOn and given.places.isEmpty() and found < filesOfTask and not batch.left.places.isEmpty() then given.places.push(batch.left.places.pop())
 		end 'places'
 		self.perform(given, batch: batch)
 		self.tellInto(batch)
@@ -214,12 +223,13 @@ function searchFolder(mutates batch Batch, mutates searcher search.Searcher, fol
 end 'searchFolder'
 
 function searchHeld(mutates batch Batch, mutates searcher search.Searcher, consumes directory OpenDirectory, folder walk.Folder, count Count, chosen settings.Settings, separator String)
+	// A separator that is asked for goes into the directory's name alone: a name in it holds none.
+	let shown = folder.shown.clone() if chosen.isJson else shownPath(folder.shown, chosen: chosen)
 	for i in 0 upto count 'files'
 		let name = try folder.names.get(i) otherwise panic("searchHeld: a name of the folder")
-		let shown = folder.shownOf(name)
 		let (last, first) = begun(searcher, separator: separator)
-		let found = cache.searchIn(searcher, directory: directory, name: name, shown: shown.clone() if chosen.isJson else shownPath(shown, chosen: chosen))
-		tellTrouble(searcher, shown: shown, found: found, problems: batch.told)
+		let found = cache.searchIn(searcher, directory: directory, name: name, shown: name, after: shown)
+		tellTrouble(searcher, directory: folder.shown, name: name, found: found, problems: batch.told)
 		ended(batch, searcher: searcher, found: found, last: last, first: first)
 		if isEnough(batch.tally, chosen: chosen) then break 'files'
 	end 'files'
@@ -368,6 +378,16 @@ type Crew
 		return workers.count() * tasksHeld
 	end 'room'
 
+	// filesLeft is how many files are left, or enough where there are no fewer.
+	function filesLeft(enough Count) returns Count
+		var count = left.files.count() as Count
+		for folder in left.folders 'folders'
+			if count >= enough then return enough
+			count = search.plus(count, other: folder.names.count())
+		end 'folders'
+		return min(count, enough)
+	end 'filesLeft'
+
 	// nextTask takes a share of what is left, directories first, since only they say how much more there is.
 	function nextTask(mutates self) returns Task
 		var task = Task.empty()
@@ -376,8 +396,10 @@ type Crew
 		while task.places.count() < places and not left.places.isEmpty() 'places'
 			task.places.push(left.places.pop())
 		end 'places'
+		task.goesOn = left.places.count() >= shares
 		if not task.places.isEmpty() then return task
-		var room = filesOfTask
+		// The last tasks are small, so that the workers end at about the same time.
+		var room = max(try self.filesLeft(try shares * filesOfTask otherwise u64.max) / shares otherwise 0, fewestOfTask)
 		while room > 0 and not left.folders.isEmpty() 'folders'
 			var folder = left.folders.pop()
 			if folder.names.count() > room 'more'
