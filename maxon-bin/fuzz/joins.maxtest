@@ -44,6 +44,24 @@ function typedPair() returns JoinCase
 	panic("no seed up to {joinsTestSeeds} draws a pair of typed values")
 end 'typedPair'
 
+// meeting are the containers of the case where its values meet, and returning its closures that return from inside what they
+// give.
+function meeting(c JoinCase) returns JoinContainers
+	var containers = JoinContainers.create(0)
+	for container in joinContainers(c) 'containers'
+		if not container.returning() then containers.push(container)
+	end 'containers'
+	return containers
+end 'meeting'
+
+function returning(c JoinCase) returns JoinContainers
+	var containers = JoinContainers.create(0)
+	for container in joinContainers(c) 'containers'
+		if container.returning() then containers.push(container)
+	end 'containers'
+	return containers
+end 'returning'
+
 // judgesOf names the faults by their judge, container and placements, each ended by a semicolon.
 function judgesOf(faults JoinFaults) returns String
 	var told = ""
@@ -103,7 +121,7 @@ end 'the values of a multiset are distinct'
 test 'a container has a placement for each order of the values, and each order once'
 	for seed in 1 upto joinsTestSeeds 'seeds'
 		let c = drawJoinCase(seed)
-		let containers = joinContainers(c)
+		let containers = meeting(c)
 		let placements = joinPlacements(c, containers: containers)
 		let orders = factorial(c.size())
 		if placements.count() != containers.count() * orders then panic("seed {seed}: {placements.count()} placements of {containers.count()} containers and {c.size()} values")
@@ -112,7 +130,7 @@ test 'a container has a placement for each order of the values, and each order o
 			var order = "{placement.container.name}"
 			for value in 0 upto c.size() 'values'
 				order = "{order} {placement.placeOf(value)}"
-				if placement.valueAt(placement.placeOf(value)) != value then panic("seed {seed}: an order loses the value {value}")
+				if valueIn(placement.order, place: placement.placeOf(value)) != value then panic("seed {seed}: an order loses the value {value}")
 			end 'values'
 			if seen.contains(order) then panic("seed {seed}: the order {order} stands twice")
 			seen.push(order)
@@ -132,7 +150,7 @@ end 'readLines'
 test 'what the values hold is expected in the order they were drawn, whatever order they stand in'
 	for seed in 1 upto joinsTestSeeds 'seeds'
 		let c = drawJoinCase(seed)
-		for container in joinContainers(c) 'containers'
+		for container in meeting(c) 'containers'
 			let placements = joinPlacements(c, containers: [container])
 			let first = try placements.get(0) otherwise panic("seed {seed}: no order")
 			let wanted = readLines(joinExpected(c, placement: first), branches: container.branches())
@@ -179,7 +197,10 @@ test 'the lines of each placement are its function, and its place is made before
 		let lines = program.text.split("\n")
 		for (number, span) in program.spans.enumerated() 'spans'
 			let head = try lines.get(try span.first - 1 otherwise 0) otherwise panic("a span past the program")
-			if not head.startsWith("function p{number}(") then panic("seed {seed}: the first line of placement {number} is '{head}'")
+			// A twin starts with the named functions that stand before the function which calls them.
+			let twin = (try placements.get(number as Count) otherwise panic("a span of no placement")).twin
+			let starts = head.startsWith("function p{number}(") if not twin else head.startsWith("function twin{number}(") or head.startsWith("function inner{number}(")
+			if not starts then panic("seed {seed}: the first line of placement {number} is '{head}'")
 			let end_ = try lines.get(try span.last - 2 otherwise 0) otherwise panic("a span past the program")
 			if end_ != "end 'p{number}'" then panic("seed {seed}: the last line of placement {number} is '{end_}'")
 			let probe = try lines.get(span.built) otherwise panic("a span past the program")
@@ -289,10 +310,100 @@ test 'a smaller case drops a value, a wrap or the `let`s, and is still a case of
 			let placements = joinPlacements(fewer, containers: joinContainers(fewer))
 			_ = joinProgram(fewer, library: joinsTestLibrary(), placements: placements, probes: true)
 			for placement in placements 'placements'
-				_ = joinExpected(fewer, placement: placement)
+				if not placement.container.returning() then _ = joinExpected(fewer, placement: placement)
 			end 'placements'
 			smaller = smaller + 1
 		end 'cases'
 	end 'seeds'
 	if smaller == 0 then panic("no case is made smaller")
 end 'a smaller case drops a value, a wrap or the `let`s, and is still a case of its containers'
+
+test 'a closure that returns is placed beside its twin, and every value is returned where every other is given'
+	var drawn = StringList.create(0)
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		let placements = joinPlacements(c, containers: returning(c))
+		var pairs = StringList.create(0)
+		var at = 0 as Count
+		if placements.count() == 0 then continue 'seeds'
+		while at < placements.count() 'pairs'
+			let closure = placements.get(at)
+			let twin = try placements.get(table.successor(at)) otherwise panic("seed {seed}: a closure with no twin")
+			if closure.twin or not twin.twin or closure.container != twin.container or orderText(placements, at: at) != orderText(placements, at: table.successor(at)) then panic("seed {seed}: {closure.container.name} and its twin do not stand together")
+			drawn.push(closure.container.name.clone())
+			if closure.container == JoinContainer.returnedFallback then pairs.push("{valueIn(closure.order, place: 0)} {valueIn(closure.order, place: 1)}")
+			at = table.successor(table.successor(at))
+		end 'pairs'
+		for given in 0 upto c.size() 'given'
+			for returned in 0 upto c.size() 'returned'
+				if given != returned and not pairs.contains("{given} {returned}") then panic("seed {seed}: the value {returned} is never returned where {given} is given")
+			end 'returned'
+		end 'given'
+		if pairs.count() != c.size() * (try c.size() - 1 otherwise panic("a case of no value")) then panic("seed {seed}: a pair of values stands twice")
+	end 'seeds'
+	for container in JoinContainer.allCases 'containers'
+		if container.returning() and not drawn.contains(container.name) then panic("no seed up to {joinsTestSeeds} places {container.name}")
+	end 'containers'
+end 'a closure that returns is placed beside its twin, and every value is returned where every other is given'
+
+test 'a closure states no result and returns from inside what it gives, and its twin states one'
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		let placements = joinPlacements(c, containers: returning(c))
+		let program = joinProgram(c, library: joinsTestLibrary(), placements: placements, probes: true)
+		let lines = program.text.split("\n")
+		for (number, span) in program.spans.enumerated() 'spans'
+			let placement = try placements.get(number as Count) otherwise panic("a span of no placement")
+			var closures = false
+			var returned = false
+			for line in span.first upto table.successor(span.built) 'lines'
+				let text = try lines.get(try line - 1 otherwise 0) otherwise panic("a span past the program")
+				if text.contains("let c = function(q Arm) gives ") then closures = true
+				if text.contains("return ") or text.endsWith("return") then returned = true
+				if not placement.twin and text.contains(" returns ") then panic("seed {seed}: the closure of {placement.container.name} states a result: {text}")
+			end 'lines'
+			if closures == placement.twin then panic("seed {seed}: placement {number} of {placement.container.name} is no {"named function" if placement.twin else "closure"}")
+			if not returned then panic("seed {seed}: placement {number} of {placement.container.name} returns nowhere")
+		end 'spans'
+	end 'seeds'
+end 'a closure states no result and returns from inside what it gives, and its twin states one'
+
+// judgedPair is what the judges say of a closure and its twin, of these verdicts, among pairs that agree.
+function judgedPair(closure JoinVerdict, twin JoinVerdict) returns String
+	let c = typedPair()
+	let placements = joinPlacements(c, containers: [JoinContainer.returnedFallback])
+	var verdicts = alikeVerdicts(placements.count())
+	try verdicts.set(0, value: closure.clone()) otherwise panic("no placement 0")
+	try verdicts.set(1, value: twin.clone()) otherwise panic("no placement 1")
+	return judgesOf(judgeJoinVerdicts(c, placements: placements, verdicts: verdicts))
+end 'judgedPair'
+
+test 'a closure and its twin that do not agree are a fault, and two orders of one that are not alike are none'
+	let refused = joinRefusal(["E3005"], messages: ["no"])
+	let alike = judgedPair(refused, twin: joinRefusal(["E3005"], messages: ["said otherwise"]))
+	if alike != "" then panic("a pair refused beside a pair accepted gives '{alike}'")
+	let accepted = judgedPair(refused, twin: JoinVerdict.accepted("Arm"))
+	if accepted != "twin returnedFallback 0 1;" then panic("a closure refused whose twin is accepted gives '{accepted}'")
+	let other = judgedPair(refused, twin: joinRefusal(["E3013"], messages: ["no"]))
+	if other != "twin returnedFallback 0 1;" then panic("a closure refused for another code than its twin gives '{other}'")
+end 'a closure and its twin that do not agree are a fault, and two orders of one that are not alike are none'
+
+// printedApart is what the judges say of a run in which every placement of a closure and its twin prints alike but the one at
+// at, which prints other.
+function printedApart(at Count, other String) returns String
+	let c = typedPair()
+	let placements = joinPlacements(c, containers: [JoinContainer.returnedFallback])
+	var printed = StringList.create(0)
+	for _ in placements 'placements'
+		printed.push("0 40 \n")
+	end 'placements'
+	try printed.set(at, value: other.clone()) otherwise panic("no placement {at}")
+	return judgesOf(judgeJoinValues(c, placements: placements, verdicts: alikeVerdicts(placements.count()), printed: printed))
+end 'printedApart'
+
+test 'what a closure prints is held to what its twin prints'
+	let same = printedApart(2, other: "0 40 \n")
+	if same != "" then panic("a closure that prints as its twin does gives '{same}'")
+	let apart = printedApart(2, other: "0 4000 \n")
+	if apart != "value returnedFallback 2 3;" then panic("a closure that prints another value than its twin gives '{apart}'")
+end 'what a closure prints is held to what its twin prints'

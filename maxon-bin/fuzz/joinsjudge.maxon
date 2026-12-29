@@ -1,5 +1,6 @@
 // The judges of the joins generator's programs (joins.maxon). No judge knows what a place should say of its values: each holds
-// what it says to what it says of the same values in another order, or in a call, and what a run prints to what was drawn.
+// what it says to what it says of the same values in another order, or in a call, and what a run prints to what was drawn. A
+// closure that returns from inside what it gives is held to its twin (joinsreturned.maxon).
 
 // JoinVerdict is what the check said of a placement: the type of what its place holds, or the codes and the messages of its
 // refusal, each sorted.
@@ -35,8 +36,11 @@ export typealias JoinVerdicts = Array with JoinVerdict
 
 // JoinJudge is what a fault was found by.
 export enum JoinJudge
-	// value is a run that prints other than what was drawn, or in another order than it stands in.
+	// value is a run that prints other than what was drawn, or in another order than it stands in, and a closure that prints
+	// other than its twin.
 	value
+	// twin is a closure and its twin that are not accepted alike or refused with one code.
+	twin
 	// erased is a message that names a type no program writes.
 	erased
 	// verdict is two orders of one place that are not accepted alike or refused with one code.
@@ -138,14 +142,32 @@ end 'parsedCount'
 export function judgeJoinValues(c JoinCase, placements JoinPlacements, verdicts JoinVerdicts, printed StringList) returns JoinFaults
 	var faults = JoinFaults.create(0)
 	for (at, placement) in placements.enumerated() 'placements'
-		if not (try verdicts.get(at as Count) otherwise panic("fuzz: a placement with no verdict")).isAccepted() then continue 'placements'
-		let wanted = joinExpected(c, placement: placement)
+		if not verdictAt(verdicts, at: at as Count).isAccepted() then continue 'placements'
 		let got = try printed.get(at as Count) otherwise panic("fuzz: a placement with no output")
+		if placement.container.returning() 'closure'
+			let fault = twinValueFault(placement, at: at as Count, got: got, placements: placements, verdicts: verdicts, printed: printed)
+			if fault.isSome() then faults.push(fault.clone().unwrap())
+			continue 'placements'
+		end 'closure'
+		let wanted = joinExpected(c, placement: placement)
 		if got == wanted then continue 'placements'
 		faults.push(JoinFault.make(JoinJudge.value, container: placement.container, first: at as Count, second: at as Count, detail: "it prints:\n{got}where its values give:\n{wanted}"))
 	end 'placements'
 	return faults
 end 'judgeJoinValues'
+
+// twinValueFault is how the closure at at, which printed got, prints other than its twin, or none. A twin that is not accepted
+// prints nothing, and the judge of the verdicts tells that.
+function twinValueFault(placement JoinPlacement, at Count, got String, placements JoinPlacements, verdicts JoinVerdicts, printed StringList) returns Option with JoinFault
+	if placement.twin then return Option.none
+	let next = table.successor(at)
+	let twin = try placements.get(next) otherwise return Option.none
+	if not twin.twin or twin.container != placement.container or orderText(placements, at: next) != orderText(placements, at: at) then return Option.none
+	if not verdictAt(verdicts, at: next).isAccepted() then return Option.none
+	let wanted = try printed.get(next) otherwise panic("fuzz: a twin with no output")
+	if got == wanted then return Option.none
+	return Option.some(JoinFault.make(JoinJudge.value, container: placement.container, first: at, second: next, detail: "the closure of the order {orderText(placements, at: at)} prints:\n{got}where its twin, the named function, prints:\n{wanted}"))
+end 'twinValueFault'
 
 // judgeJoinVerdicts holds the verdicts of the placements to one another: of one container in its orders, and of the array
 // literal and the call, order by order. A container's later judges ask only where its earlier ones found nothing.
@@ -160,6 +182,11 @@ export function judgeJoinVerdicts(c JoinCase, placements JoinPlacements, verdict
 		if orders.count() == 0 then continue 'containers'
 		let erased = erasedFault(container, orders: orders, verdicts: verdicts)
 		if erased.isSome() then faults.push(erased.clone().unwrap())
+		if container.returning() 'closures'
+			let apart_ = twinVerdictFault(container, orders: orders, placements: placements, verdicts: verdicts)
+			if apart_.isSome() then faults.push(apart_.clone().unwrap())
+			continue 'containers'
+		end 'closures'
 		let fault = orderFault(c, container: container, orders: orders, placements: placements, verdicts: verdicts)
 		if fault.isSome() 'apart'
 			faults.push(fault.clone().unwrap())
@@ -208,6 +235,21 @@ function orderFault(c JoinCase, container JoinContainer, orders project.CountLis
 	end 'messages'
 	return Option.none
 end 'orderFault'
+
+// twinVerdictFault is the first closure of the container that the check answers otherwise than its twin, or none. orders are
+// the places of the container's placements, each closure's followed by its twin's.
+function twinVerdictFault(container JoinContainer, orders project.CountList, placements JoinPlacements, verdicts JoinVerdicts) returns Option with JoinFault
+	for index in 0 upto orders.count() 'pairs'
+		let closure = orders.get(index)
+		if (try placements.get(closure) otherwise panic("fuzz: no placement {closure}")).twin then continue 'pairs'
+		let twin = try orders.get(table.successor(index)) otherwise panic("fuzz: a closure with no twin")
+		let said = verdictAt(verdicts, at: closure)
+		let told = verdictAt(verdicts, at: twin)
+		if said.answer() == told.answer() then continue 'pairs'
+		return Option.some(JoinFault.make(JoinJudge.twin, container: container, first: closure, second: twin, detail: "the closure of the order {orderText(placements, at: closure)} is {said.answer()}: {said.message()}\nits twin, the named function, is {told.answer()}: {told.message()}"))
+	end 'pairs'
+	return Option.none
+end 'twinVerdictFault'
 
 function apart(judge JoinJudge, container JoinContainer, first Count, second Count, placements JoinPlacements, verdicts JoinVerdicts) returns JoinFault
 	let one = orderText(placements, at: first)
