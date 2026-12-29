@@ -1,0 +1,270 @@
+// A program in the slot of a staged checkout stands in for a compiler: it dies as one does, and answers its replay as a case
+// needs, so that a replay which tells nothing, hangs or is ended leaves the call the answer that the first run gave.
+
+let FakeInvocations = "invocations.txt"
+
+let FakeReachedEnd = "reached-the-end.txt"
+
+let InvocationLine = "ran"
+
+let FakeDeathStatement = "if CommandLine.args().count() > 1 then panic(\"the compiler in the slot gave up\")"
+
+let AskedStatement = "printError(\"@run-worker\\tasked\\t.\\n\")"
+
+let LoweringStatement = "printError(\"@run-worker\\tstage\\t1\\tlowering\\tapp\\t\\t.\\n\")"
+
+let SilentBoundMs = 100
+
+let SilentLongerMs = 600
+
+let SilentSettingFile = "silent"
+
+let FakeCallId = 2
+
+let AfterReplayCancelId = 3
+
+// appendStatements add a line to file as often as the program that holds them runs.
+function appendStatements(file FilePath) returns String
+	return "\tlet ran = try FilePath.from(\"{FilePath.toSlash(file.path)}\") otherwise panic(\"the file's path\")\n\tvar writer = try FileWriter.openAppend(ran) otherwise panic(\"the file\")\n\ttry writer.writeAllText(\"{InvocationLine}\\n\") otherwise panic(\"the file\")\n"
+end 'appendStatements'
+
+function linesOf(statements StringArray) returns String
+	var body = ""
+	for statement in statements 'statements'
+		body = "{body}\t{statement}\n"
+	end 'statements'
+	return body
+end 'linesOf'
+
+// fakeCompiler counts its runs in counted, dies on a call, and runs replayed where the call's words hold an ask.
+function fakeCompiler(counted FilePath, replayed StringArray) returns String
+	let main = "function main() returns ExitCode\n{appendStatements(counted)}\tfor word in CommandLine.args() 'words'\n\t\tif word.startsWith(\"{harness.RunWorkerPrefix}\") then return replayed()\n\tend 'words'\n\t{FakeDeathStatement}\n\treturn 0\nend 'main'\n"
+	return "{main}\nfunction replayed() returns ExitCode\n{linesOf(replayed)}end 'replayed'\n\n{harness.cameToSource()}"
+end 'fakeCompiler'
+
+// FakeCase is a staged checkout whose slot is a fake compiler.
+type FakeCase
+	export let checkout as FilePath
+	export let dir as FilePath
+	export let counted as FilePath
+
+	static function make(consumes checkout FilePath, consumes dir FilePath, consumes counted FilePath) returns FakeCase
+		return Self{checkout: checkout, dir: dir, counted: counted}
+	end 'make'
+
+	function program() returns FilePath
+		return self.checkout.join(harness.StagedProgramFileName)
+	end 'program'
+
+	function runs() returns Count
+		return harness.fileText(self.counted).countOccurrences(InvocationLine)
+	end 'runs'
+
+	function discard()
+		harness.discardStagedDir(self.dir)
+	end 'discard'
+end 'FakeCase'
+
+function stagedFake(caseDirName String, replayed StringArray) returns FakeCase
+	let dir = harness.testScratchDir().join(caseDirName)
+	let counted = dir.join(FakeInvocations)
+	let checkout = stagedSlotCheckout(caseDirName, source: fakeCompiler(counted, replayed: replayed))
+	return FakeCase.make(checkout, dir: dir, counted: counted)
+end 'stagedFake'
+
+// silentGateEnvironment is a server's whose replays may be silent boundMs.
+function silentGateEnvironment(dir FilePath, boundMs Count) returns Environment
+	let gates = harness.stagingDir("{dir.join("gates").path}")
+	harness.writeStagedFile(gates.join(SilentSettingFile), content: "{boundMs}")
+	var variables = EnvMap.create()
+	variables.upsert(McpGatesVariable, value: "{gates.path}")
+	return Environment.inheritUpdating(variables)
+end 'silentGateEnvironment'
+
+// FakeAnswer is the answer of a check that a fake compiler was run by, and how often it ran.
+type FakeAnswer
+	export let said as String
+	export let text as String
+	export let runs as Count
+
+	static function make(consumes said String, consumes text String, runs Count) returns FakeAnswer
+		return Self{said: said, text: text, runs: runs}
+	end 'make'
+end 'FakeAnswer'
+
+function checkedByFake(fake FakeCase, environment Environment = Environment.inherit) returns FakeAnswer
+	var session = McpSession.start(environment: environment)
+	session.handshake()
+	let answer = session.call(FakeCallId, tool: CheckTool, argumentsJson: pathArgument(fake.program()))
+	_ = session.close()
+	return FakeAnswer.make(errorOf(answer), text: toolCallText(answer), runs: fake.runs())
+end 'checkedByFake'
+
+test 'a death that neither replay comes to again says that no module can be named'
+	let fake = stagedFake("mcp-fake-lives", replayed: [AskedStatement, LoweringStatement, "return 0"])
+	let answered = checkedByFake(fake)
+	fake.discard()
+	try Expect.equal(answered.said, expected: deathAndWords("It did not come again, so no module can be named."), message: answered.text)
+	try Expect.equal(answered.runs, expected: 3, message: "a death that lives alone is replayed on all processors too")
+	try Expect.isFalse(answered.text.contains("@run-worker"), message: "a mark reached the answer: {answered.text}")
+end 'a death that neither replay comes to again says that no module can be named'
+
+test 'a compiler that takes no ask is answered as its first run was'
+	let fake = stagedFake("mcp-fake-older", replayed: ["printError(\"error: unknown option: {harness.RunWorkerPrefix}\\n\")", "return 1"])
+	let answered = checkedByFake(fake)
+	fake.discard()
+	try Expect.equal(answered.said, expected: CompilerEndedByPanic, message: answered.text)
+	try Expect.equal(answered.runs, expected: 2, message: "a compiler that takes no ask is replayed once")
+end 'a compiler that takes no ask is answered as its first run was'
+
+test 'a replay that stopped before a project file\'s program says that it is not run again'
+	let fake = stagedFake("mcp-fake-stopped", replayed: [AskedStatement, "printError(\"@run-worker\\tstopped\\tapp.maxproj\\t.\\n\")", "return 0"])
+	let answered = checkedByFake(fake)
+	fake.discard()
+	try Expect.equal(answered.said, expected: deathAndWords("It did not come again up to the run of `app.maxproj`, which is not run a second time."), message: answered.text)
+end 'a replay that stopped before a project file\'s program says that it is not run again'
+
+test 'a replay that falls silent is ended, and the answer names what it was at'
+	let fake = stagedFake("mcp-fake-silent", replayed: [AskedStatement, LoweringStatement, "var reader = Console.stdin()", "_ = try reader.readBytes(1) otherwise ByteArray.create(0)", "sleep(600000)", "return 0"])
+	let answered = checkedByFake(fake, environment: silentGateEnvironment(fake.dir, boundMs: SilentBoundMs))
+	fake.discard()
+	try Expect.equal(answered.said, expected: deathAndWords("It did not answer for 120 s and was ended while lowering `app`."), message: answered.text)
+	try Expect.equal(answered.runs, expected: 2, message: "a replay that hangs is not run again")
+end 'a replay that falls silent is ended, and the answer names what it was at'
+
+// The replay as usual is the third run of the compiler in the slot, and hangs with a stage open.
+test 'a replay as usual that falls silent is not told as a death that came again'
+	let counted = harness.testScratchDir().join("mcp-fake-silent-together").join(FakeInvocations)
+	let third = "let runs = try File.readText(try FilePath.from(\"{FilePath.toSlash(counted.path)}\") otherwise panic(\"a path\")) otherwise panic(\"the file\")"
+	let fake = stagedFake("mcp-fake-silent-together", replayed: [AskedStatement, third, "if runs.countOccurrences(\"{InvocationLine}\") < 3 then return 0", LoweringStatement, "sleep(600000)", "return 0"])
+	let answered = checkedByFake(fake, environment: silentGateEnvironment(fake.dir, boundMs: SilentBoundMs))
+	fake.discard()
+	try Expect.equal(answered.said, expected: deathAndWords("It did not come again with one task at a time, and as the compiler usually runs it did not answer for 120 s and was ended; open were: lowering `app`."), message: answered.text)
+end 'a replay as usual that falls silent is not told as a death that came again'
+
+test 'a replay that never said it records is not ended for its silence'
+	let dir = harness.testScratchDir().join("mcp-fake-unasked")
+	let reached = dir.join(FakeReachedEnd)
+	let marking = "try File.writeText(try FilePath.from(\"{FilePath.toSlash(reached.path)}\") otherwise panic(\"a path\"), content: \"end\") otherwise panic(\"the file\")"
+	let fake = stagedFake("mcp-fake-unasked", replayed: ["sleep({SilentLongerMs})", marking, "return 0"])
+	let answered = checkedByFake(fake, environment: silentGateEnvironment(fake.dir, boundMs: SilentBoundMs))
+	let came = File.exists(reached)
+	fake.discard()
+	try Expect.isTrue(came, message: "the replay was ended before its end: {answered.text}")
+	try Expect.equal(answered.said, expected: CompilerEndedByPanic, message: answered.text)
+end 'a replay that never said it records is not ended for its silence'
+
+// The statements of a replay that says it records, tells its identity at port and waits to be ordered to end.
+function heldReplay(port NetworkPort) returns StringArray
+	var statements = [AskedStatement, LoweringStatement]
+	statements.append(harness.OwnIdentityStatements.clone())
+	statements.push(identityToldStatement("\"{port}\""))
+	statements.append(["var reader = Console.stdin()", "while true 'draining'", "\tlet chunk = try reader.readBytes(4096) otherwise break 'draining'", "\tif chunk.isEmpty() then break 'draining'", "end 'draining'", "return 0"])
+	return statements
+end 'heldReplay'
+
+// HeldCall is a check whose replay waits, the session that asked it, and the process of the replay.
+type HeldCall
+	var session as McpSession
+	export let identity as ProcessIdentity
+	export let fake as FakeCase
+
+	static function make(consumes session McpSession, consumes identity ProcessIdentity, consumes fake FakeCase) returns HeldCall
+		return Self{session: session, identity: identity, fake: fake}
+	end 'make'
+end 'HeldCall'
+
+function heldCall(caseDirName String, seconds Count) returns HeldCall throws TestFailure
+	var meeting = harness.Rendezvous.open()
+	let fake = stagedFake(caseDirName, replayed: heldReplay(meeting.port()))
+	var session = McpSession.start()
+	session.handshake()
+	session.send(toolCallRequest(FakeCallId, tool: CheckTool, argumentsJson: argumentsOf([pathMember(fake.program()), secondsMember(seconds)])))
+	let identity = try tryToldIdentity(meeting) otherwise (e) 'untold'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [fake.dir.clone()])
+	end 'untold'
+	meeting.close()
+	return HeldCall.make(session, identity: identity, fake: fake)
+end 'heldCall'
+
+function expectFirstAnswer(answer JsonDoc) throws TestFailure
+	try Expect.equal(responseId(answer), expected: FakeCallId, message: toolCallText(answer))
+	try Expect.equal(errorOf(answer), expected: CompilerEndedByPanic, message: "the answer is not the first run's: {toolCallText(answer)}")
+end 'expectFirstAnswer'
+
+test 'a cancel during a replay ends it and answers the call as its first run did'
+	var held = try heldCall("mcp-fake-cancel", seconds: 600)
+	held.session.send(cancelledNotification(FakeCallId))
+	held.session.send(methodRequest(AfterReplayCancelId, method: PingMethod))
+	let first = held.session.response()
+	let next = held.session.response()
+	let ended = harness.endOf(held.identity)
+	let (code, rest) = held.session.closeAndReadRest()
+	held.fake.discard()
+	try expectFirstAnswer(first)
+	try Expect.equal(responseId(next), expected: AfterReplayCancelId, message: Json.stringify(next))
+	try Expect.isTrue(ended.isEnded(), message: "the replay {held.identity} of the cancelled call is still alive: {ended}")
+	try Expect.equal(rest, expected: "")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a cancel during a replay ends it and answers the call as its first run did'
+
+test 'a replay that the call\'s deadline cuts off leaves the call its first run\'s answer'
+	var held = try heldCall("mcp-fake-deadline", seconds: 2)
+	let first = held.session.response()
+	let ended = harness.endOf(held.identity)
+	let (code, _) = held.session.closeAndReadRest()
+	held.fake.discard()
+	try expectFirstAnswer(first)
+	try Expect.isTrue(ended.isEnded(), message: "the replay {held.identity} of the late call is still alive: {ended}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a replay that the call\'s deadline cuts off leaves the call its first run\'s answer'
+
+test 'a server that ends during a replay ends it and answers the call as its first run did'
+	var held = try heldCall("mcp-fake-shutdown", seconds: 600)
+	let (code, rest) = held.session.closeAndReadRest()
+	let ended = harness.endOf(held.identity)
+	held.fake.discard()
+	let answer = try Json.parse(rest.trim()) otherwise throw TestFailure.assertion
+	try expectFirstAnswer(answer)
+	try Expect.isTrue(ended.isEnded(), message: "the replay {held.identity} is still alive: {ended}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a server that ends during a replay ends it and answers the call as its first run did'
+
+// goneDuringReplay posts a check of fake, drops it once its replay waits, and is the replay's process.
+function goneDuringReplay(address HttpMcpAddress, fake FakeCase, mutates meeting harness.Rendezvous) returns ProcessIdentity throws McpClientError
+	var client = try address.sendPost(modernToolCall(FakeCallId, tool: CheckTool, argumentsJson: pathArgument(fake.program())))
+	let identity = try tryToldIdentity(meeting) otherwise (e) 'untold'
+		try client.close() otherwise ignore
+		throw e
+	end 'untold'
+	try client.close() otherwise ignore
+	return identity
+end 'goneDuringReplay'
+
+test 'a client that goes during a replay over HTTP leaves no child of it'
+	var meeting = harness.Rendezvous.open()
+	let fake = stagedFake("mcp-fake-http-gone", replayed: heldReplay(meeting.port()))
+	var server = try startHttpServer()
+	let identity = try goneDuringReplay(server.address, fake: fake, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: [fake.dir.clone()])
+	end 'failed'
+	meeting.close()
+	let ended = harness.endOf(identity)
+	let code = try stopHttpServer(server, cleanupDirs: [fake.dir.clone()])
+	try Expect.isTrue(ended.isEnded(), message: "the replay {identity} of a call whose client went is still alive: {ended}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a client that goes during a replay over HTTP leaves no child of it'
+
+test 'a program\'s own panic, passed on by the compiler, starts no replay'
+	let dir = harness.testScratchDir().join("mcp-fake-program-forwarded")
+	let counted = dir.join(FakeInvocations)
+	let source = "function main() returns ExitCode\n{appendStatements(counted)}\tprintError(\"panic at main.maxon:1: gave up\\nstack trace, build 3f9c21aa04be7710\\n\")\n\treturn 2\nend 'main'\n"
+	let checkout = stagedSlotCheckout("mcp-fake-program-forwarded", source: source)
+	let answer = callTool(ExecuteTool, argumentsJson: pathArgument(checkout.join(harness.StagedProgramFileName)))
+	let runs = harness.fileText(counted).countOccurrences(InvocationLine)
+	harness.discardStagedDir(dir)
+	try Expect.equal(errorOf(answer), expected: "", message: toolCallText(answer))
+	try Expect.equal(runs, expected: 1, message: "a program's own panic was replayed")
+end 'a program\'s own panic, passed on by the compiler, starts no replay'

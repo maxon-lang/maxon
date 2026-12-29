@@ -10,11 +10,7 @@ export let traceBuildDigits = 16 as Count
 // compilerDeath is what a parent says of the compiler it started at executable where that died by its own panic or fault,
 // none where it ended otherwise. A trace of a build that the file does not hold, as one that replaced it since, is none.
 export function compilerDeath(executable FilePath, status TerminationStatus, errorOutput String) returns Option with String
-	let fatal = match status 'status'
-		exited(code) gives code as Count == backend.fatalExitCode
-		signalled gives false
-	end 'status'
-	if not fatal then return Option.none
+	if not exitedFatally(status) then return Option.none
 	let traced = match consumes dyingBuild(errorOutput) 'trace'
 		some(id) gives isBuildOf(executable, id: id)
 		none gives false
@@ -22,6 +18,22 @@ export function compilerDeath(executable FilePath, status TerminationStatus, err
 	if not traced then return Option.none
 	return Option.some("the compiler ended ({target.endWords(status)})")
 end 'compilerDeath'
+
+// exitedFatally is whether status is the exit of a process that its own runtime ended for a panic or a fault.
+function exitedFatally(status TerminationStatus) returns bool
+	return match status 'status'
+		exited(code) gives code as Count == backend.fatalExitCode
+		signalled gives false
+	end 'status'
+end 'exitedFatally'
+
+// endedByItself is whether status is an exit of the process's own making that says of no panic or fault of it.
+export function endedByItself(status TerminationStatus) returns bool
+	return match status 'status'
+		exited(code) gives code as Count != backend.fatalExitCode
+		signalled gives false
+	end 'status'
+end 'endedByItself'
 
 // dyingBuild is the build ID of the last trace of errorOutput, since a process writes nothing past its own.
 function dyingBuild(errorOutput String) returns Option with String

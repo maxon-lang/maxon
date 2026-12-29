@@ -5,6 +5,9 @@
 // plantedExitCode is the code a planted exit ends with.
 let plantedExitCode = 3 as ExitCode
 
+// plantedHangMs is longer than any parent waits for a child.
+let plantedHangMs = 86400000 as Milliseconds
+
 // plantedDepth is a recursion that no stack holds.
 let plantedDepth = 0x4000000000000000 as Count
 
@@ -13,12 +16,14 @@ export enum PlantedDeath
 	panics
 	overflows
 	exits
+	hangs
 
 	export function word() returns String
 		return match self 'death'
 			panics gives "panic"
 			overflows gives "overflow"
 			exits gives "exit"
+			hangs gives "hang"
 		end 'death'
 	end 'word'
 
@@ -28,6 +33,7 @@ export enum PlantedDeath
 			panics then panic("{said}")
 			overflows then print("{recursedPast(0)}\n")
 			exits then Process.exit(plantedExitCode)
+			hangs then sleep(plantedHangMs)
 		end 'death'
 	end 'dies'
 end 'PlantedDeath'
@@ -87,7 +93,8 @@ type MarkedFunction
 	var place as Option with table.SourcePlace
 
 	static function of(p Project, ms ModuleState, consumes name String, declaring diag.ModuleID, node NodeID) returns MarkedFunction
-		return MarkedFunction{name: name, declaring: declaring, place: placeOfNode(p, ms: ms, module: declaring, node: node)}
+		let place = placeOfNode(p, ms: ms, module: declaring, node: node, name: name)
+		return MarkedFunction{name: name, declaring: declaring, place: place}
 	end 'of'
 end 'MarkedFunction'
 
@@ -102,7 +109,8 @@ end 'functionBegins'
 export function declarationBegins(p Project, ms ModuleState, tree Tree, d Decl)
 	if not p.work.isOn then return
 	let name = d.name()
-	let place = placeAt(p.moduleAt(modIndex(ms.module)).files, lines: tree.lineTable, offset: d.offset(tree))
+	var place = Option.none as Option with table.SourcePlace
+	if not p.compilerWroteAt(ms.module, offset: d.offset(tree), name: name) then place = placeAt(p.work, files: p.moduleAt(modIndex(ms.module)).files, lines: tree.lineTable, offset: d.offset(tree), root: p.root, stagedFrom: p.stagedFrom)
 	let mark = table.Mark.functionBegan(displayOfTask(p, module: ms.module), name: Option.some(name.clone()), place: place, elsewhere: false)
 	p.work.enter(mark, name: Option.some(name))
 end 'declarationBegins'
@@ -117,19 +125,29 @@ end 'functionEnds'
 export type ParseDoor
 	var work as Work
 	var module as String
+	// root and stagedFrom are the project's, for the file a mark names (placeAt).
+	var root as String
+	var stagedFrom as String
 
 	export static function off() returns ParseDoor
-		return ParseDoor{work: Work.off(), module: ""}
+		return ParseDoor{work: Work.off(), module: "", root: "", stagedFrom: ""}
 	end 'off'
 
-	export static function of(consumes work Work, module diag.ModuleID, path String) returns ParseDoor
-		return ParseDoor{work: work, module: displayOfModule(module, path: path)}
+	export static function of(p Project, module diag.ModuleID, path String) returns ParseDoor
+		if not p.work.isOn then return ParseDoor.off()
+		return ParseDoor{work: p.work.clone(), module: displayOfModule(module, path: path), root: p.root.clone(), stagedFrom: p.stagedFrom.clone()}
 	end 'of'
 
-	export function begins(files FileSpanList, lines LineTable, offset diag.U32)
+	export function isOn() returns bool
+		return work.isOn
+	end 'isOn'
+
+	// begins is the door of the declaration at offset, which compilerWrote says is one the compiler wrote into the source: it
+	// is placed nowhere, standing in no file of an author's.
+	export function begins(files FileSpanList, lines LineTable, offset diag.U32, compilerWrote bool)
 		if not work.isOn then return
-		let mark = table.Mark.functionBegan(module.clone(), name: Option.none, place: placeAt(files, lines: lines, offset: offset), elsewhere: false)
-		work.enter(mark, name: Option.none)
+		let place = Option.none as Option with table.SourcePlace if compilerWrote else placeAt(work, files: files, lines: lines, offset: offset, root: root, stagedFrom: stagedFrom)
+		work.enter(table.Mark.functionBegan(module.clone(), name: Option.none, place: place, elsewhere: false), name: Option.none)
 	end 'begins'
 
 	export function ends()
@@ -158,16 +176,24 @@ function markedFunction(p Project, ms ModuleState, f FuncID) returns MarkedFunct
 	return MarkedFunction.of(p, ms: ms, name: funcTitle(p, tt: ms.types, ft: ms.funcs, f: source), declaring: declaring, node: node)
 end 'markedFunction'
 
-// placeOfNode is where the node of a declaration stands, none for a function that the compiler made, which has no node, and
-// for a module whose source the compile holds no more.
-function placeOfNode(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns Option with table.SourcePlace
+// placeOfNode is where the node of the declaration of name stands, none for a function that the compiler made, which has no
+// node, for one that it wrote into a source (Project.compilerWroteAt) and for a module whose source the compile holds no more.
+function placeOfNode(p Project, ms ModuleState, module diag.ModuleID, node NodeID, name String) returns Option with table.SourcePlace
 	if node == 0 or module == diag.stdlibID then return Option.none
 	if p.moduleAt(modIndex(module)).files.count() == 0 then return Option.none
 	let offset = treeOf(p, ms: ms, module: module).startOf(node)
-	return placeAt(p.moduleAt(modIndex(module)).files, lines: treeOf(p, ms: ms, module: module).lineTable, offset: offset)
+	if p.compilerWroteAt(module, offset: offset, name: name) then return Option.none
+	return placeAt(p.work, files: p.moduleAt(modIndex(module)).files, lines: treeOf(p, ms: ms, module: module).lineTable, offset: offset, root: p.root, stagedFrom: p.stagedFrom)
 end 'placeOfNode'
 
-function placeAt(files FileSpanList, lines LineTable, offset diag.U32) returns Option with table.SourcePlace
+// placeAt is where offset of files stands as a mark says it, a file of a staged copy named as originalOf has it, and none
+// where work writes no mark.
+function placeAt(work Work, files FileSpanList, lines LineTable, offset diag.U32, root String, stagedFrom String) returns Option with table.SourcePlace
+	if not work.marks then return Option.none
 	let at = locateTextOffset(lines, files: files, offset: offset)
-	return Option.some(table.SourcePlace.make(at.file.clone(), line: at.line))
+	let file = match consumes originalOf(at.file, copy: root, original: stagedFrom) 'original'
+		some(path) gives path
+		none gives at.file.clone()
+	end 'original'
+	return Option.some(table.SourcePlace.make(file, line: at.line))
 end 'placeAt'

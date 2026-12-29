@@ -1567,38 +1567,15 @@ end 'readAgain'
 // absolute, so that no spelling of either (`.`, a relative path, either separator, a trailing one) decides it, and they are
 // compared whole names at a time, as the host compares paths (FilePath.canonicalForCompare).
 export function pathBelow(path String, dir String) returns Option with String
-	return belowAbsolute(absolutePath(path), base: absolutePath(dir))
+	return ast.belowAbsolute(absolutePath(path), base: absolutePath(dir))
 end 'pathBelow'
-
-// pathUnder is the path of what lies at rest below root, rest being what pathBelow cuts: root itself where rest is empty, which
-// a root that is one file has to be, since no name lies below it.
-export function pathUnder(root String, rest String) returns String
-	if rest.isEmpty() then return root.clone()
-	return FilePath.joinedSpelling(root, name: rest)
-end 'pathUnder'
 
 // authoredPath is the path that path, of a file or directory in a staged copy of the project p (Project.stagedFrom), was copied
 // from, and none where path is no part of such a copy: a project whose root is not found yet, which may hold the runtime already, has none.
 export function authoredPath(p ast.Project, path String) returns Option with String
 	if p.stagedFrom == "" or p.root == "" then return Option.none
-	return match consumes pathBelow(path, dir: p.root) 'below'
-		some(rest) gives Option.some(pathUnder(p.stagedFrom, rest: FilePath.toSlash(rest)))
-		none gives Option.none
-	end 'below'
+	return ast.originalOf(absolutePath(path), copy: absolutePath(p.root), original: p.stagedFrom)
 end 'authoredPath'
-
-// belowAbsolute is pathBelow of paths that are absolute already, for a caller that tests many against one directory, or that
-// keeps the `..` which pathBelow folds.
-export function belowAbsolute(full String, base String) returns Option with String
-	let n = base.byteLength()
-	if full.byteLength() < n then return Option.none
-	if FilePath.canonicalForCompare(full.sliceBytes(0, endPos: n)) != FilePath.canonicalForCompare(base) then return Option.none
-	if full.byteLength() == n then return Option.some("")
-	// A base that is a root alone ends in its separator (absolutePath keeps it), and the names below it follow directly.
-	if FilePath.rootLengthOf(base) == n then return Option.some(full.sliceBytes(n, endPos: full.byteLength()).clone())
-	if not FilePath.isSeparator(full.byteAt(n)) then return Option.none
-	return Option.some(full.sliceBytes(n + 1, endPos: full.byteLength()).clone())
-end 'belowAbsolute'
 
 // HeldDirectory is what the held files put directly in one directory: the paths of its source files as they are spelled, the
 // names of the directories below it that hold a file, each once, and whether it holds an ignore marker.
@@ -2396,7 +2373,7 @@ function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory Sou
 	end 'digests'
 	let modID = ms.source.id
 	var unrecorded = ast.TargetReads.none()
-	let door = ast.ParseDoor.of(p.work.clone(), module: modID, path: mPath)
+	let door = ast.ParseDoor.of(p, module: modID, path: mPath)
 	let res = syntax.parseModuleFiles(modID, path: mPath, filePaths: fPaths, fileTexts: fTexts, conditions: syntax.BuildConditions.make(p.targetReadBy(unrecorded), debugStream: p.debugStream, bootstrap: p.bootstrap), order: p.sourceOrder, libraryTier: ms.source.tier.inLibraryTier(), recovers: true, minted: p.minted, door: door)
 	match consumes res 'pr'
 		ok(parsedMod) then ms.parsed = parsedMod

@@ -1,0 +1,33 @@
+// A worker that runs a case alone records what it is at, and one that then writes nothing with a stage open is ended. A test
+// holds a worker at a door (`hang`) and sets the bound short, by the file `silent` of the gates' directory.
+
+// The first worker has both programs and dies as it takes up the first, so that the run of that program alone is the one that
+// comes to the door.
+let HangingDeaths = "run/a.maxon=panic+crowded,@lower:plantedTarget=hang"
+
+let SilentBoundMs = 1500
+
+let HeldProgram = "typealias Shown = int(0 to 1000)\n\nfunction plantedTarget(n Shown) returns Shown\n\tprint(\"\{n\}\\n\")\n\treturn n\nend 'plantedTarget'\n\nfunction main() returns ExitCode\n\t_ = plantedTarget(2)\n\treturn 0\nend 'main'\n"
+
+let UnheldProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// The line of HeldProgram that declares plantedTarget.
+let HeldTargetLine = 3
+
+test 'a worker of a run that stops answering is ended, and its case fails with what it was at'
+	let files = [harness.TreeFile.make("tests/run/a.maxon", content: HeldProgram), harness.TreeFile.make("tests/run/b.maxon", content: UnheldProgram)]
+	let staged = harness.CommandCase.stagedIn("cli-worker-hangs", files: files)
+	let gates = harness.stagingDir("{staged.root.join("gates").path}")
+	harness.writeStagedFile(gates.join("silent"), content: "{SilentBoundMs}")
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(harness.WorkerDeathVariable, value: HangingDeaths)
+	overrides.upsert("MAXON_MCP_GATES", value: "{gates.path}")
+	let ran = staged.runWithEnvironment(["corpus", "--target=wasm32-wasi", "--compile-only", "tests"], overrides: overrides)
+	let program = FilePath.toSlash(staged.tree.join("tests/run/a.maxon").path)
+	staged.discard()
+	let said = "It {ran.status.description()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.contains(ran.stdout, needle: "the compiler did not answer for 120 s and was ended", message: said)
+	try Expect.contains(FilePath.toSlash(ran.stdout), needle: "It was ended while lowering `plantedTarget`, ", message: said)
+	try Expect.contains(FilePath.toSlash(ran.stdout), needle: "a.maxon:{HeldTargetLine}.", message: "the death does not name {program}: {said}")
+	try Expect.contains(ran.stdout, needle: "\n1 passed, 1 failed, ", message: said)
+end 'a worker of a run that stops answering is ended, and its case fails with what it was at'

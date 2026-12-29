@@ -1,7 +1,5 @@
 let TickMs = 100 as DurationMs
 
-let McpGatesVariable = "MAXON_MCP_GATES"
-
 let CleanExitCode = 0 as ExitCode
 
 let SessionFraming = jsonrpc.Framing.line
@@ -98,6 +96,7 @@ union SessionEvent
 	arrival(arrival Arrival)
 	output(key CallKey, stream OutputStream, text String)
 	debugLine(key CallKey, reader ChildOutputReader, read jsonrpc.OutputLine)
+	replayed(key CallKey, reading toolchild.ChildReading, errors StringArray, silent bool)
 	tick
 	debugIdle(gated bool)
 	stdinEnded(broken Option with String)
@@ -223,12 +222,19 @@ type RunningCall
 	var outputsEnded as OutputsEnded
 	var fate as CallFate
 	var callDir as Option with FilePath
-	// progressFile is where a child that runs tests was asked to write how many are done (toolchild.testProgressVariable).
+	// progressFile is where the child was asked to tell its progress (toolchild.testProgressVariable).
 	var progressFile as Option with FilePath
 	var debug as DebugState
+	// arguments is the command line of the child, which a replay runs again.
+	var arguments as StringArray
+	// death is what the answer says of a child that died by a panic of the compiler itself, none where it ended otherwise, an
+	// end that the server ordered among them. It is judged once, as the first run ends, before a replay takes its child's
+	// place, and a replay adds what it learned.
+	var death as Option with String
+	var replay as Option with Replay
 
-	static function make(key CallKey, consumes request CallRequest, consumes role CallRole, consumes tool String, consumes compiler FilePath, consumes child toolchild.ToolChild, consumes callDir Option with FilePath, consumes progressFile Option with FilePath) returns RunningCall
-		return Self{key: key, request: Option.some(request), role: role, tool: tool, compiler: compiler, child: child, settled: Option.none, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, progressFile: progressFile, debug: DebugState.fresh()}
+	static function make(key CallKey, consumes request CallRequest, consumes role CallRole, consumes tool String, consumes compiler FilePath, consumes child toolchild.ToolChild, consumes callDir Option with FilePath, consumes progressFile Option with FilePath, consumes arguments StringArray) returns RunningCall
+		return Self{key: key, request: Option.some(request), role: role, tool: tool, compiler: compiler, child: child, settled: Option.none, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, progressFile: progressFile, debug: DebugState.fresh(), arguments: arguments, death: Option.none, replay: Option.none}
 	end 'make'
 
 	// takeDueNotice is the progress notice of the request in flight whose time has come, none where none has.
@@ -296,15 +302,59 @@ type RunningCall
 		self.settled = Option.some(ending)
 	end 'settle'
 
-	// compilerDeath is what the answer says where the child died by a panic of the compiler itself, none where it ended
-	// otherwise, an end that the server ordered among them.
-	function compilerDeath() returns Option with String
-		if self.fate != CallFate.running then return Option.none
-		return match self.child.status 'status'
-			some(status) gives toolchild.compilerDeath(self.compiler, status: status, errorOutput: self.stderr)
-			none gives Option.none
+	// judgeDeath keeps what the end of the first run says of the compiler.
+	function judgeDeath(mutates self)
+		if self.fate != CallFate.running then return
+		match self.child.status 'status'
+			some(status) then self.death = toolchild.compilerDeath(self.compiler, status: status, errorOutput: self.stderr)
+			none then return
 		end 'status'
-	end 'compilerDeath'
+	end 'judgeDeath'
+
+	// addToDeath adds what a replay learned, if anything, to what the answer says of the death.
+	function addToDeath(mutates self, words Option with String)
+		if not words.isSome() then return
+		let said = self.death.clone().unwrap()
+		self.death = Option.some("{said}\n{words.clone().unwrap()}")
+	end 'addToDeath'
+
+	// mayReplay is whether the call's child is one to run again: one that compiles in stages and died by the compiler's own
+	// death, of a call with a scratch directory to hold what the replay is asked.
+	function mayReplay() returns bool
+		return self.death.isSome() and self.callDir.isSome() and replaysRole(self.role)
+	end 'mayReplay'
+
+	// ranProjectFile is whether the child told that it was to run a project file's program.
+	function ranProjectFile() returns bool
+		var file as FilePath
+		match self.progressFile 'file'
+			some(path) then file = path.clone()
+			none then return false
+		end 'file'
+		let told = try File.readText(file) otherwise return false
+		return toolchild.notedProjectFileRun(told)
+	end 'ranProjectFile'
+
+	// isReplaying is whether a replay of the call runs while the request waits for its answer.
+	function isReplaying() returns bool
+		return self.fate == CallFate.running and self.replay.isSome() and self.request.isSome()
+	end 'isReplaying'
+
+	// takeReplay takes the replay of a call that has one, for the caller to change.
+	function takeReplay(mutates self) returns Replay
+		return match consumes exchange(self.replay, value: Option.none as Option with Replay) 'replay'
+			some(running) gives running
+			none gives panic("RunningCall.takeReplay: a call with no replay")
+		end 'replay'
+	end 'takeReplay'
+
+	// replayFellSilent ends the tree of a replay's child that has been silent for too long.
+	function replayFellSilent(mutates self)
+		var running = self.takeReplay()
+		running.silent = true
+		self.replay = Option.some(running)
+		_ = self.child.endSilent()
+	end 'replayFellSilent'
 
 	// exitIsProgramCode is whether the child's exit code may be that of a program it ran. A child ordered to end while it ran
 	// exits by the order, with a code of its own.
@@ -509,6 +559,8 @@ typealias CallPlaces = Array with Count
 
 typealias ClientIds = Array with ClientId
 
+typealias CallKeys = Array with CallKey
+
 // Prepared is a call's scratch directory, made and with its source staged when it needs one, or the problem that left it none.
 union Prepared
 	ready(callDir Option with FilePath)
@@ -537,9 +589,13 @@ type Session
 	var idleWaiting as bool
 	var gates as project.WorkGates
 	var scratch as ServerScratch
+	// plant is the death at a stage that a test has the server's children die by (toolchild.plantedDeaths).
+	var plant as Option with toolchild.WorkPlant
+	// silentBoundMs is how long a replay that records may write nothing.
+	var silentBoundMs as WaitDeadlineMs
 
 	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), activeClient: Option.none, activeRevision: Revision.handshake, activeProgressToken: Option.none, calls: RunningCalls.create(0), replies: OutgoingReplies.create(0), notices: ProgressNotices.create(0), goneClients: StringArray.create(0), goneHeld: false, schedule: ProgressSchedule.usual(), events: AwaitedEvents.none(), nextKey: 0, ticking: false, idleWaiting: false, gates: project.WorkGates.none(), scratch: scratch}
+		return Self{tools: toolRoster(), activeClient: Option.none, activeRevision: Revision.handshake, activeProgressToken: Option.none, calls: RunningCalls.create(0), replies: OutgoingReplies.create(0), notices: ProgressNotices.create(0), goneClients: StringArray.create(0), goneHeld: false, schedule: ProgressSchedule.usual(), events: AwaitedEvents.none(), nextKey: 0, ticking: false, idleWaiting: false, gates: project.WorkGates.none(), scratch: scratch, plant: Option.none, silentBoundMs: table.silentChildBound}
 	end 'make'
 
 	function currentClient() returns ClientId
@@ -590,8 +646,8 @@ type Session
 	// scratch directory then removed.
 	function startCall(mutates self, consumes request CallRequest, consumes plan ChildPlan, consumes role CallRole) returns Option with Unstarted
 		let key = self.takeKey()
-		let counted = countsTests(request, role: role)
-		match consumes self.prepareScratch(key, needed: needsScratch(plan), wanted: counted, subject: plan.subject) 'prepared'
+		let wanted = countsTests(request, role: role) or replaysRole(role)
+		match consumes self.prepareScratch(key, needed: needsScratch(plan), wanted: wanted, subject: plan.subject) 'prepared'
 			ready(callDir) then return self.startIn(request, plan: plan, role: role, key: key, callDir: callDir)
 			refused(problem) then return Option.some(Unstarted.make(problem, compiler: Option.none))
 		end 'prepared'
@@ -605,7 +661,7 @@ type Session
 
 	// spawnFor spawns a call's child on the compiler that answers for path, or is why it did not start, its scratch directory
 	// then removed.
-	function spawnFor(mutates self, path Option with FilePath, consumes request CallRequest, consumes role CallRole, arguments StringArray, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
+	function spawnFor(mutates self, path Option with FilePath, consumes request CallRequest, consumes role CallRole, consumes arguments StringArray, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
 		match consumes compilerFor(path) 'chosen'
 			compiler(chosen) then return self.spawnChild(request, role: role, arguments: arguments, compiler: chosen, key: key, callDir: callDir)
 			refused(problem) then return refusedCall(callDir, problem: problem)
@@ -630,15 +686,16 @@ type Session
 
 	// spawnChild runs a call's child and reads its output beside the session, or is why it did not start, once the call's
 	// scratch directory is removed.
-	function spawnChild(mutates self, consumes request CallRequest, consumes role CallRole, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
-		let lineBytes = toolchild.commandLineBytes(compiler, arguments: arguments)
+	function spawnChild(mutates self, consumes request CallRequest, consumes role CallRole, consumes arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
+		let words = self.firstRunWords(role, arguments: arguments, compiler: compiler, callDir: callDir)
+		let lineBytes = toolchild.commandLineBytes(compiler, arguments: words)
 		if lineBytes > toolchild.mostCommandLineBytes 'tooLong'
 			discardCallDir(callDir)
 			let problem = "the arguments are too long: the compiler this call runs would be started on a command line of {lineBytes} bytes, and a command line holds at most {toolchild.mostCommandLineBytes} bytes, counted as Windows quotes it, on every host"
 			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler.path}")))
 		end 'tooLong'
 		let progressFile = testProgressFileOf(request, role: role, callDir: callDir)
-		var child = try toolchild.ToolChild.spawn(compiler, arguments: arguments, environment: childEnvironment(progressFile)) otherwise (failure) 'unspawned'
+		var child = try toolchild.ToolChild.spawn(compiler, arguments: words, environment: childEnvironment(progressFile)) otherwise (failure) 'unspawned'
 			discardCallDir(callDir)
 			let problem = checkout.slotBeingWrittenText(compiler) if checkout.spawnFoundTheSlotBusy(failure) else "{compiler.path} did not start: {failure.displayReason()}"
 			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler.path}")))
@@ -657,10 +714,148 @@ type Session
 		end 'whole'
 		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors), source: EventSource.session)
 		let tool = request.tool.clone()
-		self.calls.push(RunningCall.make(key, request: request, role: role, tool: tool, compiler: compiler, child: child, callDir: callDir, progressFile: progressFile))
+		self.calls.push(RunningCall.make(key, request: request, role: role, tool: tool, compiler: compiler, child: child, callDir: callDir, progressFile: progressFile, arguments: arguments))
 		self.armTick()
 		return Option.none
 	end 'spawnChild'
+
+	// firstRunWords is the command line of a call's first child: arguments, with the ask that holds a planted death where a
+	// test plants one at a child that compiles in stages.
+	function firstRunWords(role CallRole, arguments StringArray, compiler FilePath, callDir Option with FilePath) returns StringArray
+		if not self.plant.isSome() or not replaysRole(role) then return arguments.clone()
+		var dir as FilePath
+		match callDir 'call'
+			some(path) then dir = path.clone()
+			none then return arguments.clone()
+		end 'call'
+		let ask = toolchild.WorkAsk.make(toolchild.WorkPass.none, runsProjectPrograms: false, plant: self.plant.clone())
+		return match consumes askedWords(dir, ask: ask, arguments: arguments, compiler: compiler) 'asked'
+			some(words) gives words
+			none gives arguments.clone()
+		end 'asked'
+	end 'firstRunWords'
+
+	// replayOrAnswer runs the command line of a call whose child has ended again, where it is one to run again and its deadline
+	// has not passed, and else answers it.
+	function replayOrAnswer(mutates self, consumes call RunningCall, consumes request CallRequest, consumes exitCode Option with ExitInt)
+		var ended = call
+		if ended.mayReplay() and not request.isLate(0) 'replay'
+			ended.replay = Option.some(Replay.of(exitCode.clone(), runsProjectPrograms: ended.ranProjectFile()))
+			if self.startPass(ended, pass: toolchild.WorkPass.alone) 'started'
+				ended.request = Option.some(request)
+				self.calls.push(ended)
+				self.armTick()
+				return
+			end 'started'
+		end 'replay'
+		self.answerEnded(ended, request: request, exitCode: exitCode)
+	end 'replayOrAnswer'
+
+	// startPass spawns the child of a pass of call's replay and reads it beside the session, and is whether it started.
+	function startPass(mutates self, mutates call RunningCall, pass toolchild.WorkPass) returns bool
+		var dir as FilePath
+		match call.callDir 'call'
+			some(path) then dir = path.clone()
+			none then return false
+		end 'call'
+		var running = call.takeReplay()
+		running.pass = pass
+		running.silent = false
+		let runs = running.runsProjectPrograms
+		call.replay = Option.some(running)
+		let ask = toolchild.WorkAsk.make(pass, runsProjectPrograms: runs, plant: self.plant.clone())
+		var words as StringArray
+		match consumes askedWords(dir, ask: ask, arguments: call.arguments, compiler: call.compiler) 'asked'
+			some(asked) then words = asked
+			none then return false
+		end 'asked'
+		var child = try toolchild.ToolChild.spawn(call.compiler, arguments: words) otherwise return false
+		let stdout = try child.process.takeStdout() otherwise panic("Session.startPass: the output of a child just spawned is not taken yet")
+		let stderr = try child.process.takeStderr() otherwise panic("Session.startPass: the error output of a child just spawned is not taken yet")
+		call.child = child
+		call.settled = Option.none
+		call.outputsEnded = 0
+		let reading = toolchild.ChildReading.of(stdout, errors: stderr, boundMs: Option.some(self.silentBoundMs))
+		self.events.push(async replayEvent(reading, errors: StringArray.create(0), key: call.key), source: EventSource.session)
+		return true
+	end 'startPass'
+
+	// replayHeard takes in what the reading of a replay's child came to: its silence, or its end.
+	function replayHeard(mutates self, key CallKey, consumes reading toolchild.ChildReading, consumes errors StringArray, silent bool)
+		let at = self.placeOf(key)
+		if at >= self.calls.count() then panic("Session.replayHeard: a call past the session's")
+		if silent 'hung'
+			calls.get(at).replayFellSilent()
+			self.events.push(async replayEvent(reading, errors: errors, key: key), source: EventSource.session)
+			return
+		end 'hung'
+		var call = self.calls.remove(at)
+		_ = exitOf(call)
+		call.child.process.release()
+		var heard = reading
+		let marks = exchange(heard.marks, value: table.OpenWork.new())
+		match consumes exchange(call.request, value: Option.none as Option with CallRequest) 'request'
+			some(given) then self.passEnded(call, request: given, marks: marks, errors: errors.joined(separator: "\n"))
+			none then discardCallDir(call.callDir)
+		end 'request'
+	end 'replayHeard'
+
+	// passEnded learns what the pass of a replay that has ended tells, runs the next pass where there is one, and else answers
+	// the call.
+	function passEnded(mutates self, consumes call RunningCall, consumes request CallRequest, marks table.OpenWork, errors String)
+		var ended = call
+		var running = ended.takeReplay()
+		let exitCode = running.firstExit.clone()
+		let verdict = verdictOf(running, marks: marks, compiler: ended.compiler, status: ended.child.status, errors: errors)
+		var again = false
+		match consumes stepAfter(running, verdict: verdict) 'step'
+			together then again = not request.isLate(0)
+			ends(words) then ended.addToDeath(words)
+		end 'step'
+		if again 'together'
+			ended.replay = Option.some(running)
+			if self.startPass(ended, pass: toolchild.WorkPass.together) 'started'
+				ended.request = Option.some(request)
+				self.calls.push(ended)
+				return
+			end 'started'
+		end 'together'
+		self.answerEnded(ended, request: request, exitCode: exitCode)
+	end 'passEnded'
+
+	// answerFirst ends the replay of the call of key, and answers its request as the first run had it, with what is known.
+	function answerFirst(mutates self, key CallKey)
+		let at = self.placeOf(key)
+		if at >= self.calls.count() then panic("Session.answerFirst: a call past the session's")
+		var call = self.calls.remove(at)
+		call.child.closeInput()
+		call.settle(toolchild.sharedDeadline())
+		var exitCode = Option.none as Option with ExitInt
+		match call.replay 'replay'
+			some(running) then exitCode = running.firstExit.clone()
+			none then panic("Session.answerFirst: a call with no replay")
+		end 'replay'
+		match consumes exchange(call.request, value: Option.none as Option with CallRequest) 'request'
+			some(given) then self.answerEnded(call, request: given, exitCode: exitCode)
+			none then panic("Session.answerFirst: a call with no request")
+		end 'request'
+		// The call stays until the reading of its replay ends, its directory already gone.
+		call.callDir = Option.none
+		call.fate = CallFate.ended
+		self.calls.push(call)
+	end 'answerFirst'
+
+	// answerReplays ends every replay that runs, and answers its call with what is known: the call's outcome is its first
+	// run's, so the end of the server does not take it.
+	function answerReplays(mutates self)
+		var replaying = CallKeys.create(0)
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).isReplaying() then replaying.push(self.calls.get(at).key)
+		end 'calls'
+		for key in replaying 'replays'
+			self.answerFirst(key)
+		end 'replays'
+	end 'answerReplays'
 
 	// debugCall runs a call of a debug tool, on the session that handle names but for a start; every answer but a refusal of
 	// the call itself comes through replies.
@@ -849,10 +1044,15 @@ type Session
 		var runs = false
 		var closed = CallPlaces.create(0)
 		var held = CallPlaces.create(0)
+		var lateReplays = CallKeys.create(0)
 		for at in 0 upto self.calls.count() 'calls'
 			if self.calls.get(at).outputsEnded == BothOutputs then held.push(at)
 			if self.calls.get(at).fate != CallFate.running then continue 'calls'
 			if self.calls.get(at).isLate() 'late'
+				if self.calls.get(at).isReplaying() 'replayed'
+					lateReplays.push(self.calls.get(at).key)
+					continue 'calls'
+				end 'replayed'
 				if calls.get(at).order(CallFate.timedOut) then closed.push(at)
 				continue 'calls'
 			end 'late'
@@ -867,6 +1067,9 @@ type Session
 		while held.count() > 0 'retry'
 			self.finishCall(held.pop(), retry: true)
 		end 'retry'
+		for key in lateReplays 'late'
+			self.answerFirst(key)
+		end 'late'
 		if runs then self.armTick()
 	end 'ticked'
 
@@ -924,9 +1127,10 @@ type Session
 		end 'held'
 		var call = self.calls.remove(at)
 		let exitCode = exitOf(call)
+		call.judgeDeath()
 		call.child.process.release()
 		match consumes exchange(call.request, value: Option.none as Option with CallRequest) 'request'
-			some(given) then self.answerEnded(call, request: given, exitCode: exitCode)
+			some(given) then self.replayOrAnswer(call, request: given, exitCode: exitCode)
 			none then discardCallDir(call.callDir)
 		end 'request'
 	end 'finishCall'
@@ -959,7 +1163,7 @@ type Session
 			return
 		end 'built'
 		discardCallDir(call.callDir)
-		var problem = call.compilerDeath()
+		var problem = call.death.clone()
 		if not problem.isSome() then problem = Option.some(deadlineProblem(request.deadlineMs) if call.fate == CallFate.timedOut else BuildFailedProblem)
 		var answer = call.endedAnswer(request.tool, problem: problem, exitCode: exitCode)
 		answer.stdout = Option.some(call.stdout.clone())
@@ -979,17 +1183,26 @@ type Session
 	end 'endedDebug'
 
 	function pushEnded(mutates self, mutates call RunningCall, consumes request CallRequest, consumes problem Option with String, consumes exitCode Option with ExitInt)
-		let answer = call.endedAnswer(request.tool, problem: underDeath(call.compilerDeath(), reported: problem), exitCode: exitCode)
+		let answer = call.endedAnswer(request.tool, problem: underDeath(call.death.clone(), reported: problem), exitCode: exitCode)
 		self.replies.push(debugReplyOf(request, answer: answer))
 	end 'pushEnded'
 
-	// cancel stops a matching call only while it is still running: a call that has already timed out keeps its timeout answer.
-	function cancel(mutates self, owner CallOwner)
+	// cancel stops a matching call only while it is still running: a call that has already timed out keeps its timeout answer,
+	// and one whose replay runs keeps its first run's, which a client that still waits, as answers says, is given.
+	function cancel(mutates self, owner CallOwner, answers bool)
 		var closed = CallPlaces.create(0)
+		var replaying = CallKeys.create(0)
 		for at in 0 upto self.calls.count() 'calls'
+			if answers and self.calls.get(at).isReplaying() and self.calls.get(at).isAskedBy(owner) 'replayed'
+				replaying.push(self.calls.get(at).key)
+				continue 'calls'
+			end 'replayed'
 			if calls.get(at).cancelFor(owner) then closed.push(at)
 		end 'calls'
 		self.settleClosed(closed)
+		for key in replaying 'replays'
+			self.answerFirst(key)
+		end 'replays'
 	end 'cancel'
 
 	// answersStill is whether an answer to owner's call is due after a cancel, which ends only what runs.
@@ -1024,7 +1237,7 @@ type Session
 
 	// endUnheard cancels owner's call, whose client went, and has the answer that is due all the same thrown away.
 	function endUnheard(mutates self, mutates transport Transport, consumes owner CallOwner)
-		self.cancel(owner)
+		self.cancel(owner, answers: false)
 		if self.answersStill(owner) then transport.expectUnwanted(owner)
 	end 'endUnheard'
 
@@ -1045,6 +1258,7 @@ type Session
 				signalEnded then break
 				output(key, stream, text) then self.finishOutput(key, stream: stream, text: text)
 				debugLine(key, reader, read) then self.debugLineArrived(key, reader: reader, read: read)
+				replayed(key, reading, errors, silent) then self.replayHeard(key, reading: reading, errors: errors, silent: silent)
 				tick then self.ticked()
 			end 'event'
 		end 'drain'
@@ -1063,15 +1277,24 @@ function countsTests(request CallRequest, role CallRole) returns bool
 	end 'role'
 end 'countsTests'
 
+// replaysRole is whether the child of a call of role is one that a replay runs again.
+function replaysRole(role CallRole) returns bool
+	return match role 'role'
+		answers(command, _) gives traitsOf(command).replays
+		buildsDebuggee gives traitsOf(ChildCommand.build).replays
+		debugs gives false
+	end 'role'
+end 'replaysRole'
+
 function testProgressFileOf(request CallRequest, role CallRole, callDir Option with FilePath) returns Option with FilePath
-	if not countsTests(request, role: role) then return Option.none
+	if not countsTests(request, role: role) and not replaysRole(role) then return Option.none
 	return match callDir 'call'
 		some(dir) gives Option.some(dir.join(TestProgressFileName))
 		none gives Option.none
 	end 'call'
 end 'testProgressFileOf'
 
-// childEnvironment is the server's own, with the file a child that runs tests is to write its progress to.
+// childEnvironment is the server's own, with the file the child is to tell its progress in.
 function childEnvironment(progressFile Option with FilePath) returns Environment
 	if not progressFile.isSome() then return Environment.inherit
 	var variables = EnvMap.create()
@@ -1283,8 +1506,11 @@ function serveOver(consumes transport Transport, scratches scratch.Registry.hand
 	// cleanup neither cuts it off nor changes the exit.
 	_ = await (try signals.holdToExit(endingSignals()) otherwise panic("mcp: the watch of the process's signals ended before the session"))
 	var session = Session.make(serverScratch(scratches))
-	session.gates = project.WorkGates.ofEnvironment(McpGatesVariable)
+	session.gates = project.WorkGates.ofEnvironment(project.mcpGatesVariable)
 	session.schedule = ProgressSchedule.ofGates(session.gates)
+	let planted = toolchild.plantedDeaths()
+	session.plant = planted.atStage.clone()
+	session.silentBoundMs = session.gates.silentBound()
 	active.announce()
 	session.events.push(async signalEvent(alarm.handle), source: EventSource.session)
 	active.startBackgroundWatches(session.events)
@@ -1297,6 +1523,8 @@ function serveOver(consumes transport Transport, scratches scratch.Registry.hand
 	end 'events'
 	let code = ending.unwrap()
 	alarm.stop()
+	session.answerReplays()
+	deliverReplies(session, transport: active)
 	let closing = active.closeForShutdown()
 	session.abandonAll()
 	session.gates.awaitSessionEnd()
@@ -1319,19 +1547,24 @@ function stepSessionEvent(mutates session Session, mutates active Transport, met
 	for notice in notices.drain() 'notices'
 		active.notify(notice)
 	end 'notices'
-	var replies = session.takeReplies()
-	for reply in replies.drain() 'replies'
-		finishDeliveredOutput(session, transport: active, reply: reply)
-	end 'replies'
+	deliverReplies(session, transport: active)
 	session.endGoneClients(active)
 	return ending
 end 'stepSessionEvent'
+
+function deliverReplies(mutates session Session, mutates transport Transport)
+	var replies = session.takeReplies()
+	for reply in replies.drain() 'replies'
+		finishDeliveredOutput(session, transport: transport, reply: reply)
+	end 'replies'
+end 'deliverReplies'
 
 function handleEvent(mutates session Session, mutates active Transport, methods McpMethods, mutates streamEnded bool, consumes event SessionEvent) returns Option with ExitCode
 	match consumes event 'event'
 		arrival(given) then return handleArrival(session, transport: active, methods: methods, arrival: given, streamEnded: streamEnded)
 		output(key, stream, text) then session.finishOutput(key, stream: stream, text: text)
 		debugLine(key, reader, read) then session.debugLineArrived(key, reader: reader, read: read)
+		replayed(key, reading, errors, silent) then session.replayHeard(key, reading: reading, errors: errors, silent: silent)
 		tick then session.ticked()
 		debugIdle(gated) then session.debugIdled(gated)
 		stdinEnded(broken) then return endStdinWatch(streamEnded, broken: broken)
@@ -1529,7 +1762,7 @@ end 'refusalOf'
 function noticeCancelled(mutates session Session, call jsonrpc.Call)
 	let idNode = try call.doc.getChild(call.params, key: RequestIdKey) otherwise return
 	match consumes jsonrpc.requestIdAt(call.doc, node: idNode) 'id'
-		some(id) then session.cancel(CallOwner.of(session.currentClient(), id: id))
+		some(id) then session.cancel(CallOwner.of(session.currentClient(), id: id), answers: true)
 		none then return
 	end 'id'
 end 'noticeCancelled'
@@ -1580,7 +1813,7 @@ function childAnswer(call RunningCall, request CallRequest, command ChildCommand
 	structured.putText(doc, key: CompilerKey, text: "{call.compiler.path}")
 	let timedOut = call.fate == CallFate.timedOut
 	// The compiler's death is why there is no report and no product, so it stands in their place.
-	var problem = call.compilerDeath()
+	var problem = call.death.clone()
 	if timedOut then problem = Option.some(lostSpecReportProblem(request.deadlineMs) if isSpec else deadlineProblem(request.deadlineMs))
 	match exitCode 'exit'
 		some(code) then structured.putNumber(doc, key: ExitCodeKey, number: code as JsonInt)

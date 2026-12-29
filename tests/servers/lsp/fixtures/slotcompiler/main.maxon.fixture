@@ -99,6 +99,9 @@ let SilentInReplayText = "silent-in-replay"
 
 let PanicTogetherText = "panic-together"
 
+// SilentTogetherText has a replay fall silent where PanicTogetherText has it panic.
+let SilentTogetherText = "silent-together"
+
 // KilledTogetherText has the one replay that the marker of that name is armed for ended by a kill where PanicTogetherText has it panic.
 let KilledTogetherText = "killed-together"
 
@@ -362,17 +365,26 @@ type FakeSlot
 	// diesTogether ends a replay that is to make both passes where a document asks for it, as one that settled them in the first does.
 	function diesTogether()
 		if not self.record.marks.holds(RelayMarks.both) then return
+		var isKilled = false
+		var isSilent = false
+		var asking = Option.none as Option with String
 		for (uri, text) in self.documents.clone() 'documents'
-			let isKilled = text.contains(KilledTogetherText) and consumedMarker(self.directory, name: KilledTogetherText)
-			if not isKilled and not text.contains(PanicTogetherText) then continue 'documents'
-			self.begins(WorkKind.check, root: Option.some(directoryOf(uri)), of: [uri.clone()])
-			printError(AskedMark)
-			printError(PassMark)
-			printError(stageMark(1, module: "a"))
-			printError(stageMark(2, module: "b"))
-			if isKilled then killed()
-			panic("a check of {uri} as the compiler usually runs")
+			isKilled = text.contains(KilledTogetherText) and consumedMarker(self.directory, name: KilledTogetherText)
+			isSilent = text.contains(SilentTogetherText)
+			if not isKilled and not isSilent and not text.contains(PanicTogetherText) then continue 'documents'
+			asking = Option.some(uri.clone())
+			break 'documents'
 		end 'documents'
+		if not asking.isSome() then return
+		let uri = asking.clone().unwrap()
+		self.begins(WorkKind.check, root: Option.some(directoryOf(uri)), of: [uri.clone()])
+		printError(AskedMark)
+		printError(PassMark)
+		printError(stageMark(1, module: "a"))
+		printError(stageMark(2, module: "b"))
+		if isKilled then killed()
+		if isSilent then sleep(UnreadMs)
+		panic("a check of {uri} as the compiler usually runs")
 	end 'diesTogether'
 
 	function openedIn(root String) returns StringArray

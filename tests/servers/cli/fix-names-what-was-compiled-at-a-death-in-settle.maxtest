@@ -1,0 +1,68 @@
+// `settle` is a stage of the check of a later target, which no run of `corpus` or `spec-test`, no session and no tool of the
+// MCP server comes to, so the death that their tables of stages cannot plant is planted here, at `fix`.
+
+// The first worker has both programs and dies as it takes up the first, so that each then has a worker of its own, which
+// prepares nothing that its programs would share: the death at the stage is the first program's run alone.
+let SettleDeaths = "a.maxon=panic+crowded,@settle:root module=panic"
+
+// A program that reads its target, which `fix` checks for each target that reads it otherwise.
+let TargetReadingProgram = "function main() returns ExitCode\n\tvar code = 0 as ExitCode\n\t#if os(Windows)\n\t\tcode = 1\n\t#endif\n\treturn code\nend 'main'\n"
+
+let PlainProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+test 'fix names the module that the compiler was settling where it dies at the check of a later target'
+	let files = [harness.TreeFile.make("a.maxon", content: TargetReadingProgram), harness.TreeFile.make("b.maxon", content: PlainProgram)]
+	let staged = harness.CommandCase.stagedIn("cli-fix-death-at-settle", files: files)
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(harness.WorkerDeathVariable, value: SettleDeaths)
+	let ran = staged.runWithEnvironment(["fix", "a.maxon", "b.maxon"], overrides: overrides)
+	staged.discard()
+	let said = "It {ran.status.description()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.equal(harness.diedWhileLines(ran.stderr).joined(separator: " | "), expected: "It died while settling `root module`.", message: said)
+	try Expect.contains(ran.stderr, needle: "fix: the compiler died again on a.maxon", message: said)
+end 'fix names the module that the compiler was settling where it dies at the check of a later target'
+
+// Each stage of the compiler ends a compile that comes to it, so that none is a stage that no test sees die: the tables say
+// what each is reported as for one user, and these run a death at every one, `settle` but, which is the case above. The stages
+// are dealt to as many tests as keeps each short.
+let StageShares = 6 as Count
+
+let PlantedDeathText = "the death that MAXON_WORKER_DEATH plants"
+
+function expectDeathAtEachStageOfShare(share Count)
+	let staged = harness.CommandCase.stagedIn("cli-every-stage-{share}", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: PlainProgram)])
+	harness.shareRunModules(staged.cacheRoot)
+	for (at, stage) in harness.compilerStages().enumerated() 'stages'
+		if at mod StageShares != share or stage == "settle" then continue 'stages'
+		// A program of its own for each stage, so that no stage is passed over for what the run before it left in the cache.
+		harness.writeStagedFile(staged.tree.join(harness.StagedProgramFileName), content: "{PlainProgram}// {stage}\n")
+		let ask = harness.askFlag(staged.root, lines: harness.askSetting(harness.AskPlantName, value: "@{stage}=panic"))
+		let ran = staged.run([ask, harness.BuildCommandName, harness.StagedProgramFileName, "--output={staged.outsideTreeOutput()}", "--target=x64-linux"])
+		if ran.succeeded() or not ran.stderr.contains(PlantedDeathText) then panic("no build dies at {stage}: it {ran.status.description()} and wrote: {ran.stderr}")
+	end 'stages'
+	staged.discard()
+end 'expectDeathAtEachStageOfShare'
+
+test 'a build dies at each stage of the first share'
+	expectDeathAtEachStageOfShare(0)
+end 'a build dies at each stage of the first share'
+
+test 'a build dies at each stage of the second share'
+	expectDeathAtEachStageOfShare(1)
+end 'a build dies at each stage of the second share'
+
+test 'a build dies at each stage of the third share'
+	expectDeathAtEachStageOfShare(2)
+end 'a build dies at each stage of the third share'
+
+test 'a build dies at each stage of the fourth share'
+	expectDeathAtEachStageOfShare(3)
+end 'a build dies at each stage of the fourth share'
+
+test 'a build dies at each stage of the fifth share'
+	expectDeathAtEachStageOfShare(4)
+end 'a build dies at each stage of the fifth share'
+
+test 'a build dies at each stage of the sixth share'
+	expectDeathAtEachStageOfShare(5)
+end 'a build dies at each stage of the sixth share'

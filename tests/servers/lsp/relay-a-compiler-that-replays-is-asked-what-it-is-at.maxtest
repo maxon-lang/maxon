@@ -27,6 +27,7 @@ enum AskedWork
 	triedHold
 	silentBetweenStages
 	killedTogether
+	silentTogether
 	killedServing
 
 	// isOfSilence is whether its case shortens how long a compiler that replays may be silent. In any other a slow report of a panic would
@@ -35,6 +36,7 @@ enum AskedWork
 		return match self 'work'
 			fellSilent or
 			neverSaidSo or
+			silentTogether or
 			silentBetweenStages gives true
 			diedTogether or
 			triedHold or
@@ -52,6 +54,7 @@ function askedSeen(work AskedWork, mutates client LspClient, caseDir FilePath, m
 		triedHold gives try triedHold(client, caseDir: caseDir)
 		silentBetweenStages gives try neverSaidSo(client, caseDir: caseDir, waiting: waiting, text: " {RelayRecordsText}")
 		killedTogether gives try killedTogether(client, caseDir: caseDir)
+		silentTogether gives try silentTogether(client, caseDir: caseDir)
 		killedServing gives try killedServing(client, caseDir: caseDir)
 	end 'work'
 end 'askedSeen'
@@ -187,6 +190,21 @@ function killedTogether(mutates client LspClient, caseDir FilePath) returns Stri
 	_ = try client.awaitWarning()
 	return ["{told.contains(AskedOrderNeedle)}", relayAsksText(caseDir)]
 end 'killedTogether'
+
+test 'relay: a compiler that hangs only as it runs as usual leaves one task at a time, and is said to have hung'
+	let told = relayOneTaskText("checking {AskedRoot}", open: "lowering `a`, lowering `b`", silent: true)
+	try askedCase("relay-asked-hung", work: AskedWork.silentTogether, expected: [told, "none both alone", "cached cached cached"], otherwiseMeans: ["the user was not told that the compiler did not answer as it usually runs, or was told of more.", "the session does not run one task at a time after the hang.", "the disk cache was given up for the hang."])
+end 'relay: a compiler that hangs only as it runs as usual leaves one task at a time, and is said to have hung'
+
+function silentTogether(mutates client LspClient, caseDir FilePath) returns StringArray throws LspClientError
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	try relayBegun(client, caseDir: caseDir)
+	armRelayPanicOnce(caseDir)
+	try client.openDocument(uri, content: "{RelayPanicOnceText} {RelaySilentTogetherText}")
+	let told = try client.awaitWarning()
+	_ = try awaitRelayAnswer(client, uri: uri)
+	return [told, relayAsksText(caseDir), relayStartsText(caseDir)]
+end 'silentTogether'
 
 test 'relay: the replay after an end from outside records nothing, and the one after it where that ends too'
 	let isOwn = relayKillLooksLikeAnExit()

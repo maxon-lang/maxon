@@ -1,0 +1,105 @@
+// A call whose child died by the compiler's own death has its command line run again, to learn what the compiler was at:
+// first one task at a time, and where that lives, as the compiler usually runs. A replay delivers nothing, so the answer
+// stays the first run's, with what was learned added to its `error`.
+
+// AskFileName is the file of a call's scratch directory that holds what its next child is asked (toolchild.WorkAsk).
+let AskFileName = "work-ask.txt"
+
+// Replay is the running of a call's command line again, from the end of its first run to its answer.
+type Replay
+	// firstExit is the exit code of the first run, which the answer holds.
+	var firstExit as Option with ExitInt
+	var pass as toolchild.WorkPass
+	// runsProjectPrograms is whether the first run had come to run a project file's program, which a pass may then run too.
+	var runsProjectPrograms as bool
+	// silent is whether the pass's child has been silent for too long.
+	var silent as bool
+	// stoppedBefore is the project file that a pass stopped before the program of, none where none did.
+	var stoppedBefore as Option with String
+
+	static function of(consumes firstExit Option with ExitInt, runsProjectPrograms bool) returns Replay
+		return Replay{firstExit: firstExit, pass: toolchild.WorkPass.alone, runsProjectPrograms: runsProjectPrograms, silent: false, stoppedBefore: Option.none}
+	end 'of'
+end 'Replay'
+
+// ReplayStep is what follows a pass of a replay: the pass together, or the end of the replay, with what it adds to the answer.
+union ReplayStep
+	together
+	ends(words Option with String)
+end 'ReplayStep'
+
+// stepAfter is what follows the pass of replay that told verdict.
+function stepAfter(mutates replay Replay, consumes verdict PassVerdict) returns ReplayStep
+	return match consumes verdict 'verdict'
+		unrecorded or
+		untold gives ReplayStep.ends(Option.none)
+		found(words) gives ReplayStep.ends(Option.some(words.clone()))
+		lived(stopped) gives stepAfterLife(replay, stopped: stopped)
+	end 'verdict'
+end 'stepAfter'
+
+function stepAfterLife(mutates replay Replay, consumes stopped Option with String) returns ReplayStep
+	if stopped.isSome() then replay.stoppedBefore = stopped.clone()
+	if replay.pass == toolchild.WorkPass.alone then return ReplayStep.together
+	if not replay.stoppedBefore.isSome() then return ReplayStep.ends(Option.some(table.neverAgainWords.clone()))
+	return ReplayStep.ends(Option.some(table.notRunAgainWords(replay.stoppedBefore.clone().unwrap())))
+end 'stepAfterLife'
+
+// PassVerdict is what a pass that has ended tells of the death.
+union PassVerdict
+	// unrecorded is a child that recorded nothing, as a compiler that takes no ask does.
+	unrecorded
+	// found is what the answer says of the death.
+	found(words String)
+	// lived is a child that ended as any run does, having stopped before the program of a project file or not.
+	lived(stopped Option with String)
+	// untold is a child that something else ended.
+	untold
+end 'PassVerdict'
+
+// verdictOf is what the pass of replay tells, whose child, of the compiler at compiler, ended with status, having written
+// marks and, beside them, errors.
+function verdictOf(replay Replay, marks table.OpenWork, compiler FilePath, status Option with TerminationStatus, errors String) returns PassVerdict
+	if not marks.asked() then return PassVerdict.unrecorded
+	if not status.isSome() then return PassVerdict.untold
+	let ended = status.clone().unwrap()
+	if replay.silent or toolchild.compilerDeath(compiler, status: ended, errorOutput: errors).isSome() 'died'
+		return match replay.pass 'pass'
+			alone gives PassVerdict.found("It {table.silentWords() if replay.silent else "died"} {marks.sentence()}.")
+			together gives PassVerdict.found(marks.togetherWords(replay.silent))
+			none or
+			both gives panic("mcp: a replay is of one pass, alone or together")
+		end 'pass'
+	end 'died'
+	if not toolchild.endedByItself(ended) then return PassVerdict.untold
+	return PassVerdict.lived(marks.stopped())
+end 'verdictOf'
+
+// askedWords is the command line of a child that is asked ask, whose file is written into the call's scratch directory dir,
+// none where it cannot be written or the command line would be past what one holds.
+function askedWords(dir FilePath, ask toolchild.WorkAsk, arguments StringArray, compiler FilePath) returns Option with StringArray
+	let file = dir.join(AskFileName)
+	var text = ""
+	for line in toolchild.settingLines(ask.settings()) 'lines'
+		text = "{text}{line}\n"
+	end 'lines'
+	try File.writeText(file.clone(), content: text) otherwise return Option.none
+	var words = ["{commandline.runWorkerFlag}{file.path}"]
+	words.append(arguments.clone())
+	if toolchild.commandLineBytes(compiler, arguments: words) > toolchild.mostCommandLineBytes then return Option.none
+	return Option.some(words)
+end 'askedWords'
+
+// replayEvent reads a replay's child, after the errors it has written, until it ends or is silent for too long.
+function replayEvent(consumes reading toolchild.ChildReading, consumes errors StringArray, key CallKey) returns SessionEvent
+	var owned = reading
+	var said = errors
+	while true 'reading'
+		match consumes owned.next() 'said'
+			complained(line) then said.push(line.clone())
+			reported then continue 'reading'
+			silent then return SessionEvent.replayed(key, reading: owned, errors: said, silent: true)
+			ended then return SessionEvent.replayed(key, reading: owned, errors: said, silent: false)
+		end 'said'
+	end 'reading'
+end 'replayEvent'

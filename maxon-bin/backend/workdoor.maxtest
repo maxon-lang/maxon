@@ -11,34 +11,50 @@ let madeSource = "typealias Tiny = int(0 to 1000)\n\nenum Color\n\tred\n\tgreen\
 
 let utilPath = "util/util.maxon"
 
+// A staged program is compiled from the directory StagedDir, a copy of the project at OriginalDir.
+let StagedDir = "copy"
+
+let OriginalDir = "original"
+
 // Compiled is how far a test's compile goes and what its doors do. writes is whether the stages' marks are written, and
-// diesAfterVerify has the compile die past the last function of the root module's verify, before the stage ends.
+// diesAfterVerify has the compile die past the last function of the root module's verify, before the stage ends. staged has
+// the program compiled from a copy of its project.
 type Compiled
 	var work as ast.Work
 	var writes as bool
 	var target as ast.Target
 	var diesAfterVerify as bool
 	var source as String
+	var staged as bool
 
 	static function marked(consumes target ast.Target) returns Compiled
-		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: target, diesAfterVerify: false, source: rootSource}
+		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: target, diesAfterVerify: false, source: rootSource, staged: false}
 	end 'marked'
 
+	static function ofACopy() returns Compiled
+		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource, staged: true}
+	end 'ofACopy'
+
+	// placed is path as the program's compile holds it.
+	function placed(path String) returns String
+		return "{StagedDir}/{path}" if staged else path.clone()
+	end 'placed'
+
 	static function unmarked() returns Compiled
-		return Compiled{work: ast.Work.off(), writes: false, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource}
+		return Compiled{work: ast.Work.off(), writes: false, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource, staged: false}
 	end 'unmarked'
 
 	static function planted(consumes name String, death ast.PlantedDeath, writes bool) returns Compiled
 		let work = ast.Work.of(writes, plant: Option.some(ast.DoorPlant.make(name, death: death)))
-		return Compiled{work: work, writes: writes, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource}
+		return Compiled{work: work, writes: writes, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource, staged: false}
 	end 'planted'
 
 	static function madeNames() returns Compiled
-		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: false, source: madeSource}
+		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: false, source: madeSource, staged: false}
 	end 'madeNames'
 
 	static function dyingPastTheLast() returns Compiled
-		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: true, source: rootSource}
+		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: true, source: rootSource, staged: false}
 	end 'dyingPastTheLast'
 end 'Compiled'
 
@@ -53,12 +69,16 @@ type Walk
 	static function of(consumes how Compiled) returns Walk
 		var errs = diag.ErrorList.create(0)
 		var p = ast.Project.new("", home: project.findHome(), target: how.target.clone())
-		var memory = project.discoverSourceInto(p, path: "main.maxon", text: how.source.clone(), errs: errs)
-		let utilAt = project.addFilesModule(p, paths: [utilPath], modulePath: "util")
+		var memory = project.discoverSourceInto(p, path: how.placed("main.maxon"), text: how.source.clone(), errs: errs)
+		if how.staged 'copied'
+			p.root = StagedDir.clone()
+			p.stagedFrom = OriginalDir.clone()
+		end 'copied'
+		let utilAt = project.addFilesModule(p, paths: [how.placed(utilPath)], modulePath: "util")
 		let root = ast.modIndex(p.rootModule)
 		p.moduleToChange(root).childNames.push("util")
 		p.moduleToChange(root).childIDs.push(p.moduleAt(utilAt).id)
-		memory.add(project.SourceFile.make(utilPath, text: utilSource))
+		memory.add(project.SourceFile.make(how.placed(utilPath), text: utilSource))
 		return Walk{p: p, memory: memory, errs: errs, how: how, task: 0}
 	end 'of'
 
@@ -352,7 +372,7 @@ function sentences(said String) returns StringArray
 	var read = StringArray.create(0)
 	var last = open.sentence()
 	for line in said.split("\n") 'lines'
-		if not open.take(line) then continue 'lines'
+		if open.take(line).isSome() then continue 'lines'
 		let now = open.sentence().replace(library, with: "stdlib")
 		if now != last then read.push(now.clone())
 		last = now
@@ -364,7 +384,7 @@ end 'sentences'
 function holdsAMark(said String) returns bool
 	var open = table.OpenWork.new()
 	for line in said.split("\n") 'lines'
-		if open.take(line) then return true
+		if not open.take(line).isSome() then return true
 	end 'lines'
 	return false
 end 'holdsAMark'
@@ -492,6 +512,25 @@ test 'a compile whose doors are off writes nothing'
 	if table.exitOfSecondRun(out) != 0 then panic("workdoor: the second run fails: {out.stderr}")
 	if holdsAMark(out.stderr) then panic("workdoor: a compile with its doors off writes a line of the record: {out.stderr}")
 end 'a compile whose doors are off writes nothing'
+
+// namedInTheOriginal is sentence with each file of the program named as the original of a staged copy names it.
+function namedInTheOriginal(sentence String) returns String
+	var named = sentence.clone()
+	for path in ["main.maxon", utilPath] 'files'
+		named = named.replace(" {path}:", with: " {FilePath.fromSlash("{OriginalDir}/{path}")}:")
+	end 'files'
+	return named
+end 'namedInTheOriginal'
+
+test 'a mark of a staged copy names the file that it was copied from'
+	var ran = ranApart("writes-the-marks-of-a-staged-copy", how: Compiled.ofACopy())
+	if not ran.isSome() then return
+	var expected = StringArray.create(0)
+	for sentence in everySentence() 'sentences'
+		expected.push(namedInTheOriginal(sentence))
+	end 'sentences'
+	expectSentences(ran.unwrap(), prefix: "", expected: expected)
+end 'a mark of a staged copy names the file that it was copied from'
 
 // expectSentences holds a run of its own that ran to end clean, and its sentences that start with prefix to those of
 // expected that do.

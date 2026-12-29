@@ -1,0 +1,98 @@
+// Each tool whose child compiles has a child that died of the compiler's own death run again, and answers what it was at.
+
+let ToolPlant = "@bodies:plantedTarget=panic"
+
+// A death that only a compile which runs its tasks as usual comes to, which the replay one task at a time lives past.
+let TogetherPlant = "@lower:plantedTarget=panic+together"
+
+let ProbeTestSource = "test 'calls'\n\t_ = util.plantedTarget(1)\nend 'calls'\n"
+
+let ProcessorsVariable = "MAXON_MAX_PROCS"
+
+let DescribingProjectFile = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let ProjectFilePlant = "@lower:build=panic"
+
+// ToolArguments makes a call's arguments from the case's tree.
+typealias ToolArguments = function(FilePath) returns String
+
+// bodiesDeath is what a call of the case is answered at a death planted in the check of plantedTarget.
+function bodiesDeath(staged harness.CommandCase) returns String
+	return "checking {plantedTargetPlace(staged)}"
+end 'bodiesDeath'
+
+// expectToolReplayed holds the call of tool over a case of the program, made with the arguments of the tree, to a replay.
+function expectToolReplayed(caseDirName String, tool String, arguments ToolArguments) throws TestFailure
+	let staged = stagedReplayProgram(caseDirName)
+	harness.writeStagedFile(staged.tree.join("probe.maxtest"), content: ProbeTestSource)
+	let answer = plantedCall(staged, plant: ToolPlant, tool: tool, argumentsJson: arguments(staged.tree))
+	let died = bodiesDeath(staged)
+	staged.discard()
+	try expectDiedWhile(answer, at: died)
+end 'expectToolReplayed'
+
+function symbolsArguments(tree FilePath) returns String
+	return argumentsOf([pathMember(tree.join(ReplayUtilModule).join(ReplayUtilFile)), textMember("query", value: "planted")])
+end 'symbolsArguments'
+
+test 'a check whose compiler dies is replayed'
+	try expectToolReplayed("mcp-tool-check", tool: CheckTool, arguments: function(tree) gives pathArgument(tree))
+end 'a check whose compiler dies is replayed'
+
+test 'an execute whose compiler dies is replayed'
+	try expectToolReplayed("mcp-tool-execute", tool: ExecuteTool, arguments: function(tree) gives pathArgument(tree))
+end 'an execute whose compiler dies is replayed'
+
+// The tests of a project are compiled from a copy of it, which is gone once the run is: the answer names the project's file.
+test 'a test whose compiler dies is replayed'
+	try expectToolReplayed("mcp-tool-test", tool: TestTool, arguments: function(tree) gives pathArgument(tree))
+end 'a test whose compiler dies is replayed'
+
+// The program of a project file is compiled from the file as its author wrote it, which no copy of the project stands for.
+test 'a test whose compiler dies as it compiles the project file names that file'
+	var files = replayProgramFiles("mcp-tool-test-project-file")
+	files.push(harness.TreeFile.make(harness.StagedProjectFileName, content: DescribingProjectFile))
+	let staged = stagedReplayCase("mcp-tool-test-project-file", files: files)
+	harness.writeStagedFile(staged.tree.join("probe.maxtest"), content: ProbeTestSource)
+	let answer = plantedCall(staged, plant: ProjectFilePlant, tool: TestTool, argumentsJson: pathArgument(staged.tree))
+	let projectFile = FilePath.fromSlash("{FilePath.toSlash(staged.tree.path)}/{harness.StagedProjectFileName}")
+	staged.discard()
+	try expectDiedWhile(answer, at: "lowering `build`, {projectFile}:1")
+end 'a test whose compiler dies as it compiles the project file names that file'
+
+test 'a dump_ir whose compiler dies is replayed'
+	try expectToolReplayed("mcp-tool-dump-ir", tool: DumpIrTool, arguments: function(tree) gives pathArgument(tree))
+end 'a dump_ir whose compiler dies is replayed'
+
+test 'a source question whose compiler dies is replayed'
+	try expectToolReplayed("mcp-tool-question", tool: WorkspaceSymbolsTool, arguments: symbolsArguments)
+end 'a source question whose compiler dies is replayed'
+
+test 'the build of a debug_start whose compiler dies is replayed'
+	try expectToolReplayed("mcp-tool-debug-start", tool: DebugStartTool, arguments: function(tree) gives pathArgument(tree))
+end 'the build of a debug_start whose compiler dies is replayed'
+
+test 'a death that comes only as the compiler usually runs says so, with what was open'
+	let staged = stagedReplayProgram("mcp-tool-together")
+	let answer = plantedCall(staged, plant: TogetherPlant, tool: BuildTool, argumentsJson: buildArguments(staged.tree))
+	staged.discard()
+	let said = errorOf(answer)
+	try Expect.startsWith(said, needle: deathAndWords(TogetherLead), message: toolCallText(answer))
+	try Expect.contains(said, needle: "lowering `{ReplayUtilModule}`", message: "the module of the death is not among the open ones: {said}")
+	try expectNoMarks(answer)
+end 'a death that comes only as the compiler usually runs says so, with what was open'
+
+// The server holds the standard input of each child it replays open, on any count of processors.
+function expectQuestionReplayedOn(caseDirName String, processors String) throws TestFailure
+	let staged = stagedReplayProgram(caseDirName)
+	var more = EnvMap.create()
+	more.upsert(ProcessorsVariable, value: processors.clone())
+	let answer = plantedCall(staged, plant: ToolPlant, tool: WorkspaceSymbolsTool, argumentsJson: symbolsArguments(staged.tree), more: more)
+	let died = bodiesDeath(staged)
+	staged.discard()
+	try expectDiedWhile(answer, at: died)
+end 'expectQuestionReplayedOn'
+
+test 'a source question is replayed on one processor'
+	try expectQuestionReplayedOn("mcp-question-one-processor", processors: "1")
+end 'a source question is replayed on one processor'

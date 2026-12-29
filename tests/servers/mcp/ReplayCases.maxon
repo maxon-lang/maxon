@@ -1,0 +1,91 @@
+// What the cases of a replay share: a project of two modules, a server whose children die where a test plants it, and what
+// the answer of such a call says.
+
+public let TogetherLead = "It did not come again with one task at a time, and did as the compiler usually runs, so it may be a fault of order; open were: "
+
+public let ReplayTargetArgumentName = "target"
+
+public let ReplayTarget = "wasm32-wasi"
+
+// The target of a build that writes the build cache, which a build for ReplayTarget leaves alone.
+public let CachedReplayTarget = "x64-linux"
+
+// The stage and what the compiler was at are the second line of the answer's `error`.
+public let DiedWhileLead = "It died while "
+
+public let ReplayUtilModule = "util"
+
+public let ReplayUtilFile = "util.maxon"
+
+// The line of ReplayUtilFile that declares plantedTarget.
+public let ReplayTargetLine = 3
+
+let ReplayMainSource = "function main() returns ExitCode\n\t_ = util.plantedTarget(2)\n\treturn 0\nend 'main'\n"
+
+let ReplayUtilSource = "export typealias Shown = int(0 to 1000)\n\nexport function plantedTarget(n Shown) returns Shown\n\tprint(\"\{n\}\\n\")\n\treturn n\nend 'plantedTarget'\n"
+
+// stagedReplayCase is a case of files whose build cache is empty but for the runtime and the library, which its run shares.
+public function stagedReplayCase(caseDirName String, files harness.TreeFileArray) returns harness.CommandCase
+	let staged = harness.CommandCase.stagedIn(caseDirName, files: files)
+	harness.shareRunModules(staged.cacheRoot)
+	return staged
+end 'stagedReplayCase'
+
+// replayProgramFiles are the two modules of the project, whose own module holds the case's name, so that no case finds it
+// compiled by another.
+public function replayProgramFiles(caseDirName String) returns harness.TreeFileArray
+	return [harness.TreeFile.make(harness.StagedProgramFileName, content: ReplayMainSource), harness.TreeFile.make("{ReplayUtilModule}/{ReplayUtilFile}", content: "{ReplayUtilSource}// {caseDirName}\n")]
+end 'replayProgramFiles'
+
+public function stagedReplayProgram(caseDirName String) returns harness.CommandCase
+	return stagedReplayCase(caseDirName, files: replayProgramFiles(caseDirName))
+end 'stagedReplayProgram'
+
+// plantedTargetPlace is plantedTarget as a report names it, in the case's tree.
+public function plantedTargetPlace(staged harness.CommandCase) returns String
+	let util = FilePath.fromSlash("{FilePath.toSlash(staged.tree.path)}/{ReplayUtilModule}/{ReplayUtilFile}")
+	return "`plantedTarget`, {util}:{ReplayTargetLine}"
+end 'plantedTargetPlace'
+
+// plantedSession is a server of the case, past its handshake, whose children die as plant says, with the variables of more.
+public function plantedSession(staged harness.CommandCase, plant String, more EnvMap = EnvMap.create()) returns McpSession
+	var overrides = more.clone()
+	overrides.upsert(harness.WorkerDeathVariable, value: plant.clone())
+	var session = McpSession.start(environment: staged.environmentWith(overrides))
+	session.handshake()
+	return session
+end 'plantedSession'
+
+// plantedCall is the answer of one call by a server of the case whose children die as plant says.
+public function plantedCall(staged harness.CommandCase, plant String, tool String, argumentsJson String, more EnvMap = EnvMap.create()) returns JsonDoc
+	var session = plantedSession(staged, plant: plant, more: more)
+	let answer = session.call(2, tool: tool, argumentsJson: argumentsJson)
+	_ = session.close()
+	return answer
+end 'plantedCall'
+
+public function buildArguments(path FilePath, target String = ReplayTarget) returns String
+	return argumentsOf([pathMember(path), textMember(ReplayTargetArgumentName, value: target)])
+end 'buildArguments'
+
+// deathAndWords is the `error` of a call whose child died and whose replay said words.
+public function deathAndWords(words String) returns String
+	return "{CompilerEndedByPanic}\n{words}"
+end 'deathAndWords'
+
+// errorOf is the `error` of an answer, "" where it holds none.
+public function errorOf(answer JsonDoc) returns String
+	if not structuredHas(answer, key: ErrorKey) then return ""
+	return structuredText(answer, key: ErrorKey)
+end 'errorOf'
+
+// expectDiedWhile holds answer to a compiler's death with what it was at, and no mark in what the child wrote.
+public function expectDiedWhile(answer JsonDoc, at String) throws TestFailure
+	try Expect.isTrue(toolCallIsError(answer), message: "a compiler that died was answered as a success: {toolCallText(answer)}")
+	try Expect.equal(errorOf(answer), expected: deathAndWords("{DiedWhileLead}{at}."), message: toolCallText(answer))
+	try expectNoMarks(answer)
+end 'expectDiedWhile'
+
+public function expectNoMarks(answer JsonDoc) throws TestFailure
+	try Expect.isFalse(toolCallText(answer).contains("@run-worker"), message: "a mark of a replay reached the answer: {toolCallText(answer)}")
+end 'expectNoMarks'

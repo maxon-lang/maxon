@@ -1,19 +1,20 @@
 // What a child of the compiler writes, line by line from both its outputs, as its parent reads it: the marks of its standard
-// error (table.Mark) are taken out and kept, and a child that replays and is silent for too long is ended.
+// error (table.Mark) are taken out of its lines and kept, and a child that replays and is silent for too long is said to be.
 
 // ChildArrival is what one of the reads of a child, or a look at its silence, gave.
 union ChildArrival
 	reported(reader ChildOutputReader, text String)
 	complained(reader ChildOutputReader, text String)
-	closed
+	reportsEnded
+	complaintsEnded
 	looked
 end 'ChildArrival'
 
 typealias ChildArrivals = Array with Promise with ChildArrival
 
-// ChildSaid is what a child gave next: a line of its standard output, one of its standard error that is no mark, that it was
-// ended for its silence, or the end of both.
-union ChildSaid
+// ChildSaid is what a child gave next: a line of its standard output, one of its standard error that is no mark, that it has
+// been silent for too long and is to be ended, or the end of both.
+export union ChildSaid
 	reported(text String)
 	complained(text String)
 	silent
@@ -25,17 +26,16 @@ let looksPerBound = 8
 
 let childStreams = 2 as Count
 
-type ChildReading
+export type ChildReading
 	var arrivals as ChildArrivals
 	// open is how many of the child's outputs have not ended.
 	var open as Count
-	var marks as table.OpenWork
+	export var marks as table.OpenWork
 	var heardAt as InstantMs
-	// boundMs is how long the child may write nothing while a stage is open, none for a child that may for ever and one that
-	// was ended for it.
+	// boundMs is how long the child may write nothing, none for a child that may for ever and one that was said to be silent.
 	var boundMs as Option with WaitDeadlineMs
 
-	static function of(consumes output ChildOutputReader, consumes errors ChildOutputReader, boundMs Option with WaitDeadlineMs) returns ChildReading
+	export static function of(consumes output ChildOutputReader, consumes errors ChildOutputReader, boundMs Option with WaitDeadlineMs) returns ChildReading
 		var arrivals = ChildArrivals.create(0)
 		arrivals.push(async reportedLine(output))
 		arrivals.push(async complainedLine(errors))
@@ -43,24 +43,25 @@ type ChildReading
 		return ChildReading{arrivals: arrivals, open: childStreams, marks: table.OpenWork.new(), heardAt: Clock.nowMs(), boundMs: boundMs.clone()}
 	end 'of'
 
-	// next is what the child, whose process is process, gives next.
-	function next(mutates self, mutates process StreamingSubprocess) returns ChildSaid
+	// next is what the child gives next. A caller that is told it is silent ends its tree, whose outputs then end.
+	export function next(mutates self) returns ChildSaid
 		while open > 0 'reading'
 			let at = arrivals.awaitAny() as Count
-			let arrived = try arrivals.remove(at) otherwise panic("driver: a read of a child past the child's")
-			let said = self.took(await arrived, process: process)
+			let arrived = try arrivals.remove(at) otherwise panic("toolchild: a read of a child past the child's")
+			let said = self.took(await arrived)
 			if said.isSome() then return said.clone().unwrap()
 		end 'reading'
 		return ChildSaid.ended
 	end 'next'
 
 	// took takes in what arrived, and is what the child gave by it, if it gave anything.
-	function took(mutates self, consumes arrival ChildArrival, mutates process StreamingSubprocess) returns Option with ChildSaid
+	function took(mutates self, consumes arrival ChildArrival) returns Option with ChildSaid
 		return match consumes arrival 'arrival'
 			reported(reader, text) gives self.tookReport(reader, text: text)
 			complained(reader, text) gives self.tookComplaint(reader, text: text)
-			closed gives self.tookEnd()
-			looked gives self.tookLook(process)
+			reportsEnded gives self.tookEnd(Option.none)
+			complaintsEnded gives self.tookEnd(marks.leftOver())
+			looked gives self.tookLook()
 		end 'arrival'
 	end 'took'
 
@@ -73,16 +74,16 @@ type ChildReading
 	function tookComplaint(mutates self, consumes reader ChildOutputReader, text String) returns Option with ChildSaid
 		arrivals.push(async complainedLine(reader))
 		heardAt = Clock.nowMs()
-		if marks.take(text) then return Option.none
-		return Option.some(ChildSaid.complained(text.clone()))
+		return complaintOf(marks.take(text))
 	end 'tookComplaint'
 
-	function tookEnd(mutates self) returns Option with ChildSaid
+	// tookEnd takes in the end of one of the outputs, which left what was still to be given back of it.
+	function tookEnd(mutates self, consumes left Option with String) returns Option with ChildSaid
 		open = table.predecessor(open)
-		return Option.none
+		return complaintOf(left)
 	end 'tookEnd'
 
-	function tookLook(mutates self, mutates process StreamingSubprocess) returns Option with ChildSaid
+	function tookLook(mutates self) returns Option with ChildSaid
 		if not boundMs.isSome() then return Option.none
 		let bound = boundMs.clone().unwrap()
 		if not self.isSilentPast(bound) 'heard'
@@ -90,19 +91,24 @@ type ChildReading
 			return Option.none
 		end 'heard'
 		boundMs = Option.none
-		// Its outputs end with its tree, which the reads then say.
-		_ = process.endTree()
 		return Option.some(ChildSaid.silent)
 	end 'tookLook'
 
-	// isSilentPast is whether a child that said what it records (table.Mark.asked) has written nothing for bound with a stage
-	// open. Between its stages it may be silent, as a worker is while a case's program runs.
+	// isSilentPast is whether a child whose silence is counted (table.OpenWork.isBound) has written nothing for bound. A child
+	// that said nothing of a record may be a compiler that writes no mark, which one large project keeps silent as long.
 	function isSilentPast(bound WaitDeadlineMs) returns bool
-		if not marks.asked() or not marks.hasOpen() then return false
-		let silentMs = try Clock.nowMs() - heardAt otherwise panic("driver: the clock went backwards")
+		if not marks.isBound() then return false
+		let silentMs = try Clock.nowMs() - heardAt otherwise panic("toolchild: the clock went backwards")
 		return silentMs >= bound as InstantMs
 	end 'isSilentPast'
 end 'ChildReading'
+
+function complaintOf(consumes left Option with String) returns Option with ChildSaid
+	return match consumes left 'left'
+		some(text) gives Option.some(ChildSaid.complained(text))
+		none gives Option.none
+	end 'left'
+end 'complaintOf'
 
 function lookMs(bound WaitDeadlineMs) returns Count
 	let every = bound / looksPerBound
@@ -116,18 +122,18 @@ end 'lookedAtAfter'
 
 function reportedLine(consumes reader ChildOutputReader) returns ChildArrival
 	var owned = reader
-	let read = try owned.readLine() otherwise return ChildArrival.closed
+	let read = try owned.readLine() otherwise return ChildArrival.reportsEnded
 	return match consumes read 'read'
 		line(text) gives ChildArrival.reported(owned, text: text)
-		ended gives ChildArrival.closed
+		ended gives ChildArrival.reportsEnded
 	end 'read'
 end 'reportedLine'
 
 function complainedLine(consumes reader ChildOutputReader) returns ChildArrival
 	var owned = reader
-	let read = try owned.readLine() otherwise return ChildArrival.closed
+	let read = try owned.readLine() otherwise return ChildArrival.complaintsEnded
 	return match consumes read 'read'
 		line(text) gives ChildArrival.complained(owned, text: text)
-		ended gives ChildArrival.closed
+		ended gives ChildArrival.complaintsEnded
 	end 'read'
 end 'complainedLine'

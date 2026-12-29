@@ -37,6 +37,8 @@ let functionFields = 6 as Count
 
 let endedFields = 2 as Count
 
+let stoppedFields = 2 as Count
+
 let wordAloneFields = 1 as Count
 
 // compilingWord is the doing-word of a function marked in no stage's task.
@@ -67,8 +69,8 @@ export union Mark
 	asked
 	// passBegan is that the child starts its second pass, which runs tasks as the compiler usually does.
 	passBegan
-	// stopped is that a replay ends where it may not go on.
-	stopped
+	// stopped is that a replay ends where it may not go on: before the run of the program of the project file at projectFile.
+	stopped(projectFile String)
 
 	export function line() returns String
 		var fields = StringArray.create(0)
@@ -79,7 +81,7 @@ export union Mark
 			functionEnded(module) then fields = [functionEndedWord, module.clone()]
 			asked then fields = [askedWord]
 			passBegan then fields = [passWord]
-			stopped then fields = [stoppedWord]
+			stopped(projectFile) then fields = [stoppedWord, projectFile.clone()]
 		end 'mark'
 		var escaped = StringArray.create(0)
 		for field in fields 'fields'
@@ -132,9 +134,65 @@ function parsedMark(body String) returns Option with Mark
 	if word == functionEndedWord and count == endedFields then return Option.some(Mark.functionEnded(itemAt(fields, at: 1).clone()))
 	if word == askedWord and count == wordAloneFields then return Option.some(Mark.asked)
 	if word == passWord and count == wordAloneFields then return Option.some(Mark.passBegan)
-	if word == stoppedWord and count == wordAloneFields then return Option.some(Mark.stopped)
+	if word == stoppedWord and count == stoppedFields then return Option.some(Mark.stopped(itemAt(fields, at: 1).clone()))
 	return Option.none
 end 'parsedMark'
+
+// fieldsOf is how many fields the line of word has, none where word starts no mark.
+function fieldsOf(word String) returns Option with Count
+	if word == stageWord then return Option.some(stageFields)
+	if word == functionWord then return Option.some(functionFields)
+	if word == stoppedWord then return Option.some(stoppedFields)
+	if word == stageEndedWord or word == functionEndedWord then return Option.some(endedFields)
+	if word == askedWord or word == passWord then return Option.some(wordAloneFields)
+	return Option.none
+end 'fieldsOf'
+
+// isCutShort is whether body, which follows a prefix, is the beginning of a mark that goes on.
+function isCutShort(body String) returns bool
+	let fields = body.split(workerFieldSeparator)
+	let word = itemAt(fields, at: 0)
+	let count = fields.count()
+	if count == 1 then return [stageWord, stageEndedWord, functionWord, functionEndedWord, askedWord, passWord, stoppedWord].containsWhere(function(known String) gives known.startsWith(word))
+	return match fieldsOf(word) 'fields'
+		some(all) gives count <= all or (count == successor(all) and itemAt(fields, at: all).isEmpty())
+		none gives false
+	end 'fields'
+end 'isCutShort'
+
+// openEndOf is where the end of bytes, a piece of a line that goes on, may be a mark, whose rest is still to come: their count
+// where none is.
+function openEndOf(bytes ByteArray) returns Count
+	for back in 1 to bytes.count() 'back'
+		let at = bytes.count() - back
+		if not startsPrefix(bytes, at: at) then continue 'back'
+		if back < workerLinePrefix.byteLength() then return at
+		let body = String.from(bytesOf(bytes, from: placePast(at, by: workerLinePrefix.byteLength()), upTo: bytes.count()))
+		return at if isCutShort(body) or body.endsWith(workerLineEnd) else bytes.count()
+	end 'back'
+	return bytes.count()
+end 'openEndOf'
+
+// startsPrefix is whether the bytes from at on are those of the prefix, as far as both go.
+function startsPrefix(bytes ByteArray, at Count) returns bool
+	for i in 0 upto workerLinePrefix.byteLength() 'prefix'
+		let byte = try bytes.get(placePast(at, by: i)) otherwise return true
+		if byte != workerLinePrefix.byteAt(i) then return false
+	end 'prefix'
+	return true
+end 'startsPrefix'
+
+function placePast(at Count, by Count) returns Count
+	return try at + by otherwise panic("table: a place past a word")
+end 'placePast'
+
+function bytesOf(bytes ByteArray, from Count, upTo Count) returns ByteArray
+	var piece = ByteArray.create(0)
+	for at in from upto upTo 'bytes'
+		piece.push(try bytes.get(at) otherwise panic("table: a piece past the bytes"))
+	end 'bytes'
+	return piece
+end 'bytesOf'
 
 function parsedFunction(fields StringArray) returns Option with Mark
 	var name = Option.none as Option with String
@@ -230,24 +288,64 @@ export type OpenWork
 	var tasks as OpenTasks
 	var sawAsked as bool
 	var sawPass as bool
-	var sawStop as bool
+	var stoppedAt as Option with String
+	// ahead is the text of a line that is still to be given back: what stood ahead of a mark, which another thread was writing as the
+	// mark came and goes on with in the next line, or the end of a piece of a line, which may be a mark's beginning.
+	var ahead as ByteArray
+	// isMidLine is whether the next line is the rest of one that was read in pieces (takePart).
+	var isMidLine as bool
 
 	export static function new() returns OpenWork
-		return OpenWork{tasks: OpenTasks.create(0), sawAsked: false, sawPass: false, sawStop: false}
+		return OpenWork{tasks: OpenTasks.create(0), sawAsked: false, sawPass: false, stoppedAt: Option.none, ahead: ByteArray.create(0), isMidLine: false}
 	end 'new'
 
-	// take reads a line of the child's standard error, without its newline, and is whether the line is the record's, which its
-	// reader neither keeps nor passes on. A line that a death cut short, or whose word a compiler of another version wrote,
-	// is the record's and says nothing.
-	export function take(mutates self, line String) returns bool
-		let rest = try line.cutPrefix(workerLinePrefix) otherwise return false
-		let body = try rest.cutSuffix(workerLineEnd) otherwise return true
-		match consumes parsedMark(body) 'mark'
+	// take reads a line of the child's standard error, without its newline, and is what its reader keeps or passes on of it, none
+	// where the line ended with a mark: the text ahead of that is of the line that comes next. A line that starts as a mark and
+	// that a death cut short, or whose word a compiler of another version wrote, is the record's and says nothing.
+	export function take(mutates self, line String) returns Option with String
+		let startsLine = not exchange(isMidLine, value: false)
+		var whole = exchange(ahead, value: ByteArray.create(0))
+		whole.append(line.toByteArray())
+		let pieces = String.from(whole).split(workerLinePrefix)
+		var said = itemAt(pieces, at: 0).clone()
+		var isMark = false
+		for at in 1 upto pieces.count() 'pieces'
+			let body = itemAt(pieces, at: at)
+			isMark = self.takeBody(body, startsLine: startsLine and at == 1 and said.isEmpty())
+			if not isMark then said = "{said}{workerLinePrefix}{body}"
+		end 'pieces'
+		if not isMark then return Option.some(said)
+		ahead = said.toByteArray()
+		return Option.none
+	end 'take'
+
+	// takeBody reads what follows a prefix, and is whether it is a mark.
+	function takeBody(mutates self, body String, startsLine bool) returns bool
+		let fields = try body.cutSuffix(workerLineEnd) otherwise return startsLine or isCutShort(body)
+		match consumes parsedMark(fields) 'mark'
 			some(mark) then self.record(mark)
 			none then break
 		end 'mark'
 		return true
-	end 'take'
+	end 'takeBody'
+
+	// takePart reads a piece of a line that goes on, and is what its reader keeps of it now.
+	export function takePart(mutates self, consumes part ByteArray) returns ByteArray
+		var whole = exchange(ahead, value: ByteArray.create(0))
+		whole.append(part)
+		let end_ = openEndOf(whole)
+		ahead = bytesOf(whole, from: end_, upTo: whole.count())
+		isMidLine = true
+		return bytesOf(whole, from: 0, upTo: end_)
+	end 'takePart'
+
+	// leftOver is the text still to be given back once the child's standard error has ended, none where there is none.
+	export function leftOver(mutates self) returns Option with String
+		if ahead.isEmpty() then return Option.none
+		let said = self.take("")
+		if said.isSome() then return said
+		return Option.none if ahead.isEmpty() else Option.some(String.from(exchange(ahead, value: ByteArray.create(0))))
+	end 'leftOver'
 
 	export function asked() returns bool
 		return sawAsked
@@ -257,8 +355,9 @@ export type OpenWork
 		return sawPass
 	end 'passBegan'
 
-	export function stopped() returns bool
-		return sawStop
+	// stopped is the project file whose program the child stopped before, none where it stopped before none.
+	export function stopped() returns Option with String
+		return stoppedAt.clone()
 	end 'stopped'
 
 	export function hasOpen() returns bool
@@ -291,10 +390,12 @@ export type OpenWork
 		return phrases.joined(separator: ", ")
 	end 'openList'
 
-	// togetherWords says that the death came again only as the compiler usually runs, and what was open then.
-	export function togetherWords() returns String
+	// togetherWords says that the death came again only as the compiler usually runs, or that the compiler was silent then,
+	// which is no death come again, and what was open then.
+	export function togetherWords(silent bool = false) returns String
 		let open = "it was at no stage" if tasks.isEmpty() else "open were: {self.openList()}"
-		return "It did not come again with one task at a time, and did as the compiler usually runs, so it may be a fault of order; {open}."
+		let cameOnly = "as the compiler usually runs it {silentWords()}" if silent else "did as the compiler usually runs, so it may be a fault of order"
+		return "It did not come again with one task at a time, and {cameOnly}; {open}."
 	end 'togetherWords'
 
 	function record(mutates self, consumes mark Mark)
@@ -305,7 +406,7 @@ export type OpenWork
 			functionEnded(module) then self.endFunction(module)
 			asked then sawAsked = true
 			passBegan then sawPass = true
-			stopped then sawStop = true
+			stopped(projectFile) then stoppedAt = Option.some(projectFile.clone())
 		end 'mark'
 	end 'record'
 
@@ -356,6 +457,6 @@ export function silentWords() returns String
 end 'silentWords'
 
 // notRunAgainWords says that a replay stopped where it would have run the program of the project file at path.
-function notRunAgainWords(path String) returns String
-	return "it did not come again up to the run of `{path}`, which is not run a second time"
+export function notRunAgainWords(path String) returns String
+	return "It did not come again up to the run of `{path}`, which is not run a second time."
 end 'notRunAgainWords'

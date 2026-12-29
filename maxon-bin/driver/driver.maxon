@@ -327,10 +327,41 @@ type Options
 		return syntax.BuildConditions.make(target, debugStream: debugStream, bootstrap: bootstrap)
 	end 'conditions'
 
+	// runsAs has a compile with these options run as the compiles it is derived from do: with what a parent asked of them and
+	// with their turn, which go together into every derived compile (takeAsk).
+	function runsAs(mutates self, asked toolchild.WorkAsk, inTurn bool)
+		work = asked.clone()
+		oneTaskAtATime = inTurn
+	end 'runsAs'
+
+	// derivedAt are the options of a compile that one with these derives at another home, with none of its own but the process's
+	// registry and how its compiles run (runsAs).
+	function derivedAt(other ast.Home) returns Options
+		var options = Options.new(other.clone(), scratches: scratches)
+		options.runsAs(work, inTurn: oneTaskAtATime)
+		return options
+	end 'derivedAt'
+
+	// replays makes these the options of the replay of a command, which writes no file that its command line names or implies.
+	// What only names such a file is emptied here; --emit-ir and the C declarations also shape the compile, so where their files
+	// are written asks writesFiles.
+	function replays(mutates self)
+		replaysCommand = true
+		metrics = ""
+		trace = ""
+		traceHold = Option.none
+		emitMap = false
+		deliversBuild = false
+	end 'replays'
+
+	function writesFiles() returns bool
+		return not replaysCommand
+	end 'writesFiles'
+
 	// atHome is blank at another home: the options of a compile of a program staged with tiers of its own (StagedTiers), for the
 	// same target.
 	function atHome(other ast.Home) returns Options
-		var options = Options.new(other.clone(), scratches: scratches)
+		var options = self.derivedAt(other)
 		options.store = store.clone()
 		options.signals = signals.clone()
 		options.ordered = ordered
@@ -339,8 +370,6 @@ type Options
 		options.sourceOrder = sourceOrder
 		options.runtimeSwitches = runtimeSwitches.clone()
 		options.target = target.clone()
-		options.oneTaskAtATime = oneTaskAtATime
-		options.work = work.clone()
 		options.replaysCommand = replaysCommand
 		options.progressFile = progressFile.clone()
 		return options
@@ -364,7 +393,9 @@ type Options
 	// forwardedStreams are the streams of a program that a command runs on the compiler's behalf: the compiler's own output and
 	// error, and programInput.
 	function forwardedStreams() returns projectfile.ProgramStreams
-		return projectfile.ProgramStreams.forwarded(programInput(projectfile.ProgramPlace.followed))
+		// A replay reads its own standard error for its marks, so a program it runs writes none of it.
+		let errors = StreamingErrorOutput.ontoOutput if replaysCommand else StreamingErrorOutput.inherit
+		return projectfile.ProgramStreams.forwarded(programInput(projectfile.ProgramPlace.followed), errors: errors)
 	end 'forwardedStreams'
 
 	// signalWatch is signals, which a command that runs a program or serves a session has.
@@ -618,17 +649,17 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	rest.append(words.clone())
 	options.buildsFor(command, asked: askedDebugInfo)
 	if options.sidecarFlag.isSome() and not options.debugInfo then return refusedWithoutSidecar(options.sidecarFlag.unwrap(), projectTurnsOff: false)
-	if options.metrics != "" 'metrics'
-		try ast.writeOutputText(options.metrics, content: "") otherwise (refusal) 'refused'
-			return refusedOutput(refusal)
-		end 'refused'
-	end 'metrics'
 	if options.worker.isSome() 'asked'
 		match takeRunAsk(command, options: options) 'ask'
 			some(code) then return code
 			none then break
 		end 'ask'
 	end 'asked'
+	if options.metrics != "" 'metrics'
+		try ast.writeOutputText(options.metrics, content: "") otherwise (refusal) 'refused'
+			return refusedOutput(refusal)
+		end 'refused'
+	end 'metrics'
 	// A worker says nothing that its run has said.
 	if commandline.warnsOfUnmadeCache(command) and not options.worker.isSome() 'warns'
 		warnOfUnmadeCache()
@@ -897,7 +928,7 @@ function describedAfterRunner(request projectfile.RunRequest, options Options, s
 	end 'unbuilt' else 'built'
 		if options.replaysCommand and not options.work.runsProjectPrograms 'notRunAgain'
 			temporary.remove()
-			table.Mark.stopped.write()
+			table.Mark.stopped(request.manifest.clone()).write()
 			// The replay ends here: what follows would need what the program describes.
 			toolchild.exitAsCommand(options.scratches, ordered: options.ordered, code: 0)
 		end 'notRunAgain'

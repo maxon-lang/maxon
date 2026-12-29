@@ -1,0 +1,62 @@
+// What a report names where the function is not one plain function of one module: a method, a function that holds a closure,
+// an instance of a generic of the library, and one of two functions of one name.
+
+let GardenerSource = "export typealias Small = int(0 to 1000)\n\ntype Gardener\n\tvar planted as Small\n\n\tstatic function make() returns Self\n\t\treturn Self\{planted: 0\}\n\tend 'make'\n\n\tfunction grow(mutates self, by Small) returns Small\n\t\tself.planted = by\n\t\treturn self.planted\n\tend 'grow'\nend 'Gardener'\n\nfunction doubled(n Small) returns Small\n\tlet twice = function(x Small) gives x\n\treturn twice(n)\nend 'doubled'\n\nfunction main() returns ExitCode\n\tvar gardener = Gardener.make()\n\tlet list = [gardener.grow(doubled(2))] as Array with Small\n\t_ = try list.findFirst(2) otherwise panic(\"two\")\n\treturn 0\nend 'main'\n"
+
+// The lines of GardenerSource that declare grow and doubled.
+let GrowLine = 10
+
+let DoubledLine = 16
+
+let HelperSource = "export typealias Small = int(0 to 1000)\n\nexport function helper(n Small) returns Small\n\treturn n\nend 'helper'\n"
+
+let HelpersMain = "function main() returns ExitCode\n\t_ = a.helper(1)\n\t_ = b.helper(2)\n\treturn 0\nend 'main'\n"
+
+let HelperLine = 3
+
+function stagedGardener(caseDirName String) returns harness.CommandCase
+	return stagedReplayCase(caseDirName, files: [harness.TreeFile.make(harness.StagedProgramFileName, content: "{GardenerSource}// {caseDirName}\n")])
+end 'stagedGardener'
+
+function placeIn(staged harness.CommandCase, relative String, line Count) returns String
+	let file = FilePath.fromSlash("{FilePath.toSlash(staged.tree.path)}/{relative}")
+	return "{file}:{line}"
+end 'placeIn'
+
+function expectLowered(caseDirName String, plant String, name String, line Count) throws TestFailure
+	let staged = stagedGardener(caseDirName)
+	let place = placeIn(staged, relative: harness.StagedProgramFileName, line: line)
+	let answer = plantedCall(staged, plant: plant, tool: BuildTool, argumentsJson: buildArguments(staged.tree))
+	staged.discard()
+	try expectDiedWhile(answer, at: "lowering `{name}`, {place}")
+end 'expectLowered'
+
+test 'a death in a method names the type and the method'
+	try expectLowered("mcp-names-method", plant: "@lower:Gardener.grow=panic", name: "Gardener.grow", line: GrowLine)
+end 'a death in a method names the type and the method'
+
+test 'a death in a function that holds a closure names the function'
+	try expectLowered("mcp-names-closure", plant: "@lower:doubled=panic", name: "doubled", line: DoubledLine)
+end 'a death in a function that holds a closure names the function'
+
+test 'a death in an instance of a generic of the library names it, and the module it is made for'
+	let staged = stagedGardener("mcp-names-instance")
+	let answer = plantedCall(staged, plant: "@lower:Array.findFirst=panic", tool: BuildTool, argumentsJson: buildArguments(staged.tree))
+	staged.discard()
+	let said = errorOf(answer)
+	try Expect.startsWith(said, needle: deathAndWords("{DiedWhileLead}lowering `Array.findFirst`, "), message: toolCallText(answer))
+	try Expect.endsWith(said, needle: ", for the module `root module`.", message: toolCallText(answer))
+	try expectNoMarks(answer)
+end 'a death in an instance of a generic of the library names it, and the module it is made for'
+
+test 'a death in one of two functions of one name is told apart by its file'
+	let files = [harness.TreeFile.make(harness.StagedProgramFileName, content: HelpersMain), harness.TreeFile.make("a/a.maxon", content: "{HelperSource}// helpers\n"), harness.TreeFile.make("b/b.maxon", content: "{HelperSource}// helpers\n")]
+	let staged = stagedReplayCase("mcp-names-two", files: files)
+	let first = "lowering `helper`, {placeIn(staged, relative: "a/a.maxon", line: HelperLine)}"
+	let second = "lowering `helper`, {placeIn(staged, relative: "b/b.maxon", line: HelperLine)}"
+	let answer = plantedCall(staged, plant: "@lower:helper=panic", tool: BuildTool, argumentsJson: buildArguments(staged.tree))
+	staged.discard()
+	let said = errorOf(answer)
+	try Expect.isTrue(said == deathAndWords("{DiedWhileLead}{first}.") or said == deathAndWords("{DiedWhileLead}{second}."), message: "neither helper is named with its own file: {toolCallText(answer)}")
+	try expectNoMarks(answer)
+end 'a death in one of two functions of one name is told apart by its file'

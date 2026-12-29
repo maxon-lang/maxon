@@ -383,9 +383,9 @@ test 'the marks of a compiler are kept apart from what it writes to its error ou
 	_ = compiler.child.errorsRead(toolchild.ErrorPiece.part("a long line, ".toByteArray()))
 	_ = compiler.child.errorsRead(toolchild.ErrorPiece.line(mark.clone()))
 	let kept = compiler.child.stderr.take()
-	expectTrue(kept.contains("panic at a.maxon:1: x") and kept.contains("a long line, {mark}"), what: "that what is no mark is kept, the rest of a long line among it: {kept}")
-	expectTrue(kept.split(mark).count() == 2 and not kept.contains(table.Mark.asked.line()), what: "that no mark is kept: {kept}")
-	expectText(compiler.place().unwrap(), expected: "lowering `f` for the module `a`", what: "what the compiler is at")
+	expectText(kept, expected: "panic at a.maxon:1: x\na long line, ", what: "that what is no mark is kept, the start of a long line among it")
+	expectText(compiler.place().unwrap(), expected: "it was at no stage", what: "what the compiler is at after the mark at the end of the long line")
+	compiler = recordingAt(0)
 	let manner = compiler.mannerOf(toolchild.ChildEnd.lost("no status"))
 	expectText(manner.place.clone().unwrap(), expected: "lowering `f` for the module `a`", what: "what it died at")
 	expectTrue(not compiler.diedTogether(), what: "that it died in the first pass")
@@ -394,6 +394,17 @@ test 'the marks of a compiler are kept apart from what it writes to its error ou
 	compiler.stage = CompilerStage.settled
 	expectTrue(not compiler.place().isSome() and not compiler.diedTogether(), what: "that a compiler which has settled is at nothing that a replay is")
 end 'the marks of a compiler are kept apart from what it writes to its error output'
+
+test 'a line of a panic that a mark cuts is kept whole, and the last one of the output is not lost'
+	var compiler = recordingAt(0)
+	let mark = table.Mark.functionEnded("a").line()
+	for line in ["panic at {mark}", "a.maxon:1: x", "stack trace, build {mark}", "0123456789abcdef", "cut {mark}"] 'lines'
+		_ = compiler.child.errorsRead(toolchild.ErrorPiece.line(line.clone()))
+	end 'lines'
+	_ = compiler.child.errorsRead(toolchild.ErrorPiece.ended)
+	expectText(compiler.child.stderr.take(), expected: "panic at a.maxon:1: x\nstack trace, build 0123456789abcdef\ncut \n", what: "what is kept")
+	expectText(compiler.place().unwrap(), expected: "lowering `a`", what: "what the marks say")
+end 'a line of a panic that a mark cuts is kept whole, and the last one of the output is not lost'
 
 // lookedAt has a relay whose one compiler is compiler look at its silence, and is what came of that: it was `ended`, is looked at `again`, or is
 // `left` alone.

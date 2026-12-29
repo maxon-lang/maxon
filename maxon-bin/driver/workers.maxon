@@ -135,11 +135,13 @@ type Supervisor uses R where R implements SupervisedRun
 	var scratches as scratch.Registry.handle
 	// plant is where a test has each worker die at a door (toolchild.plantedDeaths), which every worker is told of.
 	var plant as Option with toolchild.WorkPlant
+	// silentBoundMs is how long a worker that records what it is at may write nothing with a stage open.
+	var silentBoundMs as WaitDeadlineMs
 	// workerCode is the code of a worker that ended with every case reported and failed all the same, or 0.
 	var workerCode as ExitCode
 
 	static function make(consumes run R, consumes command WorkerCommand, directory FilePath, scratches scratch.Registry.handle) returns Self
-		return Self{run: run, cases: Option.none, said: SaidCases.create(0), command: command, selection: directory.join(selectionFileName), scratches: scratches.clone(), plant: toolchild.plantedDeaths().atStage.clone(), workerCode: 0}
+		return Self{run: run, cases: Option.none, said: SaidCases.create(0), command: command, selection: directory.join(selectionFileName), scratches: scratches.clone(), plant: toolchild.plantedDeaths().atStage.clone(), silentBoundMs: project.WorkGates.ofEnvironment(project.mcpGatesVariable).silentBound(), workerCode: 0}
 	end 'make'
 
 	// runAll gives every case a result, over as many workers as deaths call for, ends the run and gives its code.
@@ -346,18 +348,18 @@ type Supervisor uses R where R implements SupervisedRun
 		var child = started
 		let output = try child.process.takeStdout() otherwise panic("{run.command()}: the output of a worker just started is not taken yet")
 		let errors = try child.process.takeStderr() otherwise panic("{run.command()}: the error output of a worker just started is not taken yet")
-		let bound = Option.none as Option with WaitDeadlineMs if pass == toolchild.WorkPass.none else Option.some(table.silentChildBound)
-		var reading = ChildReading.of(output, errors: errors, boundMs: bound)
+		let bound = Option.none as Option with WaitDeadlineMs if pass == toolchild.WorkPass.none else Option.some(silentBoundMs)
+		var reading = toolchild.ChildReading.of(output, errors: errors, boundMs: bound)
 		let takes = pass != toolchild.WorkPass.together
 		var open = project.CountList.create(0)
 		var verdict = Option.none as Option with ExitCode
 		var held = ""
 		var silent = false
 		while true 'reading'
-			match consumes reading.next(child.process) 'said'
+			match consumes reading.next() 'said'
 				reported(line) then self.takeReported(line, takes: takes, open: open, verdict: verdict)
 				complained(line) then held = passedLine(line, held: held, passes: takes)
-				silent then silent = true
+				silent then silent = child.endSilent()
 				ended then break 'reading'
 			end 'said'
 		end 'reading'
@@ -493,7 +495,7 @@ function replayRecordOf(marks table.OpenWork, pass toolchild.WorkPass, silent bo
 	return match pass 'pass'
 		none gives ""
 		alone gives "It {"was ended" if silent else "died"} {marks.sentence()}."
-		together gives marks.togetherWords()
+		together gives marks.togetherWords(silent)
 		both gives panic("driver: a worker of a run makes one pass at most")
 	end 'pass'
 end 'replayRecordOf'

@@ -1,0 +1,171 @@
+// A replay places nothing and never runs the program that was built. A project file's own program runs again only where the
+// first run had come to run it. Each program here adds a line to a file as often as it runs.
+
+let RanFileName = "ran.txt"
+
+let RanLine = "ran"
+
+let SlowProgramMs = 2500
+
+let BoundBelowTheProgramMs = 1200
+
+let OldContent = "THE OLD FILE"
+
+let LinkPlant = "@link:the program=panic"
+
+let TogetherLinkPlant = "@link:the program=panic+together"
+
+// appendingStatements add a line to the file of the case named marker, from a program or a project file's program.
+function appendingStatements(marker FilePath) returns String
+	return "\tlet ran = try FilePath.from(\"{FilePath.toSlash(marker.path)}\") otherwise panic(\"the marker's path\")\n\tvar writer = try FileWriter.openAppend(ran) otherwise panic(\"the marker\")\n\ttry writer.writeAllText(\"{RanLine}\\n\") otherwise panic(\"the marker\")\n"
+end 'appendingStatements'
+
+// takenRunsOf is how often the program that adds its line to marker ran, and removes marker.
+function takenRunsOf(marker FilePath) returns Count
+	if not File.exists(marker) then return 0
+	let runs = harness.fileText(marker).countOccurrences(RanLine)
+	harness.removeFile(marker)
+	return runs
+end 'takenRunsOf'
+
+function markerOf(caseDirName String) returns FilePath
+	return harness.testScratchDir().join("{caseDirName}-{RanFileName}")
+end 'markerOf'
+
+// stagedProject is a project whose project file's program adds a line to marker, then describes the build of the project.
+function stagedProject(caseDirName String, marker FilePath) returns harness.CommandCase
+	var files = replayProgramFiles(caseDirName)
+	let projectFile = "export function build() returns ExitCode\n{appendingStatements(marker)}\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	files.push(harness.TreeFile.make(harness.StagedProjectFileName, content: projectFile))
+	return stagedReplayCase(caseDirName, files: files)
+end 'stagedProject'
+
+// ranCall is the answer of a call of tool over a case's project, and how often its project file's program ran.
+type RanCall
+	export let said as String
+	export let text as String
+	export let runs as Count
+
+	static function make(consumes said String, consumes text String, runs Count) returns RanCall
+		return Self{said: said, text: text, runs: runs}
+	end 'make'
+end 'RanCall'
+
+function calledProject(caseDirName String, plant String, tool String) returns RanCall
+	let marker = markerOf(caseDirName)
+	let staged = stagedProject(caseDirName, marker: marker)
+	let arguments = argumentsOf([pathMember(staged.tree.join(ReplayUtilModule).join(ReplayUtilFile)), textMember("query", value: "planted")]) if tool == WorkspaceSymbolsTool else buildArguments(staged.tree)
+	let answer = plantedCall(staged, plant: plant, tool: tool, argumentsJson: arguments)
+	let runs = takenRunsOf(marker)
+	staged.discard()
+	return RanCall.make(errorOf(answer), text: toolCallText(answer), runs: runs)
+end 'calledProject'
+
+test 'a death as the project file is compiled runs its program no time'
+	let called = calledProject("mcp-runs-file-dies", plant: "@lower:build=panic", tool: BuildTool)
+	try Expect.equal(called.runs, expected: 0, message: called.text)
+	try Expect.startsWith(called.said, needle: deathAndWords("{DiedWhileLead}lowering `build`, "), message: called.text)
+end 'a death as the project file is compiled runs its program no time'
+
+test 'a death as the build is compiled runs the project file\'s program once more for the pass that dies'
+	let called = calledProject("mcp-runs-build-dies", plant: "@lower:plantedTarget=panic", tool: BuildTool)
+	try Expect.equal(called.runs, expected: 2, message: called.text)
+	try Expect.startsWith(called.said, needle: deathAndWords("{DiedWhileLead}lowering `plantedTarget`, "), message: called.text)
+end 'a death as the build is compiled runs the project file\'s program once more for the pass that dies'
+
+test 'a death as the build is compiled, on the second pass alone, runs the project file\'s program once more for each'
+	let called = calledProject("mcp-runs-build-dies-together", plant: "@lower:plantedTarget=panic+together", tool: BuildTool)
+	try Expect.equal(called.runs, expected: 3, message: called.text)
+	try Expect.startsWith(called.said, needle: deathAndWords(TogetherLead), message: called.text)
+end 'a death as the build is compiled, on the second pass alone, runs the project file\'s program once more for each'
+
+test 'a source question runs no project file\'s program that its first run had not come to'
+	let called = calledProject("mcp-runs-question", plant: "@lower:build=panic+together", tool: WorkspaceSymbolsTool)
+	try Expect.equal(called.runs, expected: 0, message: called.text)
+	try Expect.startsWith(called.said, needle: deathAndWords(TogetherLead), message: called.text)
+end 'a source question runs no project file\'s program that its first run had not come to'
+
+test 'an execute whose compiler dies runs the program no time, in the replay either'
+	let marker = markerOf("mcp-runs-execute")
+	let program = "function main() returns ExitCode\n{appendingStatements(marker)}\treturn 0\nend 'main'\n"
+	let staged = stagedReplayCase("mcp-runs-execute", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: program)])
+	let answer = plantedCall(staged, plant: TogetherLinkPlant, tool: ExecuteTool, argumentsJson: pathArgument(staged.tree))
+	let runs = takenRunsOf(marker)
+	staged.discard()
+	try Expect.equal(runs, expected: 0, message: toolCallText(answer))
+	try Expect.startsWith(errorOf(answer), needle: deathAndWords(TogetherLead), message: toolCallText(answer))
+end 'an execute whose compiler dies runs the program no time, in the replay either'
+
+test 'a build whose link dies leaves the output as it was'
+	let staged = stagedReplayProgram("mcp-runs-output")
+	let output = staged.root.join("kept-output")
+	let arguments = argumentsOf([pathMember(staged.tree), textMember(ReplayTargetArgumentName, value: ReplayTarget), outputMember(output)])
+	var session = McpSession.start(environment: staged.environment())
+	session.handshake()
+	let built = session.call(2, tool: BuildTool, argumentsJson: arguments)
+	_ = session.close()
+	let executable = staged.root.join("kept-output.wasm")
+	harness.backdatedToTheYear2000(executable)
+	let before = harness.fileBytes(executable)
+	let stamped = try File.info(executable) otherwise panic("the built output cannot be read")
+	harness.writeStagedFile(staged.tree.join(harness.StagedProgramFileName), content: "function main() returns ExitCode\n\t_ = util.plantedTarget(3)\n\treturn 0\nend 'main'\n")
+	let answer = plantedCall(staged, plant: LinkPlant, tool: BuildTool, argumentsJson: arguments)
+	let after = harness.fileBytes(executable)
+	let unstamped = try File.info(executable) otherwise panic("the built output cannot be read")
+	staged.discard()
+	try Expect.isFalse(toolCallIsError(built), message: toolCallText(built))
+	try expectDiedWhile(answer, at: "linking the program")
+	try Expect.isTrue(after == before, message: "the build that died, or its replay, changed the output")
+	try Expect.equal("{unstamped.modifiedTime}", expected: "{stamped.modifiedTime}", message: "the build that died, or its replay, wrote the output")
+end 'a build whose link dies leaves the output as it was'
+
+// stagedProjectOf is a project whose project file's program runs statements, then describes the build of the project.
+function stagedProjectOf(caseDirName String, statements String) returns harness.CommandCase
+	var files = replayProgramFiles(caseDirName)
+	let projectFile = "export function build() returns ExitCode\n{statements}\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	files.push(harness.TreeFile.make(harness.StagedProjectFileName, content: projectFile))
+	return stagedReplayCase(caseDirName, files: files)
+end 'stagedProjectOf'
+
+// expectDiedInTheTarget holds a build of the case's project, whose compiler dies as it lowers plantedTarget, to say so.
+function expectDiedInTheTarget(staged harness.CommandCase, more EnvMap = EnvMap.create()) throws TestFailure
+	let answer = plantedCall(staged, plant: "@lower:plantedTarget=panic", tool: BuildTool, argumentsJson: buildArguments(staged.tree), more: more)
+	staged.discard()
+	// The build a project file describes spells the file from the directory it names, so the sentence is held to its ends.
+	let said = errorOf(answer)
+	try Expect.startsWith(said, needle: deathAndWords("{DiedWhileLead}lowering `plantedTarget`, "), message: toolCallText(answer))
+	try Expect.endsWith(said, needle: "{FilePath.fromSlash("{ReplayUtilModule}/{ReplayUtilFile}")}:{ReplayTargetLine}.", message: toolCallText(answer))
+end 'expectDiedInTheTarget'
+
+// The silence that a replay is ended for is one with a stage open: none is while a project file's program runs.
+test 'a project file\'s program that is silent past the bound does not make a replay hung'
+	let marker = markerOf("mcp-runs-slow-file")
+	let slow = "\tif File.exists(try FilePath.from(\"{FilePath.toSlash(marker.path)}\") otherwise panic(\"a path\")) then sleep({SlowProgramMs})\n{appendingStatements(marker)}"
+	let staged = stagedProjectOf("mcp-runs-slow-file", statements: slow)
+	let gates = harness.stagingDir("{staged.root.join("gates").path}")
+	harness.writeStagedFile(gates.join("silent"), content: "{BoundBelowTheProgramMs}")
+	var more = EnvMap.create()
+	more.upsert(McpGatesVariable, value: "{gates.path}")
+	try expectDiedInTheTarget(staged, more: more)
+	_ = takenRunsOf(marker)
+end 'a project file\'s program that is silent past the bound does not make a replay hung'
+
+// A line of the record that the program writes, and text with no end of line, which the record's next line would join.
+test 'what a project file\'s program writes on standard error is no part of a replay\'s record'
+	let forging = "\tprintError(\"@run-worker\\tstage\\t99\\tlowering\\tvictim\\t\\t.\\n\")\n\tprintError(\"generating...\")\n"
+	try expectDiedInTheTarget(stagedProjectOf("mcp-runs-forging-file", statements: forging))
+end 'what a project file\'s program writes on standard error is no part of a replay\'s record'
+
+// The death is one that the replay one task at a time lives past, so that replay comes to the end of its build.
+test 'a replay of a build that emits its IR leaves the IR file as it was'
+	let staged = stagedReplayProgram("mcp-runs-ir")
+	let output = staged.root.join("kept-output")
+	let arguments = argumentsOf([pathMember(staged.tree), textMember(ReplayTargetArgumentName, value: CachedReplayTarget), outputMember(output), "\"emitIr\":true"])
+	let irFile = staged.root.join("kept-output.ir")
+	harness.writeStagedFile(irFile, content: OldContent)
+	let answer = plantedCall(staged, plant: "@lower:plantedTarget=panic+together", tool: BuildTool, argumentsJson: arguments)
+	let ir = harness.fileText(irFile)
+	staged.discard()
+	try Expect.startsWith(errorOf(answer), needle: deathAndWords(TogetherLead), message: toolCallText(answer))
+	try Expect.equal(ir, expected: OldContent, message: "the replay wrote the IR of its build")
+end 'a replay of a build that emits its IR leaves the IR file as it was'

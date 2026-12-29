@@ -915,16 +915,16 @@ export service StopRequest has stopPolicy Drain
 end 'StopRequest'
 
 // ProgramStreams is where the standard streams of a program the compiler runs go, as its caller says: forwarded, its standard
-// output and error the compiler's own and its standard input from input, as maxon's spawnForwarding; or captured, its standard
+// output the compiler's own, its error where errors says and its standard input from input, as maxon's spawnForwarding; or captured, its standard
 // input none, its standard output dropped and its standard error retained up to capturedErrorLimit, so that nothing is
 // written to or read from the compiler's own streams, and ended by ending the program once stop is.
 export union ProgramStreams
-	forwarded(input ProgramInput)
+	forwarded(input ProgramInput, errors StreamingErrorOutput)
 	captured(stop StopRequest.handle)
 
 	function forwardsOutput() returns bool
 		return match self 'streams'
-			forwarded(_) gives true
+			forwarded(_, _) gives true
 			captured(_) gives false
 		end 'streams'
 	end 'forwardsOutput'
@@ -944,7 +944,7 @@ function runProgram(path String, arguments StringArray, overrides EnvMap, consum
 	let program = try FilePath.from(path) otherwise return ProgramExit.refused(unrunnable(path, reason: ast.notAPathReason.clone(), speaker: speaker))
 	let environment = Environment.inheritUpdating(overrides.clone())
 	return match streams 'streams'
-		forwarded(input) gives forwardedRun(program, path: path, arguments: arguments, environment: environment, directory: directory, input: input, speaker: speaker)
+		forwarded(input, errors) gives forwardedRun(program, path: path, arguments: arguments, environment: environment, directory: directory, input: input, errors: errors, speaker: speaker)
 		captured(stop) gives capturedRun(program, path: path, arguments: arguments, environment: environment, directory: directory, stop: stop, speaker: speaker)
 	end 'streams'
 end 'runProgram'
@@ -952,7 +952,7 @@ end 'runProgram'
 // runForwarded runs the program at path with the compiler's own output and error and its standard input from input, for a caller
 // that hands the program's exit code on: a program that a signal ended is a refusal that says so, with the speaker's words.
 export function runForwarded(path String, arguments StringArray, overrides EnvMap, consumes directory WorkingDirectory, consumes input ProgramInput, speaker String) returns ProgramExit
-	return match consumes runProgram(path, arguments: arguments, overrides: overrides, directory: directory, streams: ProgramStreams.forwarded(input), speaker: speaker) 'ran'
+	return match consumes runProgram(path, arguments: arguments, overrides: overrides, directory: directory, streams: ProgramStreams.forwarded(input, errors: StreamingErrorOutput.inherit), speaker: speaker) 'ran'
 		ended(status, retained) gives forwardedEnd(status, retained: retained, path: path, speaker: speaker)
 		refused(refusal) gives ProgramExit.refused(refusal)
 	end 'ran'
@@ -968,9 +968,9 @@ end 'forwardedEnd'
 // forwardedRun runs a program with the compiler's own output and error. One that has the compiler's standard input too has the signals that
 // ask to end as well, for as long as it runs, and where one of them ended it this never returns: the compiler ends by the signal itself
 // (toolchild.CommandSignals).
-function forwardedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput, speaker String) returns ProgramExit
+function forwardedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput, errors StreamingErrorOutput, speaker String) returns ProgramExit
 	input.programStarts()
-	var child = try spawnForwarded(program, arguments: arguments, environment: environment, directory: directory, input: input) otherwise (e) 'unspawnable'
+	var child = try spawnForwarded(program, arguments: arguments, environment: environment, directory: directory, input: input, errors: errors) otherwise (e) 'unspawnable'
 		input.programLost()
 		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
 	end 'unspawnable'
@@ -1061,10 +1061,10 @@ export union ProgramInput
 	end 'programLost'
 end 'ProgramInput'
 
-// spawnForwarded starts the program as a process handle, which no deadline bounds: its standard output and error are the compiler's
-// own and its standard input is input, which a text input is written to and closed after. The caller waits for it and releases it.
-export function spawnForwarded(program FilePath, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput) returns StreamingSubprocess throws MxSubprocessError
-	let child = try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: arguments.clone(), workingDirectory: directory, environment: environment, traced: false, standardInput: input.streaming(), standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit)
+// spawnForwarded starts the program as a process handle, which no deadline bounds: its standard output is the compiler's own, its
+// standard error where errors says and its standard input is input, which a text input is written to and closed after. The caller waits for it and releases it.
+export function spawnForwarded(program FilePath, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput, errors StreamingErrorOutput = StreamingErrorOutput.inherit) returns StreamingSubprocess throws MxSubprocessError
+	let child = try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: arguments.clone(), workingDirectory: directory, environment: environment, traced: false, standardInput: input.streaming(), standardOutput: StreamingOutput.inherit, standardError: errors)
 	match input 'input'
 		text(text) then feedAndClose(child, text: text)
 		none then break

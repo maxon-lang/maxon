@@ -1,12 +1,17 @@
 let ReplayedMarkerName = "ran.txt"
 
+let GeneratedEntryFile = "__maxon_test_entry.maxon"
+
+let GeneratedRunnerLead = "__maxon_test_file_"
+
 let DescribedMarkerName = "described.txt"
 
 let ProgressName = "progress"
 
 let ProjectFileLine = "project-file\n"
 
-let StoppedLine = "@run-worker\tstopped\t."
+// The line that says a replay stopped names the project file, whose directory a host separates its own way.
+let StoppedLead = "@run-worker\tstopped\t"
 
 let AskedLine = "@run-worker\tasked\t."
 
@@ -65,6 +70,7 @@ test 'a replay of test compiles the tests and runs none'
 	let replayed = staged.run([replayAloneAsk(staged), "test"])
 	expectReplaySucceeded(replayed, what: "the replay of test")
 	if not replayed.stdout.isEmpty() then panic("the replay of test reports tests: {replayed.stdout}")
+	if File.exists(staged.tree.join(ReplayedMarkerName)) then panic("the replay of test ran a test")
 	if harness.marksIn(replayed.stderr).count() == 0 then panic("the replay recorded nothing: {replayed.stderr}")
 	staged.discard()
 end 'a replay of test compiles the tests and runs none'
@@ -87,7 +93,11 @@ test 'a replay stops before a project file\'s program where its ask does not all
 	let replayed = staged.runWithEnvironment([replayAloneAsk(staged), harness.BuildCommandName, ReplayTargetFlag], overrides: overrides)
 	expectReplaySucceeded(replayed, what: "the replay of the build of a project")
 	if File.exists(staged.tree.join(DescribedMarkerName)) then panic("the replay ran the project file's program")
-	if not harness.marksIn(replayed.stderr).contains(StoppedLine) then panic("the replay does not say that it stopped: {replayed.stderr}")
+	var stopped = false
+	for line in harness.marksIn(replayed.stderr) 'marks'
+		if line.startsWith(StoppedLead) and line.endsWith("{harness.StagedProjectFileName}\t.") then stopped = true
+	end 'marks'
+	if not stopped then panic("the replay does not say that it stopped before the project file's program: {replayed.stderr}")
 	if File.exists(progress) then panic("the replay says that it ran a project file's program: {harness.fileText(progress)}")
 	staged.discard()
 end 'a replay stops before a project file\'s program where its ask does not allow the run'
@@ -178,3 +188,44 @@ test 'a death planted in the environment is none of a command that no parent ask
 	if not built.stderr.isEmpty() then panic("the build wrote: {built.stderr}")
 	staged.discard()
 end 'a death planted in the environment is none of a command that no parent asked for it'
+
+// The files that the flags of a build name, beside its output: the IR, the symbol map, the metrics and the trace.
+let NamedFiles = ["named-output.ir", "named-output.map", "named-metrics.txt", "named-trace.json"]
+
+let OldContent = "THE OLD FILE"
+
+test 'a replay writes no file that its command line names or implies'
+	let staged = harness.CommandCase.stagedProgram("cli-replay-named-files", program: harness.helloProgram())
+	let build = [harness.BuildCommandName, harness.StagedProgramFileName, "--output=named-output", "--emit-ir", "--emit-map", "--metrics=named-metrics.txt", "--trace=named-trace.json", "--target=x64-linux"]
+	expectReplaySucceeded(staged.run(build), what: "the build")
+	for name in NamedFiles 'built'
+		if not File.exists(staged.tree.join(name)) then panic("the build wrote no {name}, so the case holds the replay to nothing")
+		harness.writeStagedFile(staged.tree.join(name), content: OldContent)
+	end 'built'
+	var replay = [replayAloneAsk(staged)]
+	replay.append(build.clone())
+	expectReplaySucceeded(staged.run(replay), what: "the replay of the build")
+	for name in NamedFiles 'kept'
+		if harness.fileText(staged.tree.join(name)) != OldContent then panic("the replay wrote {name}")
+	end 'kept'
+	staged.discard()
+end 'a replay writes no file that its command line names or implies'
+
+// What a run of tests generates into its copy of the project is in no file that an author has: the entry, and the runner
+// appended to each file of tests.
+test 'a mark of a run of tests names no place in code that the run generated'
+	let tests = "test 'holds'\n\tif 1 != 1 then panic(\"one\")\nend 'holds'\n"
+	let files = [harness.TreeFile.make("probe.maxtest", content: tests), harness.TreeFile.make(harness.StagedProgramFileName, content: harness.helloProgram())]
+	let staged = harness.CommandCase.stagedIn("cli-replay-generated", files: files)
+	let replayed = staged.run([replayAloneAsk(staged), "test"])
+	expectReplaySucceeded(replayed, what: "the replay of test")
+	var runners = 0 as Count
+	for line in harness.marksIn(replayed.stderr) 'marks'
+		if line.contains(GeneratedEntryFile) then panic("a mark names the generated entry: {line}")
+		if not line.contains(GeneratedRunnerLead) then continue 'marks'
+		runners = try runners + 1 otherwise panic("more marks than a count holds")
+		if line.contains(".maxtest") then panic("a mark places a generated runner in the author's file: {line}")
+	end 'marks'
+	if runners == 0 then panic("no mark is of a generated runner: {replayed.stderr}")
+	staged.discard()
+end 'a mark of a run of tests names no place in code that the run generated'

@@ -183,7 +183,15 @@ Calls run at once, and each is answered when it ends. A call that runs past its 
 and is answered as an error with what it had printed; the same ends a call that the client cancels, with
 `notifications/cancelled` over standard input or by closing its response over HTTP, which is not answered. A compiler that
 panics or crashes answers an error that says so, `the compiler ended (exited with 2)`, and the server keeps serving. A panic of
-your own program under `execute` or `test` is answered as any other exit of it. A spec tool keeps its `timeoutSeconds` itself:
+your own program under `execute` or `test` is answered as any other exit of it.
+
+Where the compiler ends so under `build`, `check`, `execute`, `test`, `dump_ir`, a question about a program's symbols or the
+build of a `debug_start`, the server runs that command again before it answers, to learn what the compiler was at: first one
+task at a time and then, if that run lives, as the compiler usually runs. The `error` then has a second line, such as
+``It died while lowering `f`, main.maxon:12.``, or says that the death did not come again. These runs write no file and never
+run the program that was built, a project file's program runs again only where the first run had come to it, and they end
+with the call's deadline, a cancel or the server: the call is then answered as its first run went, a cancel over standard
+input included. A spec tool keeps its `timeoutSeconds` itself:
 past it, its requests to canra.dev are stopped, and a `spec_add` stopped so, or cancelled, has written nothing or the whole
 copy. A call that needs the server's working directory after it is gone answers an error that says so.
 

@@ -11,7 +11,7 @@ end 'declared'
 function taken(marks Array with Mark) returns OpenWork
 	var work = OpenWork.new()
 	for mark in marks 'marks'
-		if not work.take(mark.line()) then panic("openwork: a mark is not taken for one: {mark.line()}")
+		if work.take(mark.line()).isSome() then panic("openwork: a mark is not taken for one: {mark.line()}")
 	end 'marks'
 	return work
 end 'taken'
@@ -82,33 +82,86 @@ test 'a line that a death cut short is the record\'s and says nothing'
 	let whole = stage("lowering", module: "app").line()
 	var work = OpenWork.new()
 	for cut in [whole.sliceBytes(0, endPos: whole.byteLength() - 1).clone(), whole.sliceBytes(0, endPos: whole.byteLength() - 4).clone()] 'cuts'
-		if not work.take(cut) then panic("openwork: a cut line is passed on: {cut}")
+		if work.take(cut).isSome() then panic("openwork: a cut line is passed on: {cut}")
 	end 'cuts'
 	assertEqStr(work.sentence(), expected: "while it was at no stage", label: "after cut lines")
 end 'a line that a death cut short is the record\'s and says nothing'
 
-test 'a line that does not start a mark is not the record\'s, whatever it holds'
+test 'a line that holds no whole mark is not the record\'s'
 	var work = taken([stage("lowering", module: "app")])
-	let quoted = "panic: a name: {Mark.stageEnded(1).line()}"
-	for line in [quoted, "stack trace, build 0123456789abcdef", "", "@run-worker asked\t."] 'lines'
-		if work.take(line) then panic("openwork: taken for a mark: {line}")
+	let quoted = "panic: a name: `{Mark.stageEnded(1).line()}`"
+	for line in [quoted, "stack trace, build 0123456789abcdef", "", "@run-worker asked\t.", "said @run-worker", "said @run-worker\tnothing known", "said @run-worker\tasked\tmore"] 'lines'
+		if not work.take(line).holds(line) then panic("openwork: taken for a mark: {line}")
 	end 'lines'
 	assertEqStr(work.sentence(), expected: "while lowering `app`", label: "after the panic's text")
-end 'a line that does not start a mark is not the record\'s, whatever it holds'
+end 'a line that holds no whole mark is not the record\'s'
+
+// saidBesideMarks is what is left for the reader of lines, a `|` after each, and of what the stream's end leaves over.
+function saidBesideMarks(mutates work OpenWork, lines StringArray) returns String
+	var said = ""
+	for line in lines 'lines'
+		let left = work.take(line)
+		if left.isSome() then said = "{said}{left.clone().unwrap()}|"
+	end 'lines'
+	let over = work.leftOver()
+	return "{said}{over.clone().unwrap()}|" if over.isSome() else said
+end 'saidBesideMarks'
+
+test 'a mark that lands in a line is taken, and the line is whole again'
+	let began = stage("lowering", module: "app").line()
+	let ended = Mark.stageEnded(1).line()
+	let asked = Mark.asked.line()
+	var work = OpenWork.new()
+	assertEqStr(saidBesideMarks(work, lines: ["panic at {asked}", "a.maxon:3: x", "stack trace, {began}", "build 0123456789abcdef"]), expected: "panic at a.maxon:3: x|stack trace, build 0123456789abcdef|", label: "a mark in each of two lines")
+	assertEqStr(work.sentence(), expected: "while lowering `app`", label: "after them")
+	if not work.asked() then panic("openwork: a mark within a line is lost")
+	assertEqStr(saidBesideMarks(work, lines: ["one {ended}", "{began}", "two {ended}", "three"]), expected: "one two three|", label: "several marks before the line goes on")
+	assertEqStr(saidBesideMarks(work, lines: ["one {began}{ended}{began}", "two"]), expected: "one two|", label: "several marks in one line")
+	assertEqStr(work.sentence(), expected: "while lowering `app`", label: "after several")
+	assertEqStr(saidBesideMarks(work, lines: ["whole", "cut {ended}"]), expected: "whole|cut |", label: "a mark as the last of the stream")
+	assertEqStr(saidBesideMarks(work, lines: ["cut @run-worker\tstageEn"]), expected: "cut |", label: "a mark in a line that a death cut short")
+	assertEqStr(work.sentence(), expected: "while it was at no stage", label: "after the end")
+end 'a mark that lands in a line is taken, and the line is whole again'
+
+test 'a mark at the end of a line that is read in pieces is taken, wherever the line is cut'
+	let line = "é said, @run-work, {stage("lowering", module: "app").line()}"
+	let bytes = line.toByteArray()
+	for at in 1 upto bytes.count() 'cuts'
+		var work = OpenWork.new()
+		var kept = work.takePart(bytesOf(bytes, from: 0, upTo: at))
+		let rest = String.from(bytesOf(bytes, from: at, upTo: bytes.count()))
+		// The reader gives the rest of a line as text, which no part of a character is.
+		if at == 1 then continue 'cuts'
+		let left = work.take(rest)
+		if left.isSome() then panic("openwork: cut at {at}, the mark is passed on: {left.clone().unwrap()}")
+		kept.append(saidBesideMarks(work, lines: ["and more"]).toByteArray())
+		assertEqStr(String.from(kept), expected: "é said, @run-work, and more|", label: "cut at {at}")
+		assertEqStr(work.sentence(), expected: "while lowering `app`", label: "the record, cut at {at}")
+	end 'cuts'
+end 'a mark at the end of a line that is read in pieces is taken, wherever the line is cut'
+
+test 'a piece of a line that only looks like a mark\'s beginning is given back'
+	for text in ["a@", "a@run-worker\tst", "a@run-worker\tnothing known", "@run-worker\tasked\tmore"] 'texts'
+		var work = OpenWork.new()
+		var kept = work.takePart(text.toByteArray())
+		kept.append(saidBesideMarks(work, lines: [" b"]).toByteArray())
+		assertEqStr(String.from(kept), expected: "{text} b|", label: text)
+	end 'texts'
+end 'a piece of a line that only looks like a mark\'s beginning is given back'
 
 test 'the words of the ask are kept'
 	var work = OpenWork.new()
-	if work.asked() or work.passBegan() or work.stopped() then panic("openwork: a word nobody wrote")
+	if work.asked() or work.passBegan() or work.stopped().isSome() then panic("openwork: a word nobody wrote")
 	_ = work.take(Mark.asked.line())
-	if not work.asked() or work.passBegan() or work.stopped() then panic("openwork: asked")
+	if not work.asked() or work.passBegan() or work.stopped().isSome() then panic("openwork: asked")
 	_ = work.take(Mark.passBegan.line())
-	_ = work.take(Mark.stopped.line())
-	if not work.passBegan() or not work.stopped() then panic("openwork: pass or stopped")
+	_ = work.take(Mark.stopped("app.maxproj").line())
+	if not work.passBegan() or not work.stopped().holds("app.maxproj") then panic("openwork: pass or stopped")
 	assertEqStr(Mark.asked.line(), expected: "@run-worker\tasked\t.", label: "the form of a line")
 end 'the words of the ask are kept'
 
 test 'the words of a report'
 	assertEqStr(silentWords(), expected: "did not answer for 120 s and was ended", label: "silent")
 	assertEqStr(neverAgainWords, expected: "It did not come again, so no module can be named.", label: "never again")
-	assertEqStr(notRunAgainWords("app.maxproj"), expected: "it did not come again up to the run of `app.maxproj`, which is not run a second time", label: "not run again")
+	assertEqStr(notRunAgainWords("app.maxproj"), expected: "It did not come again up to the run of `app.maxproj`, which is not run a second time.", label: "not run again")
 end 'the words of a report'
