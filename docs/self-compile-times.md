@@ -2162,6 +2162,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 05:46:05 | d82b13b3 | The debugger ends a stopped helper and reports the exit it kept as lost | 567857 | 11410 | 10375 | 10604 | 27832576 | 2097.9 | 2210.2 | eric-pc x64-windows | C2 +8.2% since 243a96a5, Lint +3.5% since 1860e96c, Instructions +4.05% since f885fe9b | 5546 | 123868 | 6.1 | 2.1 | 1.3 | 33963 | — | 280342434648 (index 98.012162, f885fe9b) |
 | 2026-12-29 05:56:26 | e7f4e78d | The tests of lint's collisions hold where a program and the working directory are on two drives | 567858 | 10285 | 10257 | 9963 | 27832704 | 2119.2 | 2235.8 | eric-pc x64-windows | Lint +3.9% since 1860e96c, Instructions +3.96% since f885fe9b | 5464 | 123868 | 6.4 | 1.0 | 0.3 | 34092 | — | 280195952897 (index 97.925195, f885fe9b) |
 | 2026-12-29 06:15:59 | 03b2115b | Check group identities and the paths that can still wake a child | 568267 | 10619 | 10030 | 9896 | 27844160 | 2124.8 | 2237.4 | eric-pc x64-windows | Lint +3.5% since 1860e96c, Instructions +3.99% since f885fe9b | 5391 | 123906 | 6.9 | 2.1 | 0.2 | 33990 | — | 280719096469 (index 97.954554, f885fe9b) |
+| 2026-12-29 06:24:30 | 3d8e9273 | The count of ordered stores in timerRemove is four | 568267 | 10215 | 10244 | 9926 | 27844160 | 2125.2 | 2236.2 | eric-pc x64-windows | Lint +2.9% since 1860e96c, Instructions +4.05% since f885fe9b | 5340 | 123906 | 1.9 | 1.9 | 1.5 | 33814 | — | 280548133656 (index 98.011349, f885fe9b) |
 
 ## Accepted rises
 
@@ -2179,6 +2180,7 @@ its row by hand.
 | 2026-12-27 21:00:35 | 6eb1e83a | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
 | 2026-12-28 14:31:01 | dd67d741 | eric-pc x64-windows | Lint | the sources grew where a lint costs most, in driver, objects and model, and no one commit is behind it |
 | 2026-12-28 15:26:13 | c3505738 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-29 06:24:30 | 3d8e9273 | eric-pc x64-windows | Cached | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -3488,6 +3490,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 05:46:05 | d82b13b3 | eric-pc x64-windows | 6 | 51143798 | 11365.6 | 15734 | 1199.8 | 1.998 | 2.24 | 1.82 | — | 31683632 | 2.000 |
 | 2026-12-29 05:56:26 | e7f4e78d | eric-pc x64-windows | 6 | 51143798 | 11365.6 | 15953 | 1194.9 | 1.998 | 2.32 | 1.84 | — | 31683632 | 2.000 |
 | 2026-12-29 06:15:59 | 03b2115b | eric-pc x64-windows | 6 | 51145518 | 11365.7 | 15546 | 1194.4 | 1.998 | 1.97 | 1.79 | — | 31683628 | 2.000 |
+| 2026-12-29 06:24:30 | 3d8e9273 | eric-pc x64-windows | 6 | 51145518 | 11365.7 | 15593 | 1195.0 | 1.998 | 2.41 | 1.86 | — | 31683628 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
