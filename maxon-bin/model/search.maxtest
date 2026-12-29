@@ -47,7 +47,7 @@ end 'picksOf'
 
 function pickAt(mutates s Search, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
 	s.beforeSwitchPoint(syncPoint(), running: running)
-	_ = s.clockJump()
+	_ = s.clockJump(Option.none, now: 0, retired: 0)
 	_ = s.spurious(SystemCall.futex)
 	_ = s.spurious(SystemCall.epollWait)
 	_ = s.signalDelay()
@@ -517,11 +517,11 @@ test 'the clock jumps only at a step that orders memory, by at least a microseco
 	var jumps = 0 as Count
 	for at in 0 upto 20000 'points'
 		s.beforeSwitchPoint(SwitchPoint.syscall(0), running: mainThread)
-		Expect.equal(s.clockJump(), expected: 0)
+		Expect.equal(s.clockJump(Option.none, now: 0, retired: at), expected: 0)
 		s.beforeSwitchPoint(SwitchPoint.windowsCall, running: mainThread)
-		Expect.equal(s.clockJump(), expected: 0)
+		Expect.equal(s.clockJump(Option.none, now: 0, retired: at), expected: 0)
 		s.beforeSwitchPoint(syncPoint(), running: mainThread)
-		let jump = s.clockJump()
+		let jump = s.clockJump(Option.none, now: 0, retired: at)
 		if jump != 0 'jumped'
 			Expect.isTrue(jump >= 1000 and jump <= 20000000)
 			jumps = jumps + 1
@@ -531,13 +531,30 @@ test 'the clock jumps only at a step that orders memory, by at least a microseco
 	var off = Search.make(interp.seedOf(2), strategy: Strategy.random(rarestOneIn), knobs: noKnobs())
 	for at in 0 upto 20000 'off'
 		off.beforeSwitchPoint(syncPoint(), running: mainThread)
-		Expect.equal(off.clockJump(), expected: 0)
+		Expect.equal(off.clockJump(Option.none, now: 0, retired: at), expected: 0)
 		Expect.isFalse(off.spurious(SystemCall.futex))
 		Expect.equal(off.signalDelay(), expected: 0)
 		Expect.isFalse(off.selfEndAfter(SystemCall.epollWait).isSome())
 		Expect.isFalse(off.cutAt(fakePlaces).isSome())
 	end 'off'
 end 'the clock jumps only at a step that orders memory, by at least a microsecond and at most 20 ms'
+
+test 'a jump of the clock that reaches a deadline comes no sooner than a base slice after the last that did'
+	var s = Search.make(interp.seedOf(2), strategy: Strategy.random(rarestOneIn), knobs: allKnobs())
+	let points = 100 * baseSliceSteps
+	var reached = Counts.create(0)
+	var between = 0 as Count
+	for at in 0 upto points 'points'
+		s.beforeSwitchPoint(syncPoint(), running: mainThread)
+		if s.clockJump(Option.some(1), now: 0, retired: at) != 0 then reached.push(at)
+		if s.clockJump(Option.none, now: 0, retired: at) != 0 and not reached.isEmpty() then between = between + 1
+	end 'points'
+	Expect.isTrue(reached.count() > 1)
+	for at in 1 upto reached.count() 'apart'
+		Expect.isTrue(table.itemAt(reached, at: at) - table.itemAt(reached, at: at - 1) >= baseSliceSteps)
+	end 'apart'
+	Expect.isTrue(between > reached.count())
+end 'a jump of the clock that reaches a deadline comes no sooner than a base slice after the last that did'
 
 test 'a wait that ends by itself does so after 1 to 1024 switch points, and a transfer is cut at each of its places'
 	var s = Search.make(interp.seedOf(3), strategy: Strategy.random(rarestOneIn), knobs: allKnobs())

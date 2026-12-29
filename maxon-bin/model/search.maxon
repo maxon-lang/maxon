@@ -81,6 +81,12 @@ let shortestJumpNanos = 1000 as LogBound
 
 let longestJumpNanos = 20000000 as LogBound
 
+// baseSliceNanos is Linux's base slice (sched_base_slice_ns), which a running thread has before one that wakes takes its
+// processor, and baseSliceSteps the steps a thread runs in it.
+let baseSliceNanos = 750000 as Count
+
+let baseSliceSteps = baseSliceNanos / stepNanos
+
 let shortestSignalDelay = 1 as LogBound
 
 let longestSignalDelay = 1024 as LogBound
@@ -344,6 +350,8 @@ type Search implements Scheduler
 	var knobs as Knobs
 	var processorCount as ProcessorCount
 	var jumpRate as OneIn
+	// reachesAgainAt is the first step at which a jump may reach a deadline again.
+	var reachesAgainAt as Count
 	var futexRate as OneIn
 	var epollRate as OneIn
 	var selfEndRate as OneIn
@@ -400,7 +408,7 @@ type Search implements Scheduler
 		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
-		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, spinners: ThreadIndexes.create(0), debts: Debts.create(0), deferred: Option.none}
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, reachesAgainAt: 0, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, spinners: ThreadIndexes.create(0), debts: Debts.create(0), deferred: Option.none}
 	end 'make'
 
 	// describe is the search in a line: its strategy, its processors and the knobs it turns on.
@@ -577,10 +585,17 @@ type Search implements Scheduler
 		return Option.some(try 1 + breaks.intN(places) otherwise panic("model: a cut past the word"))
 	end 'cutAt'
 
-	function clockJump(mutates self) returns Count
+	// A jump is a stall of the machine. One that reaches a deadline wakes a thread, which takes the processor where it ranks higher,
+	// so without a bound the threads that a timer wakes are woken again after a few steps of the others, which no machine does but
+	// one that stands still. Until the run has taken a base slice since such a jump, one that would reach a deadline is not made.
+	function clockJump(mutates self, due Deadline, now Count, retired Count) returns Count
 		if not knobs.clockJumps or not syncStep then return 0
 		if not coin(clock, oneIn: jumpRate) then return 0
-		return logUniform(clock, least: shortestJumpNanos, most: longestJumpNanos)
+		let jump = logUniform(clock, least: shortestJumpNanos, most: longestJumpNanos) as Count
+		if not hasCome(due, now: ir.wrapAdd(now, b: jump)) then return jump
+		if retired < reachesAgainAt then return 0
+		reachesAgainAt = ir.wrapAdd(retired, b: baseSliceSteps)
+		return jump
 	end 'clockJump'
 
 	function signalDelay(mutates self) returns Count

@@ -9793,9 +9793,13 @@ same routines and the same image.
   thread by `clone` with the worker's flags, and before its `exit` stores by release that the thread is off its stack, which another may take from then on. A futex's wait compares its 32-bit word as it begins, fails with
   EAGAIN where the word differs and ends at a wake or its timeout, and a wake wakes the first to wait first; `exit` ends the
   calling thread, and the process with the last one, and `exit_group` the process; `nanosleep` waits. The clock is the run's
-  one: each step of the IR that any thread takes moves it 100 ns (`stepNanos`, `clock.maxon`), a thread's CPU clock reads its own
-  steps, and where every thread waits it
-  moves to the earliest deadline, or, with none and no signal to deliver, the run ends as the oracle `hang`. The deadlines are
+  one: each step of the IR that any thread takes moves it 100 ns (`stepNanos`, `clock.maxon`), a search with the knob `clock
+  jumps` moves it on by 1 µs to 20 ms now and then, at a step that orders memory, as a stall of the machine would, a thread's CPU
+  clock reads its own steps, and where every thread waits it
+  moves to the earliest deadline, or, with none and no signal to deliver, the run ends as the oracle `hang`. A jump that would
+  reach a deadline is made no sooner than 7,500 steps (750 µs, Linux's base slice) after the last that did: the thread it wakes
+  may take the processor, and without the bound a timer of 1 ms would come due every few steps of the threads below it, which
+  no machine does but one that stands still. The deadlines are
   one set: a futex wait's timeout, a sleep's end, an `epoll_wait`'s timeout, the next expiry of a timerfd that a wait
   watches and the next arrival of a segment. The fds of a process are the standard streams (`standardstreams.maxon`) and the pipes, FIFOs, socket pairs, TCP sockets, files of memory,
   signalfds, eventfds, timerfds and event queues it makes, numbered from the lowest free one: `read`, `write`, `close`, `fcntl`, `dup3` and `fstat` of an fd the model made are answered, and of
