@@ -1,19 +1,18 @@
-// tier: stdlib/system/sampler
-// What the tests of a hold that meets an uninterruptible wait share. A child of the test is traced, and one of its threads is brought
+// tier: stdlib/system/debuggee
+// What the tests of a trace that meets an uninterruptible wait share. A child of the test is traced, and one of its threads is brought
 // to the start of a process: the process that the start makes stays stopped, so that its maker stands in the wait of its clone for as
-// long as the test keeps it there.
-#if not os(Wasi)
+// long as the test keeps it there. Every wait gives up inside the `deadline-ms` that each test that names this file gives itself, and says
+// what it waited for; such a test has a deadline of 60 s, which a handful of these waits in series fit.
+// A test that names this file names traced_execs, looks and library/traced_reports too.
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+#if os(Linux)
 	export typealias TraceWord = int(0 to i64.max)
-
-	typealias TracedThreads = Array with DebuggeeThreadId
 
 	let ptraceSeize = 0x4206 as TraceWord
 
 	let ptraceInterrupt = 0x4207 as TraceWord
-
-	// Every wait gives up inside the `deadline-ms` that each test that names this file gives itself, and says what it waited for; a test
-	// that names this file has a deadline of 60 s, which a handful of these waits in series fit.
-	export let reportBudgetMs = 10000
 
 	// StartReached is a thread of the child stopped at the event of the clone it has made, the process of that clone, and whether that
 	// process has come to its first stop, in which it stays.
@@ -28,20 +27,17 @@
 	end 'StartReached'
 
 	// startedChild starts this program as the child, its one argument `child`, and gives it once it has said `ready`, with its output and
-	// the sampler of it.
-	export function startedChild() returns (StreamingSubprocess, ChildPump, SampledProcess)
+	// its id.
+	export function startedChild() returns (StreamingSubprocess, ChildPump, Pid)
 		let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
 		var streaming = try StreamingSubprocess.spawn(Executable.path(own), arguments: ["child"]) otherwise (e) 'unstarted'
 			panic("the child did not start: {e.name}")
 		end 'unstarted'
 		var out = try ChildPump.of(streaming) otherwise panic("the child's output has no pump")
-		let said = nextLine(out)
+		let said = lineOf(out)
 		if said != "ready" then panic("the child said {said} and not that it is ready")
 		let pid = try streaming.processId() otherwise panic("the child has no id")
-		let sampled = try SampledProcess.open(pid) otherwise (e) 'unsampled'
-			panic("the child cannot be sampled: {e.name}")
-		end 'unsampled'
-		return (streaming, out, sampled)
+		return (streaming, out, pid)
 	end 'startedChild'
 
 	function traced(request TraceWord, thread DebuggeeThreadId, data TraceWord) returns bool
@@ -51,16 +47,6 @@
 	export function isThreadOf(trace ProcessTrace, pid Pid, thread DebuggeeThreadId) returns bool
 		return not trace.threadState(pid as DebuggeeProcessId, thread: thread).hasLeft()
 	end 'isThreadOf'
-
-	// listedIds is the threads of the child, none of them kept open.
-	export function listedIds(mutates sampled SampledProcess) returns TracedThreads
-		var ids = TracedThreads.create(0)
-		for thread in sampled.threads() 'threads'
-			ids.push(thread.id as DebuggeeThreadId)
-			sampled.release(thread)
-		end 'threads'
-		return ids
-	end 'listedIds'
 
 	export function detached(trace ProcessTrace, thread DebuggeeThreadId, signal DebuggeeSignal)
 		if not trace.detach(thread, signal: signal) then panic("the stopped thread {thread} was not detached")
@@ -82,16 +68,18 @@
 		end 'report'
 	end 'interrupted'
 
-	// seizeAll seizes every thread of the child, and with the options the kernel seizes what each starts from then on. A thread made by
-	// one that is not seized yet is not seized either, and the child could start its process on it with no report, so the threads are
-	// listed again until a listing names no new one. Each is stopped once after its seize: the kernel seizes what a clone makes only
-	// where the maker was seized before the clone began, and one that was under way is over by the stop, its thread listed next.
-	export function seizeAll(trace ProcessTrace, mutates sampled SampledProcess, pid Pid, options TraceWord)
-		var known = TracedThreads.create(0)
+	// seizeAll seizes every thread of the child from this green thread, pinned to its machine first, and with the options the kernel seizes
+	// what each starts from then on. A thread made by one that is not seized yet is not seized either, and the child could start its process
+	// on it with no report, so the threads are listed again until a listing names no new one. Each is stopped once after its seize: the
+	// kernel seizes what a clone makes only where the maker was seized before the clone began, and one that was under way is over by the
+	// stop, its thread listed next.
+	export function seizeAll(trace ProcessTrace, pid Pid, options TraceWord)
+		if not Scheduler.pinToMachine() then panic("the test has no machine to trace from")
+		var known = TracedIds.create(0)
 		var found = true
 		while found 'rounds'
 			found = false
-			for id in listedIds(sampled) 'listed'
+			for id in threadsOf(pid) 'listed'
 				if known.contains(id) then continue 'listed'
 				known.push(id)
 				found = true
@@ -117,12 +105,12 @@
 	// othersLetGo detaches every thread of the child but one. A thread that a traced one makes is traced from its start, reported or not,
 	// and is listed by the time its maker is let go, so the list is read again until it names no other. One left traced would stand
 	// in its first stop, or stay a zombie for its tracer to wait for once the child has ended, and the child would never be seen to end.
-	export function othersLetGo(trace ProcessTrace, mutates sampled SampledProcess, kept DebuggeeThreadId)
-		var gone = TracedThreads.create(0)
+	export function othersLetGo(trace ProcessTrace, pid Pid, kept DebuggeeThreadId)
+		var gone = TracedIds.create(0)
 		var found = true
 		while found 'rounds'
 			found = false
-			for id in listedIds(sampled) 'listed'
+			for id in threadsOf(pid) 'listed'
 				if id == kept or gone.contains(id) then continue 'listed'
 				letGo(trace, thread: id)
 				gone.push(id)
@@ -143,7 +131,7 @@
 
 	// startReached runs the seized child until one of its threads starts a process, and leaves both stopped.
 	export function startReached(trace ProcessTrace, pid Pid) returns StartReached
-		var begun = TracedThreads.create(0)
+		var begun = TracedIds.create(0)
 		while true 'reports'
 			let (at, signal, event) = match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(pid as DebuggeeProcessId)) 'report'
 				stopped(thread, held, what) gives (thread, held, what)
@@ -165,16 +153,4 @@
 			resumed(trace, thread: at, signal: signal if plain else 0)
 		end 'reports'
 	end 'startReached'
-
-	// nextLine is the next line the child writes.
-	export function nextLine(mutates out ChildPump) returns String
-		return match out.next(reportBudgetMs) 'event'
-			said(_, text) gives text.clone()
-			closed or
-			exhausted gives "ended"
-			broke(_, reason) gives panic("the child's output cannot be read: {reason}")
-			held gives panic("another process holds the child's output")
-			silent gives panic("the child wrote no line within {reportBudgetMs} ms")
-		end 'event'
-	end 'nextLine'
 #endif

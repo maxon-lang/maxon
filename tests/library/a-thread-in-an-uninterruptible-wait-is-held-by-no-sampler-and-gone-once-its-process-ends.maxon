@@ -1,6 +1,8 @@
 // tier: stdlib/system/sampler
-// with: library/traced_starts
 // with: looks
+// with: traced_execs
+// with: library/traced_reports
+// with: library/traced_starts
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // deadline-ms: 60000
 // native-only: streams
@@ -42,24 +44,24 @@ end 'heldOnce'
 function main() returns ExitCode
 	if CommandLine.args().count() == 3 then return 0
 	if CommandLine.args().count() == 2 then return child()
-	var (streaming, out, sampled) = startedChild()
-	let pid = try streaming.processId() otherwise return 6
+	var (streaming, out, pid) = startedChild()
+	var sampled = try SampledProcess.open(pid) otherwise return 6
 	var trace = ProcessTrace.create()
-	seizeAll(trace, sampled: sampled, pid: pid, options: traceStarts)
+	seizeAll(trace, pid: pid, options: traceStarts)
 	try streaming.writeStdinLine("go") otherwise return 9
 	let start = startReached(trace, pid: pid)
 	detached(trace, thread: start.thread, signal: 0)
-	othersLetGo(trace, sampled: sampled, kept: start.thread)
+	othersLetGo(trace, pid: pid, kept: start.thread)
 	// Open before the kill, so that its id is its own.
 	let process = try Process.open(pid) otherwise return 10
 	for thread in sampled.threads() 'listed'
 		if thread.id != (start.thread as SampledThreadId) then continue 'listed'
 		// The thread runs on from its detach into the wait, where the hold finds it.
 		let waiting = try thread.id as LookedThread otherwise panic("a listed thread has an id")
-		if not lookUntil(UnsignalledState.threadUnreachable(pid, thread: waiting), withinMs: reportBudgetMs) then panic("thread {thread.id} of the child did not come into the wait of its clone within {reportBudgetMs} ms")
+		if not lookUntil(UnsignalledState.threadUnreachable(pid, thread: waiting), withinMs: boundMs) then panic("thread {thread.id} of the child did not come into the wait of its clone within {reportBudgetMs} ms")
 		print("a hold in the wait: {heldOnce(sampled, thread: thread)}\n")
 		_ = signalProcess(pid as DebuggeeProcessId, signal: killSignal)
-		let found = try process.waitExit(WaitDeadline.within(reportBudgetMs)) otherwise (e) 'unwaited'
+		let found = try process.waitExit(WaitDeadline.within(boundMs as WaitDeadlineMs)) otherwise (e) 'unwaited'
 			panic("the end of the killed child cannot be waited for: {e}")
 		end 'unwaited'
 		match found 'found'
@@ -74,7 +76,7 @@ function main() returns ExitCode
 	sampled.close()
 	trace.close()
 	_ = streaming.endTree()
-	_ = try streaming.wait(WaitDeadline.within(reportBudgetMs)) otherwise (e) 'unended'
+	_ = try streaming.wait(WaitDeadline.within(boundMs as WaitDeadlineMs)) otherwise (e) 'unended'
 		panic("the killed child did not end: {e.name}")
 	end 'unended'
 	out.release(streaming)

@@ -1,0 +1,51 @@
+// tier: stdlib/system/debuggee
+// What the tests of a run whose child a tracer holds share. The run is another program's: this one starts itself again as the runner, and
+// traces the runner's child, which it is above in the tree, as Yama asks of a tracer. A trace in the runner would take the child's end itself,
+// since a wait for a run reads the reports of the threads that its own program traces.
+// A test that names this file names traced_execs, looks and library/traced_reports too.
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+
+#if os(Linux)
+	// heldChildOf stops the one thread of the runner's child at a trace of this thread's, none where the child was not to be held.
+	export function heldChildOf(pid Pid) returns Option with ProcessTrace
+		if not Scheduler.pinToMachine() then panic("the test has no machine to trace from")
+		var trace = ProcessTrace.create()
+		let thread = pid as DebuggeeThreadId
+		if trace.seize(thread) and trace.interrupt(thread) and stopIn(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))).isSome() then return Option.some(trace)
+		trace.close()
+		return Option.none
+	end 'heldChildOf'
+
+	// letGoOf takes the end that the trace of the runner's child holds back, which gives the child's status to the runner.
+	export function letGoOf(consumes trace ProcessTrace, pid Pid)
+		var held = trace
+		let ended = endIn(held.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(pid as DebuggeeThreadId)))
+		held.close()
+		if not ended.isSome() then panic("the end of the child {pid} was not reported to its tracer within {boundMs} ms")
+	end 'letGoOf'
+
+	// statusSaid is what became of the status of a child whose run has thrown its end, read from /proc, since a look through a handle would
+	// take the report of the child's end. One look tells: the run throws only once its end has found the child ended, so a child that still
+	// runs is the run's fault, and a wait here would hide it.
+	export function statusSaid(pid Pid) returns String
+		let state = stateOf(pid)
+		if state.isEmpty() then return "collected"
+		return "uncollected" if state.startsWith(EndedLetter) else "none, since it still runs"
+	end 'statusSaid'
+
+	export function reapedOnceLetGo(pid Pid) returns bool
+		return lookUntil(UnsignalledState.reapedByAnother(pid), withinMs: boundMs)
+	end 'reapedOnceLetGo'
+
+	export function madeFifo(directory FilePath, name String) returns FilePath
+		let path = directory.join(name)
+		_ = try Subprocess.run(Executable.name("mkfifo"), arguments: [path.path.clone()], deadline: boundMs as WaitDeadlineMs) otherwise panic("mkfifo did not run")
+		return path
+	end 'madeFifo'
+
+	export function shellPath() returns FilePath
+		return try FilePath.from("/bin/sh") otherwise panic("the shell's path is none")
+	end 'shellPath'
+#endif

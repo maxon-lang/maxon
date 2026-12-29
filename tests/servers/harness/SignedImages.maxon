@@ -1,0 +1,104 @@
+// The image of a macOS program as a case reads and spoils it: the blobs of its code signature by their magics, and the copy signed again
+// that a debugger of macOS makes beside the program.
+
+public typealias MagicWord = int(0 to u32.max)
+
+public let SuperBlobMagic = 0xFADE0CC0
+
+public let CodeDirectoryMagic = 0xFADE0C02
+
+let SpoiledMagicDistance = 1
+
+let BigEndianWordBytes = 4
+
+let ByteBits = 8
+
+let ByteMask = 0xFF
+
+// programDirOf is the directory of a program, where macOS's debugger writes its attachable copy and the program finds its neighbours.
+public function programDirOf(program FilePath) returns FilePath
+	return try program.parent() otherwise panic("harness — {program.path} has no directory.")
+end 'programDirOf'
+
+// physicalPathOf is the path with every link of its directory resolved: the directory a program reports of itself and the one a
+// case staged it in are one place however a host spells its temporary area (macOS keeps it behind a link). Only the directory is
+// resolved, since the entry may be gone: the attachable copy a macOS program ran from is deleted when its session ends, before
+// a case compares the paths the program reported of it.
+public function physicalPathOf(path FilePath) returns String
+	let directory = try path.parent() otherwise panic("harness — {path.path} has no directory.")
+	let resolved = try directory.resolvedPhysically() otherwise panic("harness — {directory.path} cannot be resolved to its physical path.")
+	return resolved.join(path.filename()).path.clone()
+end 'physicalPathOf'
+
+// attachedCopiesIn are the names in directory that are an attachable copy of the program named original.
+public function attachedCopiesIn(directory FilePath, original String) returns StringArray
+	var names = StringArray.create(0)
+	for entry in listing(directory) 'eachEntry'
+		if entry.filename().startsWith("{original}{DebuggerCopyMark}") then names.push(entry.filename().clone())
+	end 'eachEntry'
+	return names
+end 'attachedCopiesIn'
+
+public function carriesBlob(image FilePath, magic MagicWord) returns bool
+	return match searchBytes(fileBytes(image), needle: bigEndianBytesOf(magic)) 'found'
+		at gives true
+		absent gives false
+	end 'found'
+end 'carriesBlob'
+
+public function spoilBlobMagic(image FilePath, magic MagicWord, what String)
+	var bytes = fileBytes(image)
+	let spoiled = try (magic + SpoiledMagicDistance) as MagicWord otherwise panic("harness — the magic {magic} of the {what} has no successor.")
+	match searchBytes(bytes, needle: bigEndianBytesOf(magic)) 'found'
+		absent then panic("harness — {image.path} carries no {what} to spoil.")
+		at(start) then overwriteBytes(bytes, at: start, replacement: bigEndianBytesOf(spoiled))
+	end 'found'
+	writeImage(image, bytes: bytes)
+end 'spoilBlobMagic'
+
+function bigEndianBytesOf(word MagicWord) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for shift in 0 upto BigEndianWordBytes 'eachByte'
+		let lowerBytes = BigEndianWordBytes - 1 - shift
+		bytes.push(((word shr (lowerBytes * ByteBits)) and ByteMask) as Byte)
+	end 'eachByte'
+	return bytes
+end 'bigEndianBytesOf'
+
+function writeImage(image FilePath, bytes ByteArray)
+	try File.writeBinary(image, content: bytes, mode: FilePermission.executable) otherwise panic("harness — could not write {image.path} back.")
+end 'writeImage'
+
+public union NeedleSearch
+	at(start ElementIndex)
+	absent
+end 'NeedleSearch'
+
+public function searchBytes(bytes ByteArray, needle ByteArray) returns NeedleSearch
+	if needle.count() > bytes.count() then return NeedleSearch.absent
+	let lastStart = bytes.count() - needle.count()
+	for start in 0 to lastStart 'eachStart'
+		if bytesMatchAt(bytes, needle: needle, start: start as ElementIndex) then return NeedleSearch.at(start as ElementIndex)
+	end 'eachStart'
+	return NeedleSearch.absent
+end 'searchBytes'
+
+public function bytesMatchAt(bytes ByteArray, needle ByteArray, start ElementIndex) returns bool
+	for (position, expected) in needle.enumerated() 'eachByte'
+		let actual = try bytes.get(indexPast(start, by: position as Count)) otherwise return false
+		if actual != expected then return false
+	end 'eachByte'
+	return true
+end 'bytesMatchAt'
+
+// indexPast is the index count bytes after index: a position inside an image that was read from a file, which a word does not
+// overflow.
+public function indexPast(index ElementIndex, by Count) returns ElementIndex
+	return try (index + by) as ElementIndex otherwise panic("harness — {by} bytes past {index} overflow a position.")
+end 'indexPast'
+
+function overwriteBytes(mutates bytes ByteArray, at ElementIndex, replacement ByteArray)
+	for (position, replacementByte) in replacement.enumerated() 'eachByte'
+		try bytes.set(indexPast(at, by: position as Count), value: replacementByte) otherwise panic("harness — the replacement runs past the image.")
+	end 'eachByte'
+end 'overwriteBytes'

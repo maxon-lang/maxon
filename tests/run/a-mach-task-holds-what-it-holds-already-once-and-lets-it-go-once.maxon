@@ -1,0 +1,53 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: streams on macos
+// The suspensions of a Mach thread and of a task count, and `suspendThread` and `suspend` of what the MachTask holds already add none: one
+// `resumeThread` lets the thread go and a second finds nothing to let go, and one `resume` lets the task go. The program runs itself as a
+// traced child, takes its task and lets go the suspension the child starts in; once the child says it is ready and waits for a line on its
+// standard input, the program holds the child's thread twice and lets it go twice, and holds the task twice and lets it go once. The child
+// then reads the line it is sent and ends within the wait's bound, which it could not do with a suspension left. A child that does not end
+// is ended with its tree, so no suspended child outlives the case.
+//> the thread: held true, held already true, let go true, let go again false
+//> the task: held true, held already true, let go true
+//> the child ran on true
+let resumeBoundMs = 5000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'asTheChild'
+		print("ready\n")
+		var input = Console.stdin()
+		_ = try input.readLine() otherwise return 9
+		return 0
+	end 'asTheChild'
+	let own = try Process.executablePath() otherwise return 2
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(own), arguments: ["child"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true) otherwise return 3
+	let pid = try child.processId() otherwise panic("a child just spawned has a process id")
+	var task = try MachTask.attach(pid as DebuggeeProcessId) otherwise return abandoned(child, code: 4)
+	if not task.resume() then return abandoned(child, code: 5)
+	var readiness = try child.takeStdout() otherwise return abandoned(child, code: 6)
+	_ = try readiness.readLine() otherwise return abandoned(child, code: 7)
+	let threads = task.threads()
+	if threads.count() == 0 then return abandoned(child, code: 8)
+	let thread = threads.get(0)
+	print("the thread: held {task.suspendThread(thread)}, held already {task.suspendThread(thread)}, let go {task.resumeThread(thread)}, let go again {task.resumeThread(thread)}\n")
+	print("the task: held {task.suspend()}, held already {task.suspend()}, let go {task.resume()}\n")
+	try child.writeStdinLine("go") otherwise ignore
+	let ran = endedOnItsOwn(child)
+	print("the child ran on {ran}\n")
+	task.close()
+	if not ran then return abandoned(child, code: 10)
+	child.release()
+	return 0
+end 'main'
+
+// abandoned ends, reaps and releases a child that a failed step leaves suspended, and gives that step's code.
+function abandoned(mutates child StreamingSubprocess, code ExitCode) returns ExitCode
+	_ = child.endTree()
+	_ = try child.wait() otherwise TerminationStatus.exited(0)
+	child.release()
+	return code
+end 'abandoned'
+
+function endedOnItsOwn(child StreamingSubprocess) returns bool
+	let status = try child.wait(WaitDeadline.within(resumeBoundMs)) otherwise return false
+	return status.isSuccess()
+end 'endedOnItsOwn'

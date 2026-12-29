@@ -1,0 +1,36 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: streams on macos
+// macOS gives no process of a user the task of a platform binary, which `/bin/sleep` is, whatever the developer tools allow:
+// `MachTask.attach` of one throws `notAttachable`, and the program that was refused runs on as before.
+//> notAttachable
+//> the program runs on true
+let sleeperPath = "/bin/sleep"
+
+let sleeperSeconds = "30"
+
+function refusal(pid Pid) returns String
+	var task = try MachTask.attach(pid as DebuggeeProcessId) otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	task.close()
+	return "attached"
+end 'refusal'
+
+function runsOn(mutates child StreamingSubprocess) returns bool
+	return match child.pollExit() 'poll'
+		running gives true
+		reapedElsewhere or
+		ended gives false
+	end 'poll'
+end 'runsOn'
+
+function main() returns ExitCode
+	let sleeper = try FilePath.from(sleeperPath) otherwise return 2
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(sleeper), arguments: [sleeperSeconds], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none) otherwise return 3
+	print("{refusal(try child.processId() otherwise panic("the child has no id"))}\n")
+	print("the program runs on {runsOn(child)}\n")
+	_ = child.endTree()
+	_ = try child.wait() otherwise TerminationStatus.exited(0)
+	child.release()
+	return 0
+end 'main'

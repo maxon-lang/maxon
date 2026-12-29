@@ -1,4 +1,7 @@
 // tier: stdlib/system/sampler
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
 // with: library/traced_starts
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // deadline-ms: 60000
@@ -79,13 +82,13 @@ end 'listedAs'
 // one that started it, which the sampler's table takes as it takes a thread the hold has seized.
 function startHeld(mutates sampled SampledProcess, trace ProcessTrace, streaming StreamingSubprocess) returns StartHeld
 	let pid = try sampled.pid as Pid otherwise panic("a process id is no negative word")
-	seizeAll(trace, sampled: sampled, pid: pid, options: startsAreTraced)
+	seizeAll(trace, pid: pid, options: startsAreTraced)
 	try streaming.writeStdinLine("go") otherwise panic("the child reads its input")
 	let start = startReached(trace, pid: pid)
 	resumed(trace, thread: start.thread, signal: 0)
 	// A detach is refused until the process stands in its first stop.
 	if not start.begun and not trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(start.started)).arrived() then panic("the started process {start.started} gave no first stop within {reportBudgetMs} ms")
-	othersLetGo(trace, sampled: sampled, kept: start.thread)
+	othersLetGo(trace, pid: pid, kept: start.thread)
 	if not sampled.heldTable.add(try start.thread as RegisterWord otherwise panic("a thread id fits a word")) then panic("the held table takes every thread on Linux")
 	return StartHeld.of(listedAs(sampled, id: start.thread as SampledThreadId), started: start.started)
 end 'startHeld'
@@ -104,8 +107,8 @@ end 'waitEnded'
 function main() returns ExitCode
 	if CommandLine.args().count() == 3 then return 0
 	if CommandLine.args().count() == 2 then return child()
-	var (streaming, out, sampled) = startedChild()
-	let pid = try streaming.processId() otherwise return 6
+	var (streaming, out, pid) = startedChild()
+	var sampled = try SampledProcess.open(pid) otherwise return 6
 	var trace = ProcessTrace.create()
 	let holding = startHeld(sampled, trace: trace, streaming: streaming)
 	let began = Clock.nowMs()
@@ -122,27 +125,29 @@ function main() returns ExitCode
 		uninterruptible or
 		unreadable then return 11
 	end 'third'
-	print("the child: {nextLine(out)}\n")
+	print("the child: {lineOf(out)}\n")
 	sampled.release(holding.thread)
 	let listing = startHeld(sampled, trace: trace, streaming: streaming)
 	_ = sampled.heldOnceSeized(listing.thread)
 	waitEnded(trace, held: listing)
-	_ = listedIds(sampled)
-	print("after a listing, the child: {nextLine(out)}\n")
+	for thread in sampled.threads() 'listing'
+		sampled.release(thread)
+	end 'listing'
+	print("after a listing, the child: {lineOf(out)}\n")
 	sampled.release(listing.thread)
 	let releasing = startHeld(sampled, trace: trace, streaming: streaming)
 	_ = sampled.heldOnceSeized(releasing.thread)
 	letStart(trace, held: releasing)
 	sampled.release(releasing.thread)
-	print("after a release, the child: {nextLine(out)}\n")
+	print("after a release, the child: {lineOf(out)}\n")
 	let closing = startHeld(sampled, trace: trace, streaming: streaming)
 	_ = sampled.heldOnceSeized(closing.thread)
 	letStart(trace, held: closing)
 	sampled.close()
-	print("after a close, the child: {nextLine(out)}\n")
+	print("after a close, the child: {lineOf(out)}\n")
 	trace.close()
 	streaming.closeStdin()
-	let code = try streaming.wait(WaitDeadline.within(reportBudgetMs)) otherwise (e) 'unended'
+	let code = try streaming.wait(WaitDeadline.within(boundMs as WaitDeadlineMs)) otherwise (e) 'unended'
 		panic("the child did not end once its input had: {e.name}")
 	end 'unended'
 	print("the child ended with {code.exitCode().unwrap()}\n")

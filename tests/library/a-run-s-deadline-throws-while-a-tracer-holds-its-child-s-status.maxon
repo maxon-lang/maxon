@@ -1,4 +1,4 @@
-// tier: stdlib/system/sampler
+// tier: stdlib/system/debuggee
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: foreignProgram
 // deadline-ms: 60000
@@ -7,14 +7,16 @@
 // with: rendezvous
 // with: runs
 // with: attempts
-// with: library/held_children
-// The deadline of an attached run holds where a tracer holds the child's status. The child, a shell, says its id to the test, by this
-// program run again, and waits on a FIFO that nothing writes. This program, its tracer through the sampler, holds its one thread
-// stopped, so the end that the run's deadline makes leaves the status with this program, and the run throws `timeout` while the
-// child is uncollected. The second run has more input than a pipe holds, which the child never reads and whose read end this program
-// holds too: the run ends its writing of it at the deadline. Each child is reaped once its tracer has let it go. The runs go side by
-// side, and attempts give them a deadline that comes after this program holds both children. A hold that fails before the deadline fails
-// the test.
+// with: traced_execs
+// with: library/traced_reports
+// with: library/traced_runs
+// The deadline of an attached run holds where a tracer holds the child's status. The runs are in this program started again, the runner, and
+// each has a child, a shell, that says its id to the test, by this program run once more, and waits on a FIFO that nothing writes. This
+// program traces both children and holds the one thread of each stopped, so the end that a run's deadline makes leaves the status with this
+// program, and the run throws `timeout` while the child is uncollected. The second run has more input than a pipe holds, which the child never
+// reads and whose read end this program holds too: the run ends its writing of it at the deadline. The runner reaps each child once its tracer
+// has let it go. The runs go side by side, and attempts give them a deadline that comes after this program holds both children. A hold that
+// fails before the deadline fails the test.
 //> Subprocess.run: timeout, its status uncollected, reaped once let go true
 //> a run with input: timeout, its status uncollected, reaped once let go true
 
@@ -27,15 +29,7 @@ let childScript = "\"$1\" say \"$2\" $$; read line < \"$3\""
 // More than a pipe of Linux holds.
 let inputBytes = 1000000 as Count
 
-function shellPath() returns FilePath
-	return pathOf("/bin/sh")
-end 'shellPath'
-
-function fifo(directory FilePath, name String) returns FilePath
-	let path = directory.join(name)
-	_ = try Subprocess.run(Executable.name("mkfifo"), arguments: [path.path.clone()], deadline: HangBoundMs) otherwise panic("mkfifo did not run")
-	return path
-end 'fifo'
+let RunnerVerb = "runner"
 
 function childArguments(me FilePath, port String, never FilePath) returns StringArray
 	return ["-c", childScript.clone(), "sh", me.path.clone(), port.clone(), never.path.clone()]
@@ -49,6 +43,21 @@ type Ended
 	static function of(name String, begun InstantMs) returns Self
 		return Self{name: name.clone(), afterMs: Clock.elapsedMs(begun)}
 	end 'of'
+
+	// read is the end that a line of the runner says.
+	static function read(line String) returns Self
+		let words = line.split(" ")
+		if words.count() != 2 then panic("the runner said no name and time of a run's end: {line}")
+		return Self{name: words.get(0).clone(), afterMs: try DurationMs.fromString(words.get(1)) otherwise panic("the runner said a time that is none: {line}")}
+	end 'read'
+
+	export function said() returns String
+		return "{name} {afterMs}"
+	end 'said'
+
+	function byItsDeadline(deadlineMs WaitDeadlineMs) returns bool
+		return EndsOfTheDeadline.contains(name) and afterMs >= deadlineMs as DurationMs
+	end 'byItsDeadline'
 end 'Ended'
 
 function builtinRun(me FilePath, port String, never FilePath, deadlineMs WaitDeadlineMs) returns Ended
@@ -70,32 +79,79 @@ function fedRunEnded(me FilePath, port String, never FilePath, deadlineMs WaitDe
 	return Ended.of("returned", begun: begun)
 end 'fedRunEnded'
 
-// EndsOfTheDeadline are the names of the errors that a run's deadline gives: the second and the third where a bound of the library's own
-// passed as well.
-let EndsOfTheDeadline = [TimeoutName, "treeNotEnded", "statusLost"]
-
-// bothRuns is the two runs side by side and the name of the error that both threw. Each is held to its own deadline, which the later
-// answer would hide.
-function bothRuns(me FilePath, ports StringArray, never FilePath, deadlineMs WaitDeadlineMs) returns DeadlineAnswer with String
-	let firstPort = (try ports.get(0) otherwise panic("the first run has no place")).clone()
-	let secondPort = (try ports.get(1) otherwise panic("the second run has no place")).clone()
+// requestedRuns makes the two runs of a request, the ports of their places and their deadline, side by side, and says how each ended, which
+// the later answer would hide.
+function requestedRuns(request String, never FilePath)
+	let words = request.split(" ")
+	if words.count() != 3 then panic("a request names no two ports and a deadline: {request}")
+	let me = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let firstPort = words.get(0).clone()
+	let secondPort = words.get(1).clone()
+	let deadlineMs = try WaitDeadlineMs.fromString(words.get(2)) otherwise panic("the deadline of a request is none: {request}")
 	let second = async fedRunEnded(me.clone(), port: secondPort, never: never.clone(), deadlineMs: deadlineMs)
 	let first = async builtinRun(me.clone(), port: firstPort, never: never.clone(), deadlineMs: deadlineMs)
 	let firstEnded = await first
 	let secondEnded = await second
-	let reason = "by a deadline of {deadlineMs} ms the runs ended with {firstEnded.name} after {firstEnded.afterMs} ms and {secondEnded.name} after {secondEnded.afterMs} ms"
-	if not endedByItsDeadline(firstEnded, deadlineMs: deadlineMs) or not endedByItsDeadline(secondEnded, deadlineMs: deadlineMs) then return DeadlineAnswer.noDeadline(reason)
-	if firstEnded.name != TimeoutName or secondEnded.name != TimeoutName then return DeadlineAnswer.unwanted(reason)
+	print("{firstEnded.said()}\n{secondEnded.said()}\n")
+end 'requestedRuns'
+
+// runnerMain makes the runs of each line of its input, and reaps their children while its input is open.
+function runnerMain(never FilePath) returns ExitCode
+	var input = Console.stdin()
+	while true 'requests'
+		match try input.readLine() otherwise panic("the runner's input cannot be read") 'read'
+			line(request) then requestedRuns(request, never: never)
+			ended then return 0
+		end 'read'
+	end 'requests'
+end 'runnerMain'
+
+// RunnerProcess is the runner of every attempt.
+service RunnerProcess has stopPolicy Drain
+	var process as StreamingSubprocess
+	var out as ChildOutputReader
+
+	static function create(never FilePath) returns Self
+		let me = try Process.executablePath() otherwise panic("this program's own path is unknown")
+		var process = try StreamingSubprocess.spawn(Executable.path(me), arguments: [RunnerVerb.clone(), never.path.clone()]) otherwise panic("the runner did not start")
+		let out = try process.takeStdout() otherwise panic("the runner's output is taken once")
+		return Self{process: process, out: out}
+	end 'create'
+
+	// ran is how the runs of a request ended. The wait has no bound: a run that hangs ends the test by its attempt's.
+	export function ran(mutates self, request String) returns (Ended, Ended)
+		try self.process.writeStdinLine(request) otherwise panic("the runner took no request")
+		let first = self.nextEnded()
+		return (first, self.nextEnded())
+	end 'ran'
+
+	function nextEnded(mutates self) returns Ended
+		return match try self.out.readLine() otherwise panic("the runner's output cannot be read") 'read'
+			line(said) gives Ended.read(said)
+			ended gives panic("the runner ended before it said how its runs did")
+		end 'read'
+	end 'nextEnded'
+
+	export function ended(mutates self) returns String
+		self.process.closeStdin()
+		let said = endSaid(self.process)
+		self.process.release()
+		return said
+	end 'ended'
+end 'RunnerProcess'
+
+// EndsOfTheDeadline are the names of the errors that a run's deadline gives: the second and the third where a bound of the library's own
+// passed as well.
+let EndsOfTheDeadline = [TimeoutName, "treeNotEnded", "statusLost"]
+
+// bothRuns is the name of the error that both runs of the runner threw. Each is held to its own deadline.
+function bothRuns(runner RunnerProcess.handle, ports StringArray, deadlineMs WaitDeadlineMs) returns DeadlineAnswer with String
+	let (first, second) = try await runner.ran("{ports.joined(separator: " ")} {deadlineMs}") otherwise panic("the runner's service stopped")
+	let reason = "by a deadline of {deadlineMs} ms the runs ended with {first.name} after {first.afterMs} ms and {second.name} after {second.afterMs} ms"
+	if not first.byItsDeadline(deadlineMs) or not second.byItsDeadline(deadlineMs) then return DeadlineAnswer.noDeadline(reason)
+	if first.name != TimeoutName or second.name != TimeoutName then return DeadlineAnswer.unwanted(reason)
 	return DeadlineAnswer.wanted(TimeoutName.clone())
 end 'bothRuns'
-
-function endedByItsDeadline(ended Ended, deadlineMs WaitDeadlineMs) returns bool
-	return EndsOfTheDeadline.contains(ended.name) and ended.afterMs >= deadlineMs as DurationMs
-end 'endedByItsDeadline'
-
-function reapedOnceLetGo(pid Pid) returns bool
-	return lookUntil(UnsignalledState.reapedByAnother(pid), withinMs: HangBoundMs as DurationMs)
-end 'reapedOnceLetGo'
 
 // unheld is why an attempt whose deadline has passed holds no child, which its run may have ended. Before the deadline nothing ends one,
 // and a hold that fails is the test's failure.
@@ -104,34 +160,29 @@ function unheld(reason String, begun InstantMs, deadlineMs WaitDeadlineMs) retur
 	return NotCome.notCome(reason.clone())
 end 'unheld'
 
-// tracedAndHeld is the trace of a child of a run whose thread this program now holds.
-function tracedAndHeld(pid Pid, begun InstantMs, deadlineMs WaitDeadlineMs) returns SampledProcess throws NotCome
-	var sampled = try SampledProcess.open(pid) otherwise (e) 'untraced'
-		throw unheld("the child {pid} could not be traced: {e}", begun: begun, deadlineMs: deadlineMs)
-	end 'untraced'
-	if not heldByUs(sampled, pid: pid) 'unheld'
-		sampled.close()
-		throw unheld("the thread of the child {pid} could not be held", begun: begun, deadlineMs: deadlineMs)
-	end 'unheld'
-	return sampled
+function tracedAndHeld(pid Pid, begun InstantMs, deadlineMs WaitDeadlineMs) returns ProcessTrace throws NotCome
+	return match consumes heldChildOf(pid) 'held'
+		some(trace) gives trace
+		none throws unheld("the thread of the child {pid} could not be held", begun: begun, deadlineMs: deadlineMs)
+	end 'held'
 end 'tracedAndHeld'
 
 // HeldChildren is the children of the two runs, each with its thread held, and the read end of the second's input.
 type HeldChildren implements Held
 	export let firstPid as Pid
 	export let secondPid as Pid
-	var firstHold as SampledProcess
-	var secondHold as SampledProcess
+	var firstHold as ProcessTrace
+	var secondHold as ProcessTrace
 	var input as FileStreamReader
 
-	static function of(firstPid Pid, secondPid Pid, consumes firstHold SampledProcess, consumes secondHold SampledProcess, consumes input FileStreamReader) returns Self
+	static function of(firstPid Pid, secondPid Pid, consumes firstHold ProcessTrace, consumes secondHold ProcessTrace, consumes input FileStreamReader) returns Self
 		return Self{firstPid: firstPid, secondPid: secondPid, firstHold: firstHold, secondHold: secondHold, input: input}
 	end 'of'
 
 	// release lets both children go, once their runs have answered.
 	export function release(destructs self)
-		self.firstHold.close()
-		self.secondHold.close()
+		letGoOf(self.firstHold, pid: self.firstPid)
+		letGoOf(self.secondHold, pid: self.secondPid)
 		closeInput(self.input)
 	end 'release'
 
@@ -171,12 +222,12 @@ type RunsMeeting implements Meeting with HeldChildren
 		let input = try File.openRead(childInput) otherwise (e) 'unheld'
 			throw unheld("the input of the child {secondPid} could not be held: {e}", begun: self.begun, deadlineMs: self.deadlineMs)
 		end 'unheld'
-		var firstHold = try tracedAndHeld(firstPid, begun: self.begun, deadlineMs: self.deadlineMs) otherwise (e) 'unheldFirst'
+		let firstHold = try tracedAndHeld(firstPid, begun: self.begun, deadlineMs: self.deadlineMs) otherwise (e) 'unheldFirst'
 			closeInput(input)
 			throw e
 		end 'unheldFirst'
 		let secondHold = try tracedAndHeld(secondPid, begun: self.begun, deadlineMs: self.deadlineMs) otherwise (e) 'unheldSecond'
-			firstHold.close()
+			letGoOf(firstHold, pid: firstPid)
 			closeInput(input)
 			throw e
 		end 'unheldSecond'
@@ -199,18 +250,20 @@ end 'childId'
 
 typealias HeldStatusRuns = Attempts with (String, RunsMeeting, HeldChildren)
 
-function begun(me FilePath, never FilePath, deadlineMs WaitDeadlineMs) returns Begun with (String, RunsMeeting)
+function begun(runner RunnerProcess.handle, deadlineMs WaitDeadlineMs) returns Begun with (String, RunsMeeting)
 	let meeting = RunsMeeting.open(deadlineMs)
-	return Begun.of(async bothRuns(me.clone(), ports: meeting.ports(), never: never.clone(), deadlineMs: deadlineMs), place: meeting)
+	return Begun.of(async bothRuns(runner.clone(), ports: meeting.ports(), deadlineMs: deadlineMs), place: meeting)
 end 'begun'
 
 function main() returns ExitCode
 	if servedAsMember() then return 0
-	let me = try Process.executablePath() otherwise return 2
+	let args = CommandLine.args()
+	if args.count() > 2 and args.get(1) == RunnerVerb then return runnerMain(try FilePath.from(args.get(2)) otherwise panic("the runner was given no FIFO"))
 	let directory = try Directory.createTemporary("held-run-*") otherwise panic("no temporary directory")
-	let never = fifo(directory, name: "never")
-	let waitedOn = never.clone()
-	let (ended, children, _) = HeldStatusRuns.judged(function(deadlineMs) gives begun(me, never: waitedOn, deadlineMs: deadlineMs))
+	let never = madeFifo(directory, name: "never")
+	let runner = spawn RunnerProcess.create(never.clone())
+	let asked = runner.handle
+	let (ended, children, _) = HeldStatusRuns.judged(function(deadlineMs) gives begun(asked, deadlineMs: deadlineMs))
 	let firstPid = children.firstPid
 	let secondPid = children.secondPid
 	let firstStatus = statusSaid(firstPid)
@@ -218,6 +271,9 @@ function main() returns ExitCode
 	children.release()
 	print("Subprocess.run: {ended}, its status {firstStatus}, reaped once let go {reapedOnceLetGo(firstPid)}\n")
 	print("a run with input: {ended}, its status {secondStatus}, reaped once let go {reapedOnceLetGo(secondPid)}\n")
+	let runnerEnd = try await runner.ended() otherwise panic("the runner's service stopped")
+	if runnerEnd != "exited with 0" then panic("the runner ended otherwise than by its input's end: {runnerEnd}")
+	runner.stop()
 	try File.delete(never) otherwise panic("never was not removed")
 	try Directory.delete(directory) otherwise panic("the temporary directory was not removed")
 	return 0

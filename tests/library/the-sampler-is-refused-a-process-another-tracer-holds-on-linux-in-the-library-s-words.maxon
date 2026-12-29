@@ -1,4 +1,7 @@
 // tier: stdlib/system/sampler
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
 // with: library/traced_starts
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // deadline-ms: 60000
@@ -30,11 +33,11 @@ function secondOpen(pid Pid) returns ExitCode
 end 'secondOpen'
 
 // openedWhileTraced opens the child once its main thread, and no other, is traced, and lets the thread go.
-function openedWhileTraced(mutates sampled SampledProcess, pid Pid) returns ExitCode
+function openedWhileTraced(pid Pid) returns ExitCode
 	var trace = ProcessTrace.create()
 	let main = pid as DebuggeeThreadId
-	seizeAll(trace, sampled: sampled, pid: pid, options: 0)
-	othersLetGo(trace, sampled: sampled, kept: main)
+	seizeAll(trace, pid: pid, options: 0)
+	othersLetGo(trace, pid: pid, kept: main)
 	let code = secondOpen(pid)
 	letGo(trace, thread: main)
 	trace.close()
@@ -43,10 +46,8 @@ end 'openedWhileTraced'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 then return child()
-	var (streaming, out, sampled) = startedChild()
-	let pid = try streaming.processId() otherwise panic("the child has no id")
-	let code = openedWhileTraced(sampled, pid: pid)
-	sampled.close()
+	var (streaming, out, pid) = startedChild()
+	let code = openedWhileTraced(pid)
 	_ = streaming.endTree()
 	_ = try streaming.wait() otherwise (e) 'unended'
 		panic("the child was not waited for: {e.name}")

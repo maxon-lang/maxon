@@ -1,0 +1,140 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// A thread that a trace holds is read whole: its program counter and stack pointer, the vector register that holds a value of the program's,
+// its thread pointer, and the memory at its stack pointer and at an address that the program says. Once it runs, nothing of it but the
+// memory is read, and it is neither resumed nor let go. The bytes that were read are the caller's, whatever becomes of the trace. The
+// program starts itself as a child that spins on a value in a vector register, and holds it again until it is met in the loop.
+//> held: registers true, the program's vector register true, thread pointer true, stack true, the program's word true
+//> running: registers false, vector registers false, thread pointer false, the program's word true, resumed false, let go false
+//> held once more, and let go: true, then registers false, let go false
+//> the bytes outlive the trace true
+
+let SpinArgument = "spins"
+
+let markerWord = 0x5A17C0DE5A17C0DE
+
+// The bits of 42.625 as IEEE 754 binary64 has them, which are exact.
+let markerFloatBits = 0x4045500000000000
+
+let markerFloatBase = 40.625
+
+let pageBytes = 4096
+
+let wordBytes = 8
+
+let byteBits = 8
+
+let byteMask = 0xFF
+
+// ByteShift is how far a byte of a word lies from its low end.
+typealias ByteShift = int(0 to 56)
+
+function spinWithVector(value FullRangeFloat) returns FullRangeFloat
+	var sum = 0.0 as FullRangeFloat
+	while sum >= 0.0 'spin'
+		sum = sum + value
+		if sum > 1000.0 then sum = 0.0
+	end 'spin'
+	return sum
+end 'spinWithVector'
+
+function spinner() returns ExitCode
+	let pages = __ManagedPages.reserve(pageBytes)
+	let base = try pages.base() as Count otherwise panic("a base is no negative word")
+	__Builtins.profileWriteWord(base, 0, markerWord)
+	print("{base}\n")
+	// 42.625 made of the count of the arguments, so that the compiler keeps it live in a vector register.
+	let value = (CommandLine.args().count() as FullRangeFloat) + markerFloatBase
+	if spinWithVector(value) < 0.0 then print("{pages.base()}\n")
+	return 0
+end 'spinner'
+
+// isMarker is whether the bytes are the program's word, low byte first.
+function isMarker(bytes ByteArray) returns bool
+	for index in 0 upto wordBytes 'bytes'
+		let byte = try bytes.get(index) otherwise return false
+		if (byte as RegisterWord) != ((markerWord shr ((index * byteBits) as ByteShift)) and byteMask) then return false
+	end 'bytes'
+	return true
+end 'isMarker'
+
+function memoryAt(trace ProcessTrace, pid Pid, address RegisterWord) returns Option with ByteArray
+	let at = try address as DebuggeeAddress otherwise panic("an address of the program is no negative word")
+	return Option.some(try trace.readMemory(pid as DebuggeeProcessId, address: at, count: wordBytes) otherwise return Option.none)
+end 'memoryAt'
+
+function wordIsRead(trace ProcessTrace, pid Pid, address RegisterWord) returns bool
+	return match memoryAt(trace, pid: pid, address: address) 'read'
+		some(bytes) gives isMarker(bytes)
+		none gives false
+	end 'read'
+end 'wordIsRead'
+
+function generalWord(trace ProcessTrace, thread DebuggeeThreadId, offset RegisterOffset) returns Option with RegisterWord
+	let block = try trace.registers(thread) otherwise return Option.none
+	return Option.some(try block.word(offset) otherwise panic("a register of the block at {offset} is past it"))
+end 'generalWord'
+
+function vectorHasMarker(trace ProcessTrace, thread DebuggeeThreadId) returns bool
+	let block = try trace.vectorRegisters(thread) otherwise return false
+	return block.words.contains(markerFloatBits)
+end 'vectorHasMarker'
+
+function vectorsRead(trace ProcessTrace, thread DebuggeeThreadId) returns bool
+	_ = try trace.vectorRegisters(thread) otherwise return false
+	return true
+end 'vectorsRead'
+
+function threadPointerRead(trace ProcessTrace, thread DebuggeeThreadId) returns bool
+	return (try trace.threadPointer(thread) otherwise return false) != 0
+end 'threadPointerRead'
+
+function heldNow(trace ProcessTrace, thread DebuggeeThreadId)
+	if not trace.interrupt(thread) then panic("the thread {thread} was not asked to stop")
+	if not stopIn(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))).isSome() then panic("the thread {thread} did not stop within {boundMs} ms")
+end 'heldNow'
+
+// heldInTheSpin holds the thread, and lets it run on and holds it again until its loop has the value in a register.
+function heldInTheSpin(trace ProcessTrace, thread DebuggeeThreadId) returns bool
+	let started = Clock.nowMs()
+	heldNow(trace, thread: thread)
+	while not vectorHasMarker(trace, thread: thread) 'elsewhere'
+		if Clock.elapsedMs(started) >= boundMs then return false
+		if not trace.resume(thread, signal: 0, stepping: false) then panic("the held thread {thread} did not run on")
+		heldNow(trace, thread: thread)
+	end 'elsewhere'
+	return true
+end 'heldInTheSpin'
+
+function main() returns ExitCode
+	if CommandLine.args().contains(SpinArgument) then return spinner()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(own), arguments: [SpinArgument.clone()], workingDirectory: WorkingDirectory.inherit, environment: unpreempted()) otherwise panic("the child did not start")
+	var out = try ChildPump.of(child) otherwise panic("the child's output has no pump")
+	let base = try RegisterWord.fromString(lineOf(out)) otherwise panic("the child said no address")
+	let pid = try child.processId() otherwise panic("the child has no id")
+	let thread = pid as DebuggeeThreadId
+	var trace = seizedBy(pid)
+	let spins = heldInTheSpin(trace, thread: thread)
+	let counter = generalWord(trace, thread: thread, offset: TraceProgramCounterOffset as RegisterOffset)
+	let stack = generalWord(trace, thread: thread, offset: TraceStackPointerOffset as RegisterOffset)
+	print("held: registers {counter.isSome() and counter.unwrap() != 0 and stack.isSome()}, the program's vector register {spins}, thread pointer {threadPointerRead(trace, thread: thread)}, ")
+	print("stack {memoryAt(trace, pid: pid, address: stack.unwrap()).isSome()}, the program's word {wordIsRead(trace, pid: pid, address: base)}\n")
+	let kept = memoryAt(trace, pid: pid, address: base).unwrap()
+	if not trace.resume(thread, signal: 0, stepping: false) then panic("the held thread did not run on")
+	print("running: registers {generalWord(trace, thread: thread, offset: 0).isSome()}, vector registers {vectorsRead(trace, thread: thread)}, thread pointer {threadPointerRead(trace, thread: thread)}, ")
+	print("the program's word {wordIsRead(trace, pid: pid, address: base)}, resumed {trace.resume(thread, signal: 0, stepping: false)}, let go {trace.detach(thread, signal: 0)}\n")
+	heldNow(trace, thread: thread)
+	print("held once more, and let go: {trace.detach(thread, signal: 0)}, then registers {generalWord(trace, thread: thread, offset: 0).isSome()}, let go {trace.detach(thread, signal: 0)}\n")
+	trace.close()
+	print("the bytes outlive the trace {isMarker(kept)}\n")
+	killedNow(pid)
+	letEnd(child)
+	out.release(child)
+	return 0
+end 'main'

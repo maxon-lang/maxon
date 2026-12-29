@@ -117,12 +117,17 @@ function directoryAtOf(file ByteArray) returns Count
 	return sum(at, b: readBig(file, at: sum(at, b: sum(csSuperBlobFixedSize, b: machoU32Bytes)), width: machoU32Bytes))
 end 'directoryAtOf'
 
-test 'an image the link signed is signed again as an attachable image'
-	let image = signedImage()
-	let file = match consumes attachableMachO(image, program: fixtureProgram, copy: copyPath()) 'image'
+// attachableImage is a signed image's file signed again as an attachable image.
+function attachableImage(file ByteArray) returns ByteArray
+	return match consumes attachableMachO(file, program: fixtureProgram, copy: copyPath()) 'image'
 		signed(bytes) gives bytes
 		refused(reason) gives panic("codesign test: a signed image is refused: {reason}")
 	end 'image'
+end 'attachableImage'
+
+test 'an image the link signed is signed again as an attachable image'
+	let image = signedImage()
+	let file = attachableImage(image)
 	let at = signatureAtOf(file)
 	if at != signatureAtOf(image) then panic("codesign test: the signature moved from {signatureAtOf(image)} to {at}")
 	if readBig(file, at: at, width: machoU32Bytes) != csMagicEmbeddedSignature then panic("codesign test: the signature is no SuperBlob")
@@ -131,6 +136,12 @@ test 'an image the link signed is signed again as an attachable image'
 	let flags = readBig(file, at: sum(directoryAtOf(file), b: 12), width: machoU32Bytes)
 	if flags != csAdhoc then panic("codesign test: the CodeDirectory's flags are {flags}, not plain ad-hoc")
 end 'an image the link signed is signed again as an attachable image'
+
+test 'an attachable image signed once more has the same bytes'
+	let once = attachableImage(signedImage())
+	let twice = attachableImage(once)
+	if not twice.equals(once) then panic("codesign test: an attachable image of {once.count()} bytes signed once more has {twice.count()} bytes that differ from it")
+end 'an attachable image signed once more has the same bytes'
 
 test 'a file that is no Mach-O image is refused by name'
 	var elf = ByteArray.create(0)

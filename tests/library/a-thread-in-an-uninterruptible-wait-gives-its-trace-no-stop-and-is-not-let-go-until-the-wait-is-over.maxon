@@ -1,0 +1,84 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// with: library/traced_starts
+// On Linux no stop reaches a thread in an uninterruptible wait, so a debugger that has asked one to stop holds nothing yet: the trace reports no
+// stop, reads no registers of it, and neither resumes it nor lets it go, and each refusal leaves the thread as it was. Once the wait is over
+// the thread makes the stop that it was asked for, is read there, and runs on as it is let go. Where its process is killed instead, its end
+// is what the trace reports. The program starts itself as a child and keeps the process that the child starts stopped before it has
+// executed, so the child's thread stays in its clone, which waits uninterruptibly for the execve.
+//> in the wait: a stop false, registers false, resumed false, let go false
+//> once it is over: a stop true, registers true, let go true, and the child: ran
+//> killed in the wait: a stop false, then killed by 9, resumed false, let go false
+
+// startsAreTraced is PTRACE_O_TRACEVFORK and PTRACE_O_TRACECLONE: a process a thread starts is seized too, and begins stopped.
+let startsAreTraced = 0x0000000C as TraceWord
+
+let killSignal = 9 as DebuggeeSignal
+
+function child() returns ExitCode
+	print("ready\n")
+	let own = try Process.executablePath() otherwise return 2
+	var input = Console.stdin()
+	while true 'lines'
+		match try input.readLine() otherwise return 9 'read'
+			line then _ = try Subprocess.run(Executable.path(own.clone()), arguments: ["one", "two"], deadline: boundMs as WaitDeadlineMs) otherwise return 3
+			ended then return 0
+		end 'read'
+		print("ran\n")
+	end 'lines'
+end 'child'
+
+// waiting has a thread of the child start a process, which stays stopped, lets every other thread go, and asks the thread to stop once it
+// waits for the process's execve.
+function waiting(trace ProcessTrace, pid Pid, streaming StreamingSubprocess) returns StartReached
+	seizeAll(trace, pid: pid, options: startsAreTraced)
+	try streaming.writeStdinLine("go") otherwise panic("the child reads its input")
+	let start = startReached(trace, pid: pid)
+	resumed(trace, thread: start.thread, signal: 0)
+	// A detach of the started process is refused until it stands in its first stop.
+	if not start.begun and not trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(start.started)).arrived() then panic("the started process {start.started} gave no first stop within {reportBudgetMs} ms")
+	othersLetGo(trace, pid: pid, kept: start.thread)
+	let looked = try start.thread as LookedThread otherwise panic("a thread of the child has an id")
+	if not lookUntil(UnsignalledState.threadUnreachable(pid, thread: looked), withinMs: boundMs) then panic("thread {start.thread} of the child did not come into the wait of its clone within {boundMs} ms")
+	if not trace.interrupt(start.thread) then panic("the thread {start.thread} was not asked to stop")
+	return start
+end 'waiting'
+
+function readable(trace ProcessTrace, thread DebuggeeThreadId) returns bool
+	_ = try trace.registers(thread) otherwise return false
+	return true
+end 'readable'
+
+function stoppedWithin(trace ProcessTrace, thread DebuggeeThreadId, budgetMs DebuggeeWaitMs) returns bool
+	return stopIn(trace.wait(budgetMs, target: TraceWaitTarget.thread(thread))).isSome()
+end 'stoppedWithin'
+
+function main() returns ExitCode
+	if CommandLine.args().count() == 3 then return 0
+	if CommandLine.args().count() == 2 then return child()
+	var (streaming, out, pid) = startedChild()
+	var trace = ProcessTrace.create()
+	let first = waiting(trace, pid: pid, streaming: streaming)
+	let thread = first.thread
+	print("in the wait: a stop {stoppedWithin(trace, thread: thread, budgetMs: nothingMs)}, registers {readable(trace, thread: thread)}, ")
+	print("resumed {trace.resume(thread, signal: 0, stepping: false)}, let go {trace.detach(thread, signal: 0)}\n")
+	detached(trace, thread: first.started, signal: 0)
+	print("once it is over: a stop {stoppedWithin(trace, thread: thread, budgetMs: reportBudgetMs)}, registers {readable(trace, thread: thread)}, ")
+	print("let go {trace.detach(thread, signal: 0)}, and the child: {lineOf(out)}\n")
+	let second = waiting(trace, pid: pid, streaming: streaming)
+	print("killed in the wait: a stop {stoppedWithin(trace, thread: second.thread, budgetMs: nothingMs)}, ")
+	_ = signalProcess(pid as DebuggeeProcessId, signal: killSignal)
+	print("then {lastSaid(trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(second.thread)))}, ")
+	print("resumed {trace.resume(second.thread, signal: 0, stepping: false)}, let go {trace.detach(second.thread, signal: 0)}\n")
+	_ = signalProcess(second.started as DebuggeeProcessId, signal: killSignal)
+	if not trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(second.started)).arrived() then panic("the killed process {second.started} was not seen to end within {reportBudgetMs} ms")
+	trace.close()
+	if endSaid(streaming) != "ended by signal {killSignal} (SIGKILL)" then panic("the killed child ended otherwise")
+	out.release(streaming)
+	return 0
+end 'main'

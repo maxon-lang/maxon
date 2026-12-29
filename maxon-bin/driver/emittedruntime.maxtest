@@ -1,8 +1,10 @@
 let pinHolderSource = "type PinHolder\n\tvar pin as Option with MachinePin\n\n\tstatic function empty() returns Self\n\t\treturn Self\{pin: Option.none\}\n\tend 'empty'\n\n\tfunction release(destructs self)\n\t\tmatch consumes pin 'held'\n\t\t\tsome(held) then held.release()\n\t\t\tnone then break\n\t\tend 'held'\n\tend 'release'\nend 'PinHolder'\n\nfunction main() returns ExitCode\n\tlet holder = PinHolder.empty()\n\tholder.release()\n\treturn 0\nend 'main'\n"
 
-let processHandleHolderSource = "typealias SampledList = Array with SampledProcess\n\nfunction main() returns ExitCode\n\tlet held = SampledList.create(0)\n\tprint(\"\{held.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+let processTraceHolderSource = "typealias ProcessTraces = Array with ProcessTrace\n\nfunction main() returns ExitCode\n\tlet held = ProcessTraces.create(0)\n\tprint(\"\{held.count()\}\\n\")\n\treturn 0\nend 'main'\n"
 
 let handleCloneArraySource = "service Worker has stopPolicy Drain\n\tfunction ping()\n\tend 'ping'\nend 'Worker'\n\ntypealias WorkerHandles = Array with Worker.handle\n\nfunction main() returns ExitCode\n\tlet held = WorkerHandles.create(0)\n\tlet copies = held.clone()\n\tprint(\"\{copies.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let debugPortMakerSource = "function main() returns ExitCode\n\tlet port = DebugPort.create()\n\tprint(\"ready \{port.isReady()\}\\n\")\n\treturn 0\nend 'main'\n"
 
 let pinOnlySource = "function main() returns ExitCode\n\tlet pin = MachinePin.acquire()\n\tlet held = pin.held()\n\tpin.release()\n\tprint(\"held \{held\}\\n\")\n\treturn 0\nend 'main'\n"
 
@@ -10,9 +12,7 @@ let emittedIrProbeSource = "function main() returns ExitCode\n\treturn 0\nend 'm
 
 let schedulerEntrySymbol = "mainRun"
 
-let profilerCloseSymbol = "profileClose"
-
-let profilerOpenSymbol = "profileOpenTarget"
+let heldTableOpenSymbol = "profileHeldOpen"
 
 let loadAcquireOp = "loadacquire"
 
@@ -113,21 +113,23 @@ function runtimeIrForTarget(made TestDirectory, target ast.Target) returns IrFun
 	return irFunctionTexts(compiled.generated.irText)
 end 'runtimeIrForTarget'
 
-test 'programs that only hold pin or handle types or clone an empty handle array lay out no scheduler, and pinning lays out no profiler'
+test 'programs that only hold pin or handle types or clone an empty handle array lay out no scheduler, and pinning lays out no held table'
 	var made = TestDirectory.make("emitted-runtime", of: "stripping")
 	let shared = runtimePreparedWith(made, switches: ast.RuntimeSwitches.none())
 	_ = requireUnscheduled(made, shared: shared, name: "pin-holder", source: pinHolderSource)
-	_ = requireUnscheduled(made, shared: shared, name: "handle-holder", source: processHandleHolderSource)
+	_ = requireUnscheduled(made, shared: shared, name: "handle-holder", source: processTraceHolderSource)
 	_ = requireUnscheduled(made, shared: shared, name: "handle-clone", source: handleCloneArraySource)
 	let pinExe = requireUnscheduled(made, shared: shared, name: "pin-only", source: pinOnlySource)
-	let linksClose = linksSymbol(pinExe, symbol: profilerCloseSymbol)
-	let linksOpen = linksSymbol(pinExe, symbol: profilerOpenSymbol)
+	let pinLinksTable = linksSymbol(pinExe, symbol: heldTableOpenSymbol)
+	_ = buildStagedProgram(made, shared: shared, name: "port-maker", source: debugPortMakerSource, options: mappedOptions(shared), what: "emitted runtime")
+	let portLinksTable = linksSymbol(stagedExecutable(made.path, name: "port-maker", target: hostTarget()), symbol: heldTableOpenSymbol)
 	let out = ranProgram(pinExe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "emitted runtime: pin-only")
 	made.ended()
-	if linksClose or linksOpen then panic("emitted runtime: pin-only linked the profiler runtime")
+	if not portLinksTable then panic("emitted runtime: {heldTableOpenSymbol} is not linked by a program that makes a debug port")
+	if pinLinksTable then panic("emitted runtime: pin-only linked {heldTableOpenSymbol}")
 	if target.shellExitCodeOf(out.status) != 0 then panic("emitted runtime: pin-only exited {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 	table.assertEqStr(out.stdout, expected: "held true\n", label: "pin-only stdout")
-end 'programs that only hold pin or handle types or clone an empty handle array lay out no scheduler, and pinning lays out no profiler'
+end 'programs that only hold pin or handle types or clone an empty handle array lay out no scheduler, and pinning lays out no held table'
 
 test 'shared memory, debug stream reservation and run queue steal lower ordered accesses to loadAcquire and storeRelease'
 	var made = TestDirectory.make("emitted-runtime", of: "ordering")

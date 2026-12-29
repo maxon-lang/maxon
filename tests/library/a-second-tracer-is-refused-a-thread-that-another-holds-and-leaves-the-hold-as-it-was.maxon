@@ -1,0 +1,72 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 60000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// Linux gives a thread one tracer, whatever the user and the capabilities of a second, and no thread of the asking process itself: a seize is
+// refused then, by a trace of another program or a second one of the same, and so is every request that follows it. A refused seize leaves
+// nothing behind that a wait would wait for, and the tracer that holds the thread is no worse off for it. Once that one has let the thread go
+// the next may have it. The program starts itself as the first tracer, which traces a child of its own, and is the second, above both in the
+// tree, as Yama asks of a tracer.
+//> held by another program: a seize false, a stop asked false, registers false, let go false, a report to come false
+//> the first tracer reads its thread and lets it go: true
+//> free again: a seize true, a second one's false, the first's stop comes true, let go true
+//> its own thread: a seize false
+
+let TracerArgument = "tracer"
+
+function readable(trace ProcessTrace, thread DebuggeeThreadId) returns bool
+	_ = try trace.registers(thread) otherwise return false
+	return true
+end 'readable'
+
+function stops(trace ProcessTrace, thread DebuggeeThreadId) returns bool
+	return trace.interrupt(thread) and stopIn(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))).isSome()
+end 'stops'
+
+// firstTracer holds a thread of a child of its own while its input is silent, and ends the child once its input has ended.
+function firstTracer() returns ExitCode
+	var (child, pid) = childThatIsReady()
+	let thread = pid as DebuggeeThreadId
+	var trace = seizedBy(pid)
+	if not stops(trace, thread: thread) then panic("the first thread of the child {pid} was not held")
+	print("{pid}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise return 9
+	print("{readable(trace, thread: thread) and trace.detach(thread, signal: 0)}\n")
+	_ = try input.readToEnd() otherwise return 9
+	trace.close()
+	killedNow(pid)
+	letEnd(child)
+	return 0
+end 'firstTracer'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.contains("attached") then return attachedMain()
+	if args.contains(TracerArgument) then return firstTracer()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var tracer = try StreamingSubprocess.spawn(Executable.path(own), arguments: [TracerArgument.clone()]) otherwise panic("the first tracer did not start")
+	var out = try ChildPump.of(tracer) otherwise panic("the first tracer's output has no pump")
+	let pid = try Pid.fromString(lineOf(out)) otherwise panic("the first tracer said no id")
+	let thread = pid as DebuggeeThreadId
+	if not Scheduler.pinToMachine() then panic("the test has no machine to trace from")
+	var trace = ProcessTrace.create()
+	print("held by another program: a seize {trace.seize(thread)}, a stop asked {trace.interrupt(thread)}, registers {readable(trace, thread: thread)}, ")
+	print("let go {trace.detach(thread, signal: 0)}, a report to come {await trace.reportArrival(TraceWaitTarget.thread(thread))}\n")
+	try tracer.writeStdinLine("let go") otherwise panic("the first tracer took no word")
+	print("the first tracer reads its thread and lets it go: {lineOf(out)}\n")
+	var second = ProcessTrace.create()
+	print("free again: a seize {trace.seize(thread)}, a second one's {second.seize(thread)}, ")
+	print("the first's stop comes {stops(trace, thread: thread)}, let go {trace.detach(thread, signal: 0)}\n")
+	print("its own thread: a seize {trace.seize(Process.id() as DebuggeeThreadId)}\n")
+	second.close()
+	trace.close()
+	tracer.closeStdin()
+	let ended = endSaid(tracer)
+	if ended != "exited with 0" then panic("the first tracer ended otherwise than by its input's end: {ended}")
+	out.release(tracer)
+	return 0
+end 'main'

@@ -1,25 +1,30 @@
-// tier: stdlib/system/sampler
+// tier: stdlib/system/debuggee
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // native-only: foreignProgram
-// deadline-ms: 30000
+// deadline-ms: 60000
 // with: looks
-// with: library/held_children
-// A `RunEnd` ends a run as its deadline would where a tracer holds the child's status. The child, a shell, writes its id to a FIFO and
-// waits on another that nothing writes. This program, its tracer through the sampler, holds its one thread stopped, so the end that the
-// RunEnd makes leaves the status with this program, and the run, which has no deadline that comes, throws `timeout` while the child is
-// uncollected. Each child is reaped once its tracer has let it go.
+// with: traced_execs
+// with: library/traced_reports
+// with: library/traced_runs
+// A `RunEnd` ends a run as its deadline would where a tracer holds the child's status. The run is in this program started again, the runner,
+// and its child, a shell, writes its id to a FIFO and waits on another that nothing writes. This program traces that child and holds its one
+// thread stopped, so the end that the RunEnd makes leaves the status with this program, and the run, which has no deadline that comes, throws
+// `timeout` while the child is uncollected. The runner reaps each child once its tracer has let it go.
 //> an attached run: held true, timeout, its status uncollected, reaped once let go true
 //> a streaming child: held true, timeout, its status uncollected, reaped once let go true
 
-let mkfifoDeadlineMs = 10000 as WaitDeadlineMs
-
 let unreachedMs = 600000 as WaitDeadlineMs
-
-let reapedWithinMs = 10000 as DurationMs
 
 let childScript = "echo $$ > \"$1\"; read line < \"$2\""
 
-// Runner has a run on a green thread of its own, so that main can trace its child meanwhile.
+let StreamingRun = "streaming"
+
+let AttachedRun = "attached"
+
+// The arguments of the runner: the program, which run it makes, and the two FIFOs.
+let RunnerArgumentCount = 4
+
+// Runner has the run on a green thread of its own, so that the runner's main can wait in the read of its input meanwhile.
 service Runner has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
@@ -51,41 +56,62 @@ function waited(mutates child StreamingSubprocess) returns String
 	return "returned"
 end 'waited'
 
-function shellPath() returns FilePath
-	return try FilePath.from("/bin/sh") otherwise panic("the shell's path is none")
-end 'shellPath'
-
-function fifo(directory FilePath, name String) returns FilePath
-	let path = directory.join(name)
-	_ = try Subprocess.run(Executable.name("mkfifo"), arguments: [path.path.clone()], deadline: mkfifoDeadlineMs) otherwise panic("mkfifo did not run")
-	return path
-end 'fifo'
-
-function trial(label String, streams bool, directory FilePath, never FilePath)
-	let said = fifo(directory, name: "said")
-	let runner = spawn Runner.create()
+// runnerMain makes the run, ends it at the first line of its input, says how it ended, and reaps the child while its input is open.
+function runnerMain(run String, said String, never String) returns ExitCode
+	let arguments = ["-c", childScript.clone(), "sh", said.clone(), never.clone()] as StringArray
 	let runEnd = spawn RunEnd.create()
-	let arguments = ["-c", childScript.clone(), "sh", said.path.clone(), never.path.clone()] as StringArray
-	let run = try runner.streaming(arguments.clone(), runEnd: runEnd.handle) if streams else runner.attached(arguments.clone(), runEnd: runEnd.handle) otherwise panic("the runner stopped")
-	let written = try File.readText(said) otherwise panic("the child's id cannot be read")
-	let pid = try Pid.fromString(written.trim()) otherwise panic("the child wrote no id: {written}")
-	var hold = try SampledProcess.open(pid) otherwise panic("the child cannot be traced")
-	let held = heldByUs(hold, pid: pid)
+	let runner = spawn Runner.create()
+	let running = try runner.streaming(arguments, runEnd: runEnd.handle) if run == StreamingRun else runner.attached(arguments, runEnd: runEnd.handle) otherwise panic("the runner's service stopped")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise panic("the runner's input cannot be read")
 	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
-	let answer = await run
-	let status = statusSaid(pid)
-	hold.close()
-	print("{label}: held {held}, {answer}, its status {status}, reaped once let go {lookUntil(UnsignalledState.reapedByAnother(pid), withinMs: reapedWithinMs)}\n")
+	print("{await running}\n")
+	_ = try input.readToEnd() otherwise panic("the runner's input cannot be read to its end")
 	runEnd.stop()
 	runner.stop()
+	return 0
+end 'runnerMain'
+
+// runnerSaid is how the runner's run ended, which a run that waits for the status that the trace holds back never says.
+function runnerSaid(mutates out ChildPump) returns String
+	return match out.next(boundMs) 'said'
+		said(_, text) gives text.clone()
+		silent gives panic("the runner's run had not ended {boundMs} ms after it was asked to")
+		closed or
+		exhausted or
+		held gives panic("the runner ended before it said how its run did")
+		broke(_, reason) gives panic("the runner's output cannot be read: {reason}")
+	end 'said'
+end 'runnerSaid'
+
+function trial(label String, run String, directory FilePath, never FilePath)
+	let said = madeFifo(directory, name: "said")
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var runner = try StreamingSubprocess.spawn(Executable.path(own), arguments: [run.clone(), said.path.clone(), never.path.clone()]) otherwise panic("the runner did not start")
+	var out = try ChildPump.of(runner) otherwise panic("the runner's output has no pump")
+	let written = try File.readText(said) otherwise panic("the child's id cannot be read")
+	let pid = try Pid.fromString(written.trim()) otherwise panic("the child wrote no id: {written}")
+	let hold = heldChildOf(pid)
+	let held = hold.isSome()
+	try runner.writeStdinLine("end") otherwise panic("the runner took no word to end its run")
+	let answer = runnerSaid(out)
+	let status = statusSaid(pid)
+	if held then letGoOf(hold.unwrap(), pid: pid)
+	print("{label}: held {held}, {answer}, its status {status}, reaped once let go {reapedOnceLetGo(pid)}\n")
+	runner.closeStdin()
+	let ended = endSaid(runner)
+	if ended != "exited with 0" then panic("the runner of {label} ended otherwise than by its input's end: {ended}")
+	out.release(runner)
 	try File.delete(said) otherwise panic("a FIFO was not removed")
 end 'trial'
 
 function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() == RunnerArgumentCount then return runnerMain(args.get(1), said: args.get(2), never: args.get(3))
 	let directory = try Directory.createTemporary("ended-run-*") otherwise panic("no temporary directory")
-	let never = fifo(directory, name: "never")
-	trial("an attached run", streams: false, directory: directory, never: never)
-	trial("a streaming child", streams: true, directory: directory, never: never)
+	let never = madeFifo(directory, name: "never")
+	trial("an attached run", run: AttachedRun, directory: directory, never: never)
+	trial("a streaming child", run: StreamingRun, directory: directory, never: never)
 	try File.delete(never) otherwise panic("a FIFO was not removed")
 	try Directory.delete(directory) otherwise panic("the temporary directory was not removed")
 	return 0

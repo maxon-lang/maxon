@@ -1,0 +1,88 @@
+let AttachableCopyDebuggee = "function main() returns ExitCode\n\tprint(\"the program ran\\n\")\n\treturn 0\nend 'main'\n"
+
+let ChmodTool = "chmod"
+
+let ReadOnlyDirectoryMode = "555"
+
+let WritableDirectoryMode = "755"
+
+let PlantedCopyBytes = "not really an image"
+
+let StrangerBaseName = "notes"
+
+#if os(macOS)
+	// debugged runs a batch session of the program to its end.
+	function debugged(executable FilePath, staged FilePath) returns MxCollectedOutput
+		return harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=run", "{executable.path}"], staged: staged)
+	end 'debugged'
+
+	// expectUnlaunched holds a session to a refusal of its program for one of the reasons its copy is not made for, before the program ran.
+	function expectUnlaunched(session MxCollectedOutput, needle String, what String) throws TestFailure
+		let reported = "{session.stdout}{session.stderr}"
+		try Expect.isTrue(session.status.exitCode().holds(1), message: "debugging {what} did not exit 1. {reported}")
+		try Expect.contains(session.stderr, needle: needle, message: "the refusal of {what} does not say `{needle}`. {reported}")
+		try Expect.isFalse(session.stdout.contains("the program ran"), message: "the debugger ran {what}. {reported}")
+		try Expect.equal(eventLines(session.stdout, start: StopEventStart).count(), expected: 0, message: "the debugger stopped {what} instead of refusing it before launch. {reported}")
+	end 'expectUnlaunched'
+
+	function expectNoCopyOf(executable FilePath, what String) throws TestFailure
+		let left = harness.attachedCopiesIn(harness.programDirOf(executable), original: executable.filename())
+		try Expect.isTrue(left.isEmpty(), message: "a session of {what} left an attachable copy beside it: {harness.listedLines(left)}")
+	end 'expectNoCopyOf'
+
+	// plantedCopy plants a file of the name that the debugger gives the attachable copy of the program named base in a session of the
+	// process owner.
+	function plantedCopy(directory FilePath, base String, owner Pid) returns FilePath
+		let planted = directory.join(entryNameOf("{base}{harness.DebuggerCopyMark}", pid: owner))
+		harness.writeStagedFile(planted, content: PlantedCopyBytes)
+		return planted
+	end 'plantedCopy'
+#endif
+
+test 'debug refuses on macOS a program whose code signature is malformed, and does not launch it'
+	#if os(macOS)
+		let executable = harness.debuggeeIn("cli-debug-refuses-malformed-signature", source: AttachableCopyDebuggee)
+		let caseDir = harness.testScratchDir().join("cli-debug-refuses-malformed-signature")
+		harness.spoilBlobMagic(executable, magic: harness.SuperBlobMagic, what: "embedded code signature")
+		let what = "a program whose code signature is spoiled"
+		try expectUnlaunched(debugged(executable, staged: caseDir), needle: "code signature is malformed", what: what)
+		try expectNoCopyOf(executable, what: what)
+		harness.discardStagedDir(caseDir)
+	#endif
+end 'debug refuses on macOS a program whose code signature is malformed, and does not launch it'
+
+test 'debug refuses on macOS a program whose directory it cannot write the attachable copy into, naming the directory'
+	#if os(macOS)
+		let executable = harness.debuggeeIn("cli-debug-refuses-unwritable-directory", source: AttachableCopyDebuggee)
+		let caseDir = harness.testScratchDir().join("cli-debug-refuses-unwritable-directory")
+		let programDir = harness.programDirOf(executable)
+		_ = harness.runSystemTool(ChmodTool, arguments: [ReadOnlyDirectoryMode, "{programDir.path}"], what: "making {programDir.path} read-only")
+		let session = debugged(executable, staged: caseDir)
+		_ = harness.runSystemTool(ChmodTool, arguments: [WritableDirectoryMode, "{programDir.path}"], what: "making {programDir.path} writable again")
+		let what = "a program in a directory that takes no copy"
+		try expectUnlaunched(session, needle: "cannot be written beside the program", what: what)
+		try Expect.isTrue(session.stderr.contains(programDir.path) or session.stderr.contains(harness.physicalPathOf(programDir)), message: "the refusal does not name the directory {programDir.path}: {session.stderr}")
+		try expectNoCopyOf(executable, what: what)
+		harness.discardStagedDir(caseDir)
+	#endif
+end 'debug refuses on macOS a program whose directory it cannot write the attachable copy into, naming the directory'
+
+test 'a debug session on macOS removes the attachable copies whose sessions have ended, and keeps a live one and a stranger'
+	#if os(macOS)
+		if not (try harness.sessionsRun()) then return
+		let executable = harness.debuggeeIn("cli-debug-sweeps-an-ended-copy", source: AttachableCopyDebuggee)
+		let caseDir = harness.testScratchDir().join("cli-debug-sweeps-an-ended-copy")
+		let programDir = harness.programDirOf(executable)
+		let ended = plantedCopy(programDir, base: executable.filename(), owner: harness.EndedProcessId)
+		let live = plantedCopy(programDir, base: executable.filename(), owner: Process.id())
+		let stranger = plantedCopy(programDir, base: StrangerBaseName, owner: harness.EndedProcessId)
+		let session = debugged(executable, staged: caseDir)
+		try Expect.isTrue(session.succeeded(), message: "a session beside planted copies did not complete: {session.stdout}{session.stderr}")
+		try Expect.isFalse(File.exists(ended), message: "the debugger kept {ended.path}, an attachable copy whose session has ended.")
+		try Expect.isTrue(File.exists(live), message: "the debugger removed {live.path}, an attachable copy whose session still runs.")
+		try Expect.isTrue(File.exists(stranger), message: "the debugger removed {stranger.path}, a file it did not make.")
+		let left = harness.attachedCopiesIn(programDir, original: executable.filename())
+		try Expect.equal(left.count(), expected: 1, message: "beside the live copy the session left {harness.listedLines(left)}")
+		harness.discardStagedDir(caseDir)
+	#endif
+end 'a debug session on macOS removes the attachable copies whose sessions have ended, and keeps a live one and a stranger'

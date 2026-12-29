@@ -101,20 +101,6 @@ let DerTagUtf8String = 0x0C
 
 let DerBooleanLength = 0x01
 
-typealias MagicWord = int(0 to u32.max)
-
-let SuperBlobMagic = 0xFADE0CC0
-
-let CodeDirectoryMagic = 0xFADE0C02
-
-let SpoiledMagicDistance = 1
-
-let BigEndianWordBytes = 4
-
-let ByteBits = 8
-
-let ByteMask = 0xFF
-
 let NoFloorShare = "0"
 
 let SectionHeaderMarker = "==="
@@ -199,16 +185,6 @@ function builtFixture(caseLabel String, fixture String) returns FilePath
 	_ = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: fixture)
 	return staged
 end 'builtFixture'
-
-// physicalPathOf is the path with every link of its directory resolved: the directory a program reports of itself and the one a
-// case staged it in are one place however a host spells its temporary area (macOS keeps it behind a link). Only the directory is
-// resolved, since the entry may be gone: the attachable copy a macOS program ran from is deleted when its profile ends, before
-// a case compares the paths the program reported of it.
-function physicalPathOf(path FilePath) returns String
-	let directory = try path.parent() otherwise panic("profile tests: the gate could not run — {path.path} has no directory.")
-	let resolved = try directory.resolvedPhysically() otherwise panic("profile tests: the gate could not run — {directory.path} cannot be resolved to its physical path.")
-	return resolved.join(path.filename()).path.clone()
-end 'physicalPathOf'
 
 function profileArguments(executable FilePath, options StringArray, programArguments StringArray) returns StringArray
 	// First, so that a case's own timeout, a later word, replaces it.
@@ -296,19 +272,19 @@ end 'measuredRun'
 
 // spoiledMacosImage is the arm64-macos image of the program of staged with the magic of one blob of its signature spoiled, which
 // the harness holds to be there before and gone after.
-function spoiledMacosImage(staged FilePath, magic MagicWord, what String) returns FilePath throws TestFailure
+function spoiledMacosImage(staged FilePath, magic harness.MagicWord, what String) returns FilePath throws TestFailure
 	let image = macosImageOf(staged.join(harness.StagedProgramFileName), staged: staged)
-	try Expect.isTrue(carriesBlob(image, magic: magic), message: "the arm64-macos image {image.path} holds no {what}, so there is none to spoil.")
-	spoilBlobMagic(image, magic: magic, what: what)
-	try Expect.isFalse(carriesBlob(image, magic: magic), message: "the arm64-macos image {image.path} still holds its {what} after the harness spoiled it.")
+	try Expect.isTrue(harness.carriesBlob(image, magic: magic), message: "the arm64-macos image {image.path} holds no {what}, so there is none to spoil.")
+	harness.spoilBlobMagic(image, magic: magic, what: what)
+	try Expect.isFalse(harness.carriesBlob(image, magic: magic), message: "the arm64-macos image {image.path} still holds its {what} after the harness spoiled it.")
 	return image
 end 'spoiledMacosImage'
 
 // expectSpoiledProgramRefused builds the program of staged for the host, spoils the magic of its signature, and holds the profile
 // to refuse it with a reason that carries the word.
-function expectSpoiledProgramRefused(staged FilePath, magic MagicWord, what String, word String) throws TestFailure
+function expectSpoiledProgramRefused(staged FilePath, magic harness.MagicWord, what String, word String) throws TestFailure
 	let executable = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: HotWarmFixtureName)
-	spoilBlobMagic(executable, magic: magic, what: what)
+	harness.spoilBlobMagic(executable, magic: magic, what: what)
 	let run = runProfiler(staged, options: goalOptions(FewestCaptures))
 	try expectRefused(run, subject: "a program whose {what} is spoiled")
 	try Expect.contains(run.stderr, needle: word, message: "the refusal does not say {word}. It wrote to stderr: {run.stderr}")
@@ -347,22 +323,15 @@ end 'expectEveryStackNamed'
 function imageForTarget(source FilePath, staged FilePath, targetOption String, imageName String) returns FilePath
 	let image = harness.stagedOutput(staged, stem: imageName)
 	let build = harness.spawnBuild(source, staged: staged, output: image, label: "{targetOption} image", extraArguments: [targetOption.clone()])
-	let suffixed = programDirOf(image).join("{image.filename()}{harness.WindowsExecutableSuffix}")
+	let suffixed = harness.programDirOf(image).join("{image.filename()}{harness.WindowsExecutableSuffix}")
 	let built = image if File.exists(image) else suffixed
 	harness.requireBuiltOrPanic(build, output: built, what: "the {targetOption} image build")
 	return built
 end 'imageForTarget'
 
-// programDirOf is the directory of a program, where the profile writes its attachable copy and the program finds its neighbours.
-function programDirOf(program FilePath) returns FilePath
-	return try program.parent() otherwise panic("profile tests: the gate could not run — {program.path} has no directory.")
-end 'programDirOf'
-
 function macosImageOf(source FilePath, staged FilePath) returns FilePath
 	return imageForTarget(source, staged: staged, targetOption: MacosTargetOption, imageName: MacosImageFileName)
 end 'macosImageOf'
-
-let AttachedCopyMark = ".attached-"
 
 let NeighbourFileName = "neighbour.txt"
 
@@ -385,7 +354,7 @@ end 'SelfCopyRun'
 
 function stagedSelfCopyTree(caseLabel String) returns FilePath
 	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: SelfCopyFixtureName)
-	harness.writeStagedFile(programDirOf(harness.builtExecutable(staged)).join(NeighbourFileName), content: "present\n")
+	harness.writeStagedFile(harness.programDirOf(harness.builtExecutable(staged)).join(NeighbourFileName), content: "present\n")
 	return staged
 end 'stagedSelfCopyTree'
 
@@ -411,50 +380,30 @@ function factOf(facts FilePath, key String) returns String
 	panic("profile tests: the gate could not run — {facts.path} states no `{key}`.")
 end 'factOf'
 
-// attachedCopiesIn are the names in directory that are an attachable copy of the program named original.
-function attachedCopiesIn(directory FilePath, original String) returns StringArray
-	var names = StringArray.create(0)
-	for entry in harness.listing(directory) 'eachEntry'
-		if entry.filename().startsWith("{original}{AttachedCopyMark}") then names.push(entry.filename().clone())
-	end 'eachEntry'
-	return names
-end 'attachedCopiesIn'
-
-union NeedleSearch
-	at(start ElementIndex)
-	absent
-end 'NeedleSearch'
-
 function namesGetTaskAllow(image FilePath) returns bool
-	return match searchBytes(imageBytes(image), needle: GetTaskAllowEntitlement.toByteArray()) 'found'
+	return match harness.searchBytes(harness.fileBytes(image), needle: GetTaskAllowEntitlement.toByteArray()) 'found'
 		at gives true
 		absent gives false
 	end 'found'
 end 'namesGetTaskAllow'
 
 function grantsGetTaskAllow(image FilePath) returns bool
-	let bytes = imageBytes(image)
+	let bytes = harness.fileBytes(image)
 	return plistGrants(bytes) and derGrants(bytes)
 end 'grantsGetTaskAllow'
 
 function plistGrants(bytes ByteArray) returns bool
 	let key = "<key>{GetTaskAllowEntitlement}{PlistKeyClose}".toByteArray()
-	return match searchBytes(bytes, needle: key) 'found'
-		at(start) gives bytesMatchAt(bytes, needle: PlistTrue.toByteArray(), start: afterWhitespace(bytes, from: indexPast(start, by: key.count())))
+	return match harness.searchBytes(bytes, needle: key) 'found'
+		at(start) gives harness.bytesMatchAt(bytes, needle: PlistTrue.toByteArray(), start: afterWhitespace(bytes, from: harness.indexPast(start, by: key.count())))
 		absent gives false
 	end 'found'
 end 'plistGrants'
 
-// indexPast is the index count bytes after index: a position inside an image that was read from a file, which a word does not
-// overflow.
-function indexPast(index ElementIndex, by Count) returns ElementIndex
-	return try (index + by) as ElementIndex otherwise panic("profile tests: the gate could not run — {by} bytes past {index} overflow a position.")
-end 'indexPast'
-
 function afterWhitespace(bytes ByteArray, from ElementIndex) returns ElementIndex
 	var position = from
 	while isWhitespace(try bytes.get(position) otherwise 0) 'skip'
-		position = indexPast(position, by: 1)
+		position = harness.indexPast(position, by: 1)
 	end 'skip'
 	return position
 end 'afterWhitespace'
@@ -465,8 +414,8 @@ end 'isWhitespace'
 
 function derGrants(bytes ByteArray) returns bool
 	let needle = derGetTaskAllowKey()
-	return match searchBytes(bytes, needle: needle) 'found'
-		at(start) gives (try bytes.get(indexPast(start, by: needle.count())) otherwise 0) != 0
+	return match harness.searchBytes(bytes, needle: needle) 'found'
+		at(start) gives (try bytes.get(harness.indexPast(start, by: needle.count())) otherwise 0) != 0
 		absent gives false
 	end 'found'
 end 'derGrants'
@@ -481,63 +430,6 @@ function derGetTaskAllowKey() returns ByteArray
 	key.push(DerBooleanLength)
 	return key
 end 'derGetTaskAllowKey'
-
-function carriesBlob(image FilePath, magic MagicWord) returns bool
-	return match searchBytes(imageBytes(image), needle: bigEndianBytesOf(magic)) 'found'
-		at gives true
-		absent gives false
-	end 'found'
-end 'carriesBlob'
-
-function spoilBlobMagic(image FilePath, magic MagicWord, what String)
-	var bytes = imageBytes(image)
-	let spoiled = try (magic + SpoiledMagicDistance) as MagicWord otherwise panic("profile tests: the gate could not run — the magic {magic} of the {what} has no successor.")
-	match searchBytes(bytes, needle: bigEndianBytesOf(magic)) 'found'
-		absent then panic("profile tests: the gate could not run — {image.path} carries no {what} to spoil.")
-		at(start) then overwriteBytes(bytes, at: start, replacement: bigEndianBytesOf(spoiled))
-	end 'found'
-	writeImage(image, bytes: bytes)
-end 'spoilBlobMagic'
-
-function bigEndianBytesOf(word MagicWord) returns ByteArray
-	var bytes = ByteArray.create(0)
-	for shift in 0 upto BigEndianWordBytes 'eachByte'
-		let lowerBytes = BigEndianWordBytes - 1 - shift
-		bytes.push(((word shr (lowerBytes * ByteBits)) and ByteMask) as Byte)
-	end 'eachByte'
-	return bytes
-end 'bigEndianBytesOf'
-
-function writeImage(image FilePath, bytes ByteArray)
-	try File.writeBinary(image, content: bytes, mode: FilePermission.executable) otherwise panic("profile tests: the gate could not run — could not write {image.path} back.")
-end 'writeImage'
-
-function imageBytes(image FilePath) returns ByteArray
-	return harness.fileBytes(image)
-end 'imageBytes'
-
-function searchBytes(bytes ByteArray, needle ByteArray) returns NeedleSearch
-	if needle.count() > bytes.count() then return NeedleSearch.absent
-	let lastStart = bytes.count() - needle.count()
-	for start in 0 to lastStart 'eachStart'
-		if bytesMatchAt(bytes, needle: needle, start: start as ElementIndex) then return NeedleSearch.at(start as ElementIndex)
-	end 'eachStart'
-	return NeedleSearch.absent
-end 'searchBytes'
-
-function overwriteBytes(mutates bytes ByteArray, at ElementIndex, replacement ByteArray)
-	for (position, replacementByte) in replacement.enumerated() 'eachByte'
-		try bytes.set(indexPast(at, by: position as Count), value: replacementByte) otherwise panic("profile tests: the gate could not run — the replacement runs past the image.")
-	end 'eachByte'
-end 'overwriteBytes'
-
-function bytesMatchAt(bytes ByteArray, needle ByteArray, start ElementIndex) returns bool
-	for (position, expected) in needle.enumerated() 'eachByte'
-		let actual = try bytes.get(indexPast(start, by: position as Count)) otherwise return false
-		if actual != expected then return false
-	end 'eachByte'
-	return true
-end 'bytesMatchAt'
 
 // reportHasLineStartingWith is whether the report carries a line with this prefix: asked where a line's presence matters and its
 // wording does not.
