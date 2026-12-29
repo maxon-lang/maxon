@@ -1,0 +1,84 @@
+test 'a declaration draw removes a whole extension and leaves the other files alone'
+	let before = "export typealias Amount = int(0 to 10)\n\n"
+	let extensionText = "extension shapes.Meter implements names.Namer\n\tfunction name() returns String\n\t\treturn \"meter\"\n\tend 'name'\nend 'Meter'\n\n"
+	let after = "type Gate\nend 'Gate'\n\nexport service Api\nend 'Api'\n"
+	let original = "{before}{extensionText}{after}"
+	var program = GeneratedProgram.oneFile("let first = 1\n")
+	program.files.push(GeneratedFile.make("names/names.maxon", text: "export interface Namer\n\tfunction name() returns String\nend 'Namer'\n"))
+	program.files.push(GeneratedFile.make("shapes/shapes.maxon", text: "export type Meter\nend 'Meter'\n"))
+	program.files.push(GeneratedFile.make("svc/svc.maxon", text: original.clone()))
+	let states = editSequence(43, program: program, kind: RealEdit.declaration)
+	if states.count() != 2 then panic("expected one declaration edit")
+	let edited = states.get(1)
+	if edited.files.count() != program.files.count() then panic("a declaration draw changed the file list")
+	for (i, file) in program.files.enumerated() 'files'
+		let result = edited.files.get(i)
+		if file.path != result.path then panic("a declaration draw moved {file.path}")
+		if file.path == "svc/svc.maxon" 'service'
+			if file.text != original or result.text != "{before}{after}" then panic("wrong extension edit: {result.text}")
+		end 'service' else 'companion'
+			if result.text != file.text then panic("a declaration draw changed {file.path}")
+		end 'companion'
+	end 'files'
+end 'a declaration draw removes a whole extension and leaves the other files alone'
+
+test 'editor draws preserve UTF-8 and the final newline'
+	let tokens = tokensOf("é🍏")
+	if tokens.count() != 2 or tokens.get(0) != "é" or tokens.get(1) != "🍏" then panic("a token cuts a character")
+	let line = "\tanswer(\"é🍏\")  // hello"
+	let shortened = editSequence(1, program: GeneratedProgram.oneFile(line.clone()), kind: RealEdit.word)
+	if shortened.get(1).onlyText() != "\tans(\"é🍏\")  // hello" then panic("wrong partial word: {shortened.get(1).onlyText()}")
+	let body = "function f()\n{line}\n"
+	let opened = editSequence(1, program: GeneratedProgram.oneFile("{body}end 'f'\n"), kind: RealEdit.block)
+	if opened.get(1).onlyText() != body then panic("wrong open block: {opened.get(1).onlyText()}")
+	let dropped = editSequence(1, program: GeneratedProgram.oneFile("// keep\n{line}\n"), kind: RealEdit.line)
+	if dropped.get(1).onlyText() != "// keep\n" then panic("wrong line deletion: {dropped.get(1).onlyText()}")
+end 'editor draws preserve UTF-8 and the final newline'
+
+test 'every real edit changes the text deterministically even without a candidate'
+	for text in ["", "// comment\n", "let n = 1\n", "// comment\n\nlet n = 1"] as StringList 'texts'
+		let program = GeneratedProgram.oneFile(text.clone())
+		for kind in RealEdit.allCases 'kinds'
+			let states = editSequence(1, program: program, kind: kind)
+			let result = states.get(1).onlyText()
+			if result == text then panic("{kind.name} left '{text}' alone")
+			if result.endsWith("\n") != text.endsWith("\n") then panic("{kind.name} changed the final newline")
+			let replay = editSequence(1, program: program, kind: kind)
+			let steps = 2 if kind == RealEdit.mutation or kind == RealEdit.declaration else 5
+			if states.count() != steps or replay.count() != steps then panic("wrong length for {kind.name}")
+			for (i, state) in states.enumerated() 'steps'
+				if state.onlyText() != replay.get(i).onlyText() then panic("{kind.name} changed on replay")
+				if i > 0 and state.onlyText() == states.get(i - 1).onlyText() then panic("{kind.name} did nothing at {i}")
+			end 'steps'
+			if states.get(0).onlyText() != text then panic("wrong baseline for {kind.name}")
+			if steps == 5 and states.get(4).onlyText() != text then panic("failed to repair {kind.name}")
+		end 'kinds'
+	end 'texts'
+end 'every real edit changes the text deterministically even without a candidate'
+
+test 'repairing a closer leaves only the partial word below it'
+	let before = "end 'x'\n"
+	let after = "\tanswer(\"é🍏\")"
+	let short = "\tans(\"é🍏\")"
+	let source = "{before}{after}"
+	let states = editSequence(1, program: GeneratedProgram.oneFile(source.clone()), kind: RealEdit.block)
+	let expected = [source.clone(), after.clone(), short.clone(), "{before}{short}", source.clone()] as StringList
+	for (i, state) in states.enumerated() 'steps'
+		if state.onlyText() != expected.get(i) then panic("wrong text at {i}: {state.onlyText()}")
+	end 'steps'
+end 'repairing a closer leaves only the partial word below it'
+
+test 'a second damage prefers a sibling and survives the first repair'
+	let main = "function f()\nend 'f'\n"
+	let lib = "answer(\"é🍏\")\n"
+	let short = "ans(\"é🍏\")\n"
+	var program = GeneratedProgram.oneFile(main.clone())
+	program.files.push(GeneratedFile.make("lib/lib.maxon", text: lib.clone()))
+	let states = editSequence(1, program: program, kind: RealEdit.block)
+	for (i, state) in states.enumerated() 'steps'
+		let first = "function f()\n" if i == 1 or i == 2 else main.clone()
+		let second = short.clone() if i == 2 or i == 3 else lib.clone()
+		if state.files.count() != 2 or state.files.get(1).path != "lib/lib.maxon" then panic("lost the sibling")
+		if sourceAt(state, at: 0) != first or sourceAt(state, at: 1) != second then panic("wrong damage at {i}")
+	end 'steps'
+end 'a second damage prefers a sibling and survives the first repair'

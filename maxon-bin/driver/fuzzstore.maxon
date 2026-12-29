@@ -4,23 +4,16 @@
 // program of the edits alone: an edit of what a module of the library hides, which a program staged in it sees, is no edit of a
 // generated program, so none is drawn.
 
-// storedRoot is where a program checked by a store stands: at no place of the disk.
-let storedRoot = "<fuzz>"
-
 // generatedStore is a store of generated programs, which holds what it keeps to the places it may name (Options.holdsReads).
 function generatedStore(options FuzzOptions) returns CheckStore
-	var store = CheckStore.make(lsp.ProjectRoot.directory(storedRoot, settings: projectfile.Settings.undescribed()), options: options.base.blank(), gates: project.WorkGates.none())
+	var store = CheckStore.make(lsp.ProjectRoot.directory(generatedRoot, settings: projectfile.Settings.undescribed()), options: options.base.blank(), gates: project.WorkGates.none())
 	store.options.verifiesReads = true
 	return store
 end 'generatedStore'
 
 // checkedGenerated is what the store's check of files, as their version, tells: its findings and what their fixes write.
-function checkedGenerated(mutates store CheckStore, files fuzz.GeneratedFileList, version Count) returns String
-	var texts = project.SourceFileList.create(0)
-	for file in files 'files'
-		texts.push(project.SourceFile.make(FilePath.joinedSpelling(storedRoot, name: file.path), text: file.text.clone()))
-	end 'files'
-	let snapshot = checkedBy(store, files: project.SourceFiles.overDisk(texts), version: version)
+function checkedGenerated(mutates store CheckStore, files project.SourceFiles, version Count) returns String
+	let snapshot = checkedBy(store, files: files, version: version)
 	return "{joinErrors(snapshot.errors)}\n{writtenFixes(snapshot.errors)}"
 end 'checkedGenerated'
 
@@ -32,19 +25,84 @@ function judgeStoreChecks(options FuzzOptions, seed Count, split fuzz.GeneratedP
 	if seed mod storeCheckedSeeds != 2 then return
 	var store = generatedStore(options)
 	var version = 1 as Count
-	var kept = checkedGenerated(store, files: split.files, version: version)
-	var files = split.files.clone()
+	var files = project.SourceFiles.whole(generatedFiles(split))
+	var kept = checkedGenerated(store, files: files, version: version)
 	var made = ast.StringList.create(0)
 	for moved in fuzz.movedPrograms(seed, files: split.files) 'moves'
 		version = table.successor(version)
-		kept = checkedGenerated(store, files: moved.files, version: version)
-		files = moved.files.clone()
+		files = project.SourceFiles.whole(generatedFiles(fuzz.GeneratedProgram.make(moved.files.clone())))
+		kept = checkedGenerated(store, files: files, version: version)
 		made.push(moved.what.clone())
 	end 'moves'
 	var fresh = generatedStore(options)
 	let told = checkedGenerated(fresh, files: files, version: version)
 	if kept != told then faults.push("the language server's check of the {splitForm} after the moves {made.joined(separator: ", ")} tells\n{kept}\nwhere a check that keeps nothing tells\n{told}")
 end 'judgeStoreChecks'
+
+typealias EditorCheck = function(mutates CheckStore, project.SourceFiles, Count) returns frozen with lsp.Snapshot
+
+function sequenceDifference(options FuzzOptions, states fuzz.EditStates, checkEdit EditorCheck = checkedBy, source String = "") returns Option with StageFault
+	if states.isEmpty() then panic("fuzz: an editor sequence needs a baseline")
+	var store = generatedStore(options)
+	for (i, state) in states.enumerated() 'steps'
+		let version = table.successor(i as Count)
+		let files = project.SourceFiles.whole(generatedFiles(state))
+		let snapshot = checkEdit(store, files, version)
+		var fresh = generatedStore(options)
+		let expected = checkedBy(fresh, files: files, version: version)
+		let difference = snapshotDifference("step {version}", version: version, snapshot: snapshot, expected: expected, source: source)
+		if difference.isSome() then return difference
+	end 'steps'
+	return Option.none
+end 'sequenceDifference'
+
+function editorRefusal(what String, kept diag.ErrorList, fresh diag.ErrorList) returns Option with StageFault
+	var fault = errorFault(kept, strays: false, unplacedFaults: false)
+	if not fault.isSome() then fault = errorFault(fresh, strays: false, unplacedFaults: false)
+	if not fault.isSome() then return Option.none
+	let found = fault.unwrap()
+	return Option.some(StageFault.make(found.evidence.clone(), message: "{what}: {found.message}"))
+end 'editorRefusal'
+
+function snapshotDifference(what String, version Count, snapshot frozen with lsp.Snapshot, expected frozen with lsp.Snapshot, source String = "") returns Option with StageFault
+	let step = what.clone() if source.isEmpty() else "{what} of {source}"
+	let fault = editorRefusal(what, kept: snapshot.errors, fresh: expected.errors)
+	if fault.isSome() then return fault
+	if snapshot.version != version or expected.version != version then return Option.some(StageFault.make(FindingEvidence.editor(step.clone(), answer: "version"), message: "{what}: requested version {version}, store returned {snapshot.version}, fresh check returned {expected.version}"))
+	let got = formattedErrors(snapshot.errors)
+	let want = formattedErrors(expected.errors)
+	if got != want then return Option.some(StageFault.make(FindingEvidence.editor(step.clone(), answer: "diagnostics"), message: "{what}: the store reports\n{got}\nwhere a fresh check reports\n{want}"))
+	let gotFixes = writtenFixes(snapshot.errors)
+	let wantFixes = writtenFixes(expected.errors)
+	if gotFixes != wantFixes then return Option.some(StageFault.make(FindingEvidence.editor(step.clone(), answer: "fixes"), message: "{what}: the store fixes\n{gotFixes}\nwhere a fresh check fixes\n{wantFixes}"))
+	if refusesBuild(snapshot.errors) then return Option.none
+	let locals = localsText(snapshot)
+	let wanted = localsText(expected)
+	if locals != wanted then return Option.some(StageFault.make(FindingEvidence.editor(step.clone(), answer: "locals"), message: "{what}: the store holds the locals\n{locals}\nwhere a fresh check holds\n{wanted}"))
+	return Option.none
+end 'snapshotDifference'
+
+function formattedErrors(errs diag.ErrorList) returns String
+	var text = ByteArray.create(0)
+	for e in errs 'errors'
+		text.append(e.format().toByteArray())
+		text.append("\n".toByteArray())
+	end 'errors'
+	return String.from(text)
+end 'formattedErrors'
+
+// localsText are the locals of each of the program's modules, each with the name of its type as the server's answers read it: in no slot of
+// a module, so that a structural type is found in whichever slot tells of it first.
+function localsText(snapshot frozen with lsp.Snapshot) returns String
+	var lines = ast.StringList.create(0)
+	for m in 0 upto snapshot.project.moduleCount() 'modules'
+		if snapshot.project.moduleAt(m).tier.isLibrary then continue 'modules'
+		for local in snapshot.project.typingAt(m).locals 'locals'
+			lines.push("{snapshot.project.moduleAt(m).path}: {local.name} {ast.typeName(ast.TypeSlot.none(), reads: snapshot.project.types, t: local.ty)}")
+		end 'locals'
+	end 'modules'
+	return lines.joined(separator: "\n")
+end 'localsText'
 
 // checkedBy is the snapshot of a check of the store whose stop never ends, which reads the disk through a record of its own.
 function checkedBy(mutates store CheckStore, files project.SourceFiles, version Count) returns frozen with lsp.Snapshot

@@ -165,6 +165,7 @@ end 'RefusedProgram'
 // program after each of its edits, in the order they are made, and after the refused one, and in the splits, the brands and the foreign lane the other forms of it.
 type SeedPrograms
 	var program as fuzz.GeneratedProgram
+	var real = Option.none as Option with RealTrial
 	var twin as Option with fuzz.GeneratedProgram
 	var edits as EditedPrograms
 	var refused as Option with RefusedProgram
@@ -209,7 +210,7 @@ end 'SeedPrograms'
 typealias GeneratedPrograms = Array with fuzz.GeneratedProgram
 
 // seedPrograms is what the generator of the options' lane writes for the seed.
-function seedPrograms(options FuzzOptions, seed Count, library String) returns SeedPrograms
+function seedPrograms(options FuzzOptions, seed Count, library String, sources RealSources = RealSources.create(0)) returns SeedPrograms
 	return match options.lane 'lane'
 		standard gives standardPrograms(seed, library: library)
 		proofs gives SeedPrograms.alone(fuzz.generateProof(seed, library: library))
@@ -222,7 +223,7 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 		brands gives brandsPrograms(fuzz.generateBrands(seed, library: library))
 		joins gives SeedPrograms.alone(joinsGenerated(seed, library: library))
 		foreign gives foreignPrograms(fuzz.generateForeign(seed, library: library, system: foreignTarget().system))
-		mutants gives SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.generateMutants(seed, library: library).whole.clone()))
+		mutants gives mutantPrograms(options, seed: seed, library: library, sources: sources)
 		services or
 		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
 	end 'lane'
@@ -250,9 +251,9 @@ end 'standardPrograms'
 
 // writtenAndRecorded starts a worker's record with the seed, what the seeds before it came to and those it handed over, has
 // the lane's generator write its program and records that, before anything judges it.
-function writtenAndRecorded(options FuzzOptions, seed Count, library String, counted FuzzTally, handed fuzzwalk.SeedSet) returns SeedPrograms
+function writtenAndRecorded(options FuzzOptions, seed Count, library String, counted FuzzTally, handed fuzzwalk.SeedSet, sources RealSources = RealSources.create(0)) returns SeedPrograms
 	recordSeed(options.record, seed: seed, counted: counted, handed: handed)
-	let written = seedPrograms(options, seed: seed, library: library)
+	let written = seedPrograms(options, seed: seed, library: library, sources: sources)
 	keepPrograms(options.record, stem: recordedStem, programs: written.formPrograms())
 	return written
 end 'writtenAndRecorded'
@@ -416,7 +417,7 @@ enum FuzzLane
 			brands gives "seed<N>.maxon, or the directory seed<N>/ where its declarations are a module of their own, and as seed<N>-calmed what the lane checks with an `as` before each place of another brand"
 			joins gives "seed<N>.maxon, the smallest program of the orders that the lane told apart, or the program that its worker died on"
 			foreign gives "seed<N>.maxon, and as seed<N>-calmed what the lane runs, with a copy lent in each case that breaks the rule"
-			mutants gives "seed<N>.maxon, the program before the mutations, and seed<N>-variant<K>.maxon, its mutant K, of which the last failed"
+			mutants gives "seed<N>.maxon and seed<N>-variant<K>.maxon for synthetic programs, seed<N>-variant1/ with every file and edit for catalogue programs"
 			services or
 			scheduler panic("fuzz: the services and scheduler lanes keep no program of a seed")
 		end 'lane'
@@ -772,7 +773,11 @@ function ranFuzzCommand(args StringArray, given Options) returns ExitCode throws
 	end 'noLibrary'
 	let library = found.unwrap()
 	if options.dump 'dump'
-		print(seedListing(seedPrograms(options, seed: options.first, library: library).formPrograms(), numbers: false))
+		let written = seedPrograms(options, seed: options.first, library: library)
+		match written.real 'form'
+			some(trial) then print(trial.listing())
+			none then print(seedListing(written.formPrograms(), numbers: false))
+		end 'form'
 		return 0
 	end 'dump'
 	if options.lane == FuzzLane.services 'services'
@@ -1343,7 +1348,12 @@ function reportSeed(options FuzzOptions, seed Count, message String, whole bool,
 	keepPrograms(options.keep, stem: "seed{seed}", programs: programs)
 	let count = try table.successor(seed) - rerunFirst otherwise panic("fuzz: a rerun that starts past its seed")
 	let said = "seed {seed}: {message}\n{fuzzRerunNote(options, first: rerunFirst, count: count)}\n"
-	let report = "{said}{seedListing(listedPrograms(programs), numbers: true)}\n" if whole else said
+	var report = said
+	let trial = keepRecordedTrial(options, record: options.record, seed: seed, stem: "seed{seed}", message: message)
+	if whole 'listing'
+		let listing = trial.unwrap().listing() if trial.isSome() else seedListing(listedPrograms(programs), numbers: true)
+		report = "{report}{listing}\n"
+	end 'listing'
 	print(report)
 	return report
 end 'reportSeed'
@@ -1538,6 +1548,7 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 	if errs.count() > 0 then return report(errs)
 	let libraries = workerLibraries(options)
 	let builds = mutantBuilds(options, errs: errs)
+	let sources = realSources(options.base.home) if options.lane == FuzzLane.mutants else RealSources.create(0)
 	options.interpreter = InterpreterChecks.ofWorker(options.lane, given: options.base, found: found, errs: errs)
 	if errs.count() > 0 then return report(errs)
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
@@ -1552,7 +1563,7 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 			if from < last then print("{fuzzwalk.seedsLeftStart}{fuzzwalk.SeedSet.between(from, last: last - 1).text()}\n")
 			break 'seeds'
 		end 'spent'
-		let written = writtenAndRecorded(options, seed: seed, library: library, counted: tally, handed: handed)
+		let written = writtenAndRecorded(options, seed: seed, library: library, counted: tally, handed: handed, sources: sources)
 		var one = FuzzTally.ofSeed(tally.failures)
 		options.interpreter.startSeed(seed, count: options.count)
 		let firstPart = options.firstPart.clone() if seed == options.first else Option.none as Option with Count
@@ -1563,7 +1574,7 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 			stacks then try judgeStacks(options, seed: seed, shared: shared, tally: one)
 			brands then judgeBrands(options, seed: seed, library: library, libraries: libraries, tally: one)
 			joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
-			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, counted: tally, handed: handed, firstPart: firstPart, tally: one, builds: builds)
+			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, counted: tally, handed: handed, firstPart: firstPart, tally: one, builds: builds, real: written.real)
 			foreign then try judgeForeign(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
 			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if fuzz.coversModules(seed) else shared.clone(), whole: whole, tally: one)
 			standard or

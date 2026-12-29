@@ -35,9 +35,9 @@ let codeQuoteByte = 96 as Byte
 // numberMarkByte is `N`, which stands for a number in an identity.
 let numberMarkByte = 78 as Byte
 
-// A recorded finding is its identity, the name of its part and the two lines of a strayed one, and from foundMessageAt what
-// showed it.
-let foundMessageAt = 4 as Count
+let foundTrialAt = 4 as Count
+
+let foundMessageAt = 5 as Count
 
 // shownSeeds is how many seeds of a finding its report names.
 let shownSeeds = 20 as Count
@@ -50,15 +50,17 @@ union FindingEvidence
 	hiddenRefusal(code String)
 	unplacedError(code String)
 	strayToken(code String)
+	editor(step String, answer String)
 	formatterRefuses
 	formatterChanges
 
 	function isStray() returns bool
 		return match self 'evidence'
-			strayToken(_) gives true
-			death(_) gives false
-			hiddenRefusal(_) gives false
-			unplacedError(_) gives false
+			strayToken gives true
+			death or
+			hiddenRefusal or
+			unplacedError or
+			editor or
 			formatterRefuses or
 			formatterChanges gives false
 		end 'evidence'
@@ -75,6 +77,7 @@ function findingIdentity(consumes evidence FindingEvidence, runtimeCalls ast.Str
 		hiddenRefusal(code) gives "a hidden refusal, {code}"
 		unplacedError(code) gives "an error with no place in the source, {code}"
 		strayToken(code) gives "{code} beside the syntax error of a stray token"
+		editor(step, answer) gives "the editor and a fresh check disagree on {answer} at {step}"
 		formatterRefuses gives "the formatter refuses what it wrote"
 		formatterChanges gives "the formatter changes what it wrote"
 	end 'evidence'
@@ -295,10 +298,37 @@ type Finding
 	var message as String
 	var program as String
 	var strayed as Option with StrayedLine
+	var real as Option with RealTrial
 
-	static function make(consumes identity String, seed Count, part Count, consumes name String, consumes message String, consumes program String, consumes strayed Option with StrayedLine) returns Finding
-		return Finding{identity: identity, seed: seed, part: part, name: name, message: message, program: program, strayed: strayed}
+	static function make(consumes identity String, seed Count, part Count, consumes name String, consumes message String, consumes program String, consumes strayed Option with StrayedLine, consumes real Option with RealTrial = Option.none) returns Finding
+		return Finding{identity: identity, seed: seed, part: part, name: name, message: message, program: program, strayed: strayed, real: real}
 	end 'make'
+
+	function listing(candidate String) returns String
+		return match real 'source'
+			some(trial) gives trial.replacing(candidate).listing()
+			none gives numbered(candidate)
+		end 'source'
+	end 'listing'
+
+	function save(dir String, stem String, candidate String, related FindingGroups = FindingGroups.create(0))
+		if dir == "" then return
+		if real.isSome() 'project'
+			var messages = ast.StringList.create(0)
+			for group in related 'findings'
+				if group.first.seed == seed then messages.push(group.first.report())
+			end 'findings'
+			if related.isEmpty() then messages.push("Original finding before reduction\n{self.report()}")
+			keepRealTrial(dir, stem: stem, trial: real.clone().unwrap().replacing(candidate), message: messages.joined(separator: "\n"))
+		end 'project' else 'synthetic'
+			_ = forgotProgram(dir, stem: stem)
+			keepProgram(dir, stem: stem, program: fuzz.GeneratedProgram.oneFile(candidate.clone()))
+		end 'synthetic'
+	end 'save'
+
+	function report() returns String
+		return "{name}\n{identity}\n{message}\n"
+	end 'report'
 end 'Finding'
 
 // FindingGroup are the findings of one identity: the first of them, how many there are, and their seeds.
@@ -371,8 +401,7 @@ end 'Findings'
 // addFinding counts finding, and keeps the program of the first of its identity.
 function addFinding(keep String, consumes finding Finding, mutates findings Findings)
 	let stem = "seed{finding.seed}{variantMark}{MutantPart.numbered(finding.part).mutant}"
-	let program = fuzz.GeneratedProgram.oneFile(finding.program.clone())
-	if findings.add(finding) then keepProgram(keep, stem: stem, program: program)
+	if findings.add(finding.clone()) then finding.save(keep, stem: stem, candidate: finding.program, related: findings.groups)
 end 'addFinding'
 
 // foundInWorker says a finding that did not end its worker, and records it for the supervisor to count (takeFindings).
@@ -387,8 +416,10 @@ function recordFinding(record String, consumes finding Finding)
 	let stem = FilePath.joinedSpelling(FilePath.joinedSpelling(record, name: fuzzwalk.foundDirName), name: "{finding.seed}{fuzzwalk.findingNameMark}{finding.part}")
 	var strayed = "\n"
 	if finding.strayed.isSome() then strayed = finding.strayed.clone().unwrap().written()
+	var trial = ""
+	if finding.real.isSome() then trial = finding.real.clone().unwrap().written()
 	keepFile("{stem}.maxon", text: finding.program)
-	keepFile(stem, text: "{finding.identity}\n{finding.name}\n{strayed}\n{finding.message}")
+	keepFile(stem, text: "{finding.identity}\n{finding.name}\n{strayed}\n{trial}\n{finding.message}")
 end 'recordFinding'
 
 // FoundName is the name of the file of a finding that a worker recorded.
@@ -469,11 +500,13 @@ function recordedFindings(record String) returns FindingList
 		let label = lines.get(1).clone()
 		var line = Option.none as Option with StrayedLine
 		if lines.get(2) != "" then line = Option.some(StrayedLine.read(lines, at: 2))
+		var real = Option.none as Option with RealTrial
+		if lines.get(foundTrialAt) != "" then real = Option.some(RealTrial.read(lines.get(foundTrialAt)))
 		var message = lines.get(foundMessageAt).clone()
 		for i in table.successor(foundMessageAt) upto lines.count() 'message'
 			message = "{message}\n{lines.get(i)}"
 		end 'message'
-		read.push(Finding.make(identity, seed: name.seed, part: name.part, name: label, message: message, program: program.unwrap(), strayed: line))
+		read.push(Finding.make(identity, seed: name.seed, part: name.part, name: label, message: message, program: program.unwrap(), strayed: line, real: real))
 	end 'found'
 	return read
 end 'recordedFindings'
@@ -498,20 +531,29 @@ end 'failDeath'
 // given; confirmed is false for one that overran and was not run again.
 function deadMutant(options FuzzOptions, run WorkerRun, seed Count, part fuzzwalk.Part, before String, mutates tally FuzzTally, confirmed bool = true)
 	let at = MutantPart.numbered(part.number)
-	let kept = keptProgram(options.record, stem: "{recordedStem}{variantMark}{at.mutant}")
-	if not kept.isSome() then panic("fuzz: the record holds no program of the mutant {at.mutant} of seed {seed}")
+	var real = Option.none as Option with RealTrial
+	var program as String
+	if realDraw(seed).isSome() 'project'
+		let trial = recordedRealTrial(options.record)
+		program = trial.text()
+		real = Option.some(trial)
+	end 'project' else 'synthetic'
+		let kept = keptProgram(options.record, stem: "{recordedStem}{variantMark}{at.mutant}")
+		if not kept.isSome() then panic("fuzz: the record holds no program of the mutant {at.mutant} of seed {seed}")
+		program = kept.unwrap().onlyText()
+	end 'synthetic'
 	let stages = mutantStages()
-	let stage = (try stages.get(at.stage) otherwise panic("fuzz: a part with no stage")).label()
+	let stage = (try stages.get(at.stage) otherwise panic("fuzz: a part with no stage")).label(real: real.isSome())
 	var identity = findingIdentity(FindingEvidence.death(run.clone()), runtimeCalls: options.runtimeCalls, stage: stage)
 	if not confirmed then identity = "{unconfirmedHang}{stageMark}{stage}"
 	tally.findings.mutantEnded(seed, mutant: at.mutant)
 	var missed = ast.StringList.create(0)
-	for (s, stage) in mutantStages().enumerated() 'stages'
-		if s as Count > at.stage then missed.push(stage.label())
+	for (s, later) in stages.enumerated() 'stages'
+		if s as Count > at.stage then missed.push(later.label(real: real.isSome()))
 	end 'stages'
 	let rest = "" if missed.isEmpty() else "; this mutant was not given to {missed.joined(separator: ", ")}"
 	print("seed {seed}: {before}{part.name}: {identity}{rest}\n{fuzzRerunNote(options, first: seed, count: 1)}\n")
-	addFinding(options.keep, finding: Finding.make(identity.clone(), seed: seed, part: part.number, name: part.name.clone(), message: "{before}{run.death}", program: kept.clone().unwrap().onlyText().clone(), strayed: Option.none), findings: tally.findings)
+	addFinding(options.keep, finding: Finding.make(identity, seed: seed, part: part.number, name: part.name.clone(), message: "{before}{run.death}", program: program, strayed: Option.none, real: real), findings: tally.findings)
 end 'deadMutant'
 
 // failOverrun fails a seed that overran and is not run again, its record saying what it had in hand.
@@ -570,7 +612,7 @@ function listFindings(options FuzzOptions, findings Findings)
 		print("\nfinding {place}: {found.identity}\n")
 		let times = "once" if group.times == 1 else "{group.times} times"
 		print("  found {times}, in {seedsText(shown)}{unnamed}\n")
-		print("  first in seed {found.seed}, {found.name}: {found.message}\n{fuzzRerunNote(options, first: found.seed, count: 1)}\n{numbered(found.program)}\n")
+		print("  first in seed {found.seed}, {found.name}: {found.message}\n{fuzzRerunNote(options, first: found.seed, count: 1)}\n{found.listing(found.program)}\n")
 	end 'groups'
 end 'listFindings'
 
@@ -623,35 +665,31 @@ end 'candidateLimitMs'
 function reducedFinding(options FuzzOptions, finding Finding, stem String, findings Findings, directory String, budgetMs Count, workers W) uses W where W implements ReducerWorkers
 	let at = MutantPart.numbered(finding.part)
 	let stage = mutantStage(at.stage)
-	let trial = mutantTrialText(at.stage, strayed: finding.strayed.clone())
+	let trial = mutantTrialText(at.stage, strayed: finding.strayed.clone(), real: finding.real.clone())
 	let candidateMs = candidateLimitMs(finding.identity)
-	let job = ReductionJob.make(finding.program.clone(), identity: finding.identity.clone(), trial: trial.clone(), candidateMs: candidateMs, reduces: true, stage: stage.label())
+	let job = ReductionJob.make(finding.program.clone(), identity: finding.identity.clone(), trial: trial, candidateMs: candidateMs, reduces: true, stage: stage.label(real: finding.real.isSome()))
 	let reduced = reducedProgram(options, job: job, directory: directory, budgetMs: budgetMs, workers: workers)
 	noteBrokenReduction(options, ending: reduced.ending.clone())
-	// The formatter is what fails a finding of its own stage.
-	let writable = match stage 'stage'
-		formats gives false
-		lints gives true
-		emits(_) gives true
-	end 'stage'
+	let writable = not finding.real.isSome() and stage.compileTier().isSome()
 	var written = WrittenResult.of(reduced.text.clone(), note: "")
 	var others = reduced.others.clone()
 	if reduced.ending.isFinished() and writable 'format'
 		written = formattedResult(options, reduced: reduced, job: job, directory: directory, budgetMs: budgetMs, workers: workers, others: others)
 	end 'format'
 	let counts = "{reduced.tries} candidates tried, {reduced.kept} of them showing the finding"
+	let listing = finding.listing(written.text)
 	match consumes reduced.ending.clone() 'ending'
-		finished then print("  reduced in {secondsOf(reduced.tookMs)} s, {counts}:\n{numbered(written.text)}\n{written.note}")
-		outOfTime then print("  unfinished after {secondsOf(reduced.tookMs)} s, {counts}: the time of its reduction is spent, and the smallest text so far is\n{numbered(written.text)}\n")
-		cutShort(why) then print("  unfinished after {secondsOf(reduced.tookMs)} s, {counts}: {why}, and the smallest text so far is\n{numbered(written.text)}\n")
+		finished then print("  reduced in {secondsOf(reduced.tookMs)} s, {counts}:\n{listing}\n{written.note}")
+		outOfTime then print("  unfinished after {secondsOf(reduced.tookMs)} s, {counts}: the time of its reduction is spent, and the smallest text so far is\n{listing}\n")
+		cutShort(why) then print("  unfinished after {secondsOf(reduced.tookMs)} s, {counts}: {why}, and the smallest text so far is\n{listing}\n")
 		notShown then print("  not reduced: a worker that holds the build of its stage alone does not show it on the program\n")
 		failed(why) then print("  not reduced: {why}\n")
 	end 'ending'
-	if reduced.ending.holdsFinding() then keepProgram(options.keep, stem: stem, program: fuzz.GeneratedProgram.oneFile(written.text.clone()))
+	if reduced.ending.holdsFinding() then finding.save(options.keep, stem: stem, candidate: written.text)
 	for other in others.ranked() 'others'
 		let known = ", which the run found too" if findings.holds(other.first.identity) else ""
 		if known == "" then recordFault(options.record, why: "fuzz: another finding seen while reducing: {other.first.identity}")
-		print("  another finding seen while reducing{known}: {other.first.identity}\n{numbered(other.first.program)}\n")
+		print("  another finding seen while reducing{known}: {other.first.identity}\n{finding.listing(other.first.program)}\n")
 	end 'others'
 end 'reducedFinding'
 

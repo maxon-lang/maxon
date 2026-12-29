@@ -148,14 +148,8 @@ type EditSequence
 		let snapshot = self.checkTexts()
 		var fresh = editStore(process, home: home, tier: tier)
 		let expected = checkedBy(fresh, files: project.SourceFiles.overDisk(files.clone()), version: version)
-		if snapshot.version != version then panic("{what}: the snapshot is of version {snapshot.version}, not {version}")
-		let got = formattedErrors(snapshot.errors)
-		let want = formattedErrors(expected.errors)
-		if got != want then panic("{what}: the store reports\n{got}\nwhere a fresh check reports\n{want}")
-		let gotFixes = writtenFixes(snapshot.errors)
-		let wantFixes = writtenFixes(expected.errors)
-		if gotFixes != wantFixes then panic("{what}: the store fixes\n{gotFixes}\nwhere a fresh check fixes\n{wantFixes}")
-		if not refusesBuild(snapshot.errors) and localsText(snapshot) != localsText(expected) then panic("{what}: the store holds the locals\n{localsText(snapshot)}\nwhere a fresh check holds\n{localsText(expected)}")
+		let difference = snapshotDifference(what, version: version, snapshot: snapshot, expected: expected)
+		if difference.isSome() then panic("{difference.unwrap().message}")
 		return snapshot
 	end 'checkedAsFresh'
 
@@ -247,27 +241,6 @@ function recordedCheck(mutates store CheckStore, consumes files project.SourceFi
 	records.stop()
 	return answer
 end 'recordedCheck'
-
-function formattedErrors(errs diag.ErrorList) returns String
-	var text = ""
-	for e in errs 'errors'
-		text = "{text}{e.format()}\n"
-	end 'errors'
-	return text
-end 'formattedErrors'
-
-// localsText are the locals of each of the program's modules, each with the name of its type as the server's answers read it: in no slot of
-// a module, so that a structural type is found in whichever slot tells of it first.
-function localsText(snapshot frozen with lsp.Snapshot) returns String
-	var lines = ast.StringList.create(0)
-	for m in 0 upto snapshot.project.moduleCount() 'modules'
-		if snapshot.project.moduleAt(m).tier.isLibrary then continue 'modules'
-		for local in snapshot.project.typingAt(m).locals 'locals'
-			lines.push("{snapshot.project.moduleAt(m).path}: {local.name} {ast.typeName(ast.TypeSlot.none(), reads: snapshot.project.types, t: local.ty)}")
-		end 'locals'
-	end 'modules'
-	return lines.joined(separator: "\n")
-end 'localsText'
 
 // programModules are the paths of the program's modules that the store checked for the snapshot, the library's left out.
 function programModules(snapshot frozen with lsp.Snapshot) returns String

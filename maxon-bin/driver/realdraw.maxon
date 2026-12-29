@@ -1,0 +1,68 @@
+let projectTrialMark = "project "
+
+type ProjectReduction
+	var options as FuzzOptions
+	var trial as RealTrial
+
+	static function make(options FuzzOptions, consumes trial RealTrial) returns ProjectReduction
+		return ProjectReduction{options: options.clone(), trial: trial}
+	end 'make'
+end 'ProjectReduction'
+
+let mutantCycle = 100 as Count
+
+let syntheticShare = 24 as Count
+
+let mutationThrough = 69 as Count
+
+let declarationThrough = 97 as Count
+
+type RealDraw
+	var kind as fuzz.RealEdit
+	var ordinal as Count
+
+	static function of(kind fuzz.RealEdit, cycle Count, within Count, after Count, through Count) returns RealDraw
+		let ordinal = try cycle * (through - after) + (within - after) otherwise panic("fuzz: a draw outside its share")
+		return RealDraw{kind: kind, ordinal: ordinal}
+	end 'of'
+
+	function trial(sources RealSources) returns RealTrial
+		let index = try table.predecessor(ordinal) mod sources.count() otherwise panic("fuzz: empty catalogue")
+		let source = table.itemAt(sources, at: index)
+		let states = fuzz.editSequence(ordinal, program: source.program, kind: kind)
+		let editor = kind != fuzz.RealEdit.mutation and kind != fuzz.RealEdit.declaration
+		return RealTrial.make("{source.name}, {kind.name} draw {ordinal}", editor: editor, states: states)
+	end 'trial'
+end 'RealDraw'
+
+// Each kind walks the catalogue independently so a common divisor of a share and the catalogue size skips no source.
+function realDraw(seed Count) returns Option with RealDraw
+	if seed == 0 then return Option.none
+	let index = seed - 1
+	let within = table.successor(index mod mutantCycle)
+	if within <= syntheticShare then return Option.none
+	let cycle = index / mutantCycle
+	if within <= mutationThrough then return Option.some(RealDraw.of(fuzz.RealEdit.mutation, cycle: cycle, within: within, after: syntheticShare, through: mutationThrough))
+	if within <= declarationThrough then return Option.some(RealDraw.of(fuzz.RealEdit.declaration, cycle: cycle, within: within, after: mutationThrough, through: declarationThrough))
+	let kind = fuzz.RealEdit.line if within == mutantCycle else (fuzz.RealEdit.word if within == declarationThrough + 1 else fuzz.RealEdit.block)
+	return Option.some(RealDraw.of(kind, cycle: cycle, within: 1, after: 0, through: 1))
+end 'realDraw'
+
+function mutantPrograms(options FuzzOptions, seed Count, library String, sources RealSources) returns SeedPrograms
+	let draw = realDraw(seed)
+	if not draw.isSome() then return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.generateMutants(seed, library: library).whole.clone()))
+	let picked = draw.unwrap()
+	let trial = picked.trial(realSources(options.base.home)) if sources.isEmpty() else picked.trial(sources)
+	var written = SeedPrograms.alone(table.itemAt(trial.states, at: 0).clone())
+	written.real = Option.some(trial)
+	return written
+end 'mutantPrograms'
+
+function realOutcome(options FuzzOptions, stage MutantStage, build SharedRuntime, trial RealTrial) returns StageOutcome
+	let tier = stage.compileTier()
+	if not tier.isSome() 'editor'
+		return StageOutcome.make(false, fault: sequenceDifference(options, states: trial.states, source: trial.name))
+	end 'editor'
+	let errs = builtErrors(build, program: trial.primary(), tier: tier.unwrap())
+	return StageOutcome.make(refusesProgram(errs), fault: errorFault(errs, strays: false, unplacedFaults: true))
+end 'realOutcome'

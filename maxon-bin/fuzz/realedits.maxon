@@ -1,0 +1,169 @@
+export enum RealEdit
+	mutation
+	declaration
+	word
+	block
+	line
+end 'RealEdit'
+
+function dropDeclaration(mutates m Mutator) returns bool
+	var spans = StatementSpans.create(0)
+	for node in pairedNodes(m.lines) 'nodes'
+		if node.trivia or m.lineAt(node.head).depth != 0 then continue 'nodes'
+		let tokens = m.tokensAt(node.head)
+		let head = wordAt(tokens, at: headAt(tokens))
+		if head == directiveMark then continue 'nodes'
+		if node.closers.isEmpty() and head != kwTypealias and head != kwLet then continue 'nodes'
+		var past = table.successor(lastOf(m.lines, node: node))
+		if past < m.lines.count() and m.lineAt(past).text.isEmpty() then past = table.successor(past)
+		spans.push(StatementSpan.make(node.head, past: past))
+	end 'nodes'
+	if spans.isEmpty() then return false
+	let span = chosen(m.rng, from: spans)
+	var kept = ProgramLines.create(0)
+	for (i, line) in m.lines.enumerated() 'lines'
+		if i < span.first or i >= span.past then kept.push(line.clone())
+	end 'lines'
+	m.lines = kept
+	return true
+end 'dropDeclaration'
+
+function unfinishedWords(tokens StringList) returns project.CountList
+	return placesOf(tokens, wanted: function(token String) gives isName(token) and wordOf(token).byteLength() > 1)
+end 'unfinishedWords'
+
+export typealias EditStates = Array with GeneratedProgram
+
+function sourceAt(program GeneratedProgram, at Count) returns borrowed String
+	return (try program.files.get(at) otherwise panic("fuzz: a draw past the files")).text
+end 'sourceAt'
+
+function replacingSource(program GeneratedProgram, at Count, consumes text String) returns GeneratedProgram
+	var edited = program.clone()
+	let path = (try program.files.get(at) otherwise panic("fuzz: a draw past the files")).path.clone()
+	try edited.files.set(at, value: GeneratedFile.make(path, text: text)) otherwise panic("fuzz: missing file in clone")
+	return edited
+end 'replacingSource'
+
+union EditorChange
+	shortened(at Count, text String)
+	deleted(at Count)
+	started(text String)
+
+	function touches(line Count) returns bool
+		return match self 'change'
+			shortened(at, _) gives line == at
+			deleted(at) gives line == at
+			started(_) gives false
+		end 'change'
+	end 'touches'
+
+	function applied(mutates m Mutator, program GeneratedProgram, file Count) returns GeneratedProgram
+		let original = sourceAt(program, at: file)
+		m.lines = programLinesOf(original)
+		m.terminated = original.endsWith("\n")
+		match self 'change'
+			shortened(at, text) then m.put(at, depth: m.lineAt(at).depth, text: text.clone())
+			deleted(at) then _ = try m.lines.remove(at) otherwise panic("fuzz: deletion past the last line")
+			started(text) then return replacingSource(program, at: file, text: "{text}{original}")
+		end 'change'
+		return replacingSource(program, at: file, text: m.text())
+	end 'applied'
+end 'EditorChange'
+
+function shortenWord(mutates m Mutator, at Count) returns EditorChange
+	var tokens = m.tokensAt(at)
+	let index = chosen(m.rng, from: unfinishedWords(tokens))
+	let word = wordAt(tokens, at: index)
+	// isName accepts only ASCII word tokens. Keep the spaces and the surrounding UTF-8 text byte for byte.
+	respell(tokens, at: index, word: word.sliceBytes(0, endPos: word.byteLength() / 2))
+	return EditorChange.shortened(at, text: tokens.joined(separator: ""))
+end 'shortenWord'
+
+function editorDraw(mutates m Mutator, kind RealEdit) returns Option with EditorChange
+	let drawn = match kind 'edit'
+		word gives m.drawn(function(line ProgramLine) gives not unfinishedWords(tokensOf(line.text)).isEmpty())
+		block gives m.drawn(function(line ProgramLine) gives wordAt(tokensOf(line.text), at: 0) == kwEnd)
+		line gives m.filled()
+		mutation or
+		declaration panic("fuzz: {kind.name} isn't an editor draw")
+	end 'edit'
+	if not drawn.isSome() then return Option.none
+	let at = drawn.unwrap()
+	if kind == RealEdit.word then return Option.some(shortenWord(m, at: at))
+	return Option.some(EditorChange.deleted(at))
+end 'editorDraw'
+
+function editorStates(mutates m Mutator, program GeneratedProgram, file Count, first EditorChange) returns EditStates
+	let damaged = first.applied(m, program: program, file: file)
+	let next = table.successor(file)
+	let other = next if next < program.files.count() else 0
+	m.lines = programLinesOf(sourceAt(program, at: other))
+	var places = project.CountList.create(0)
+	for (i, line) in m.lines.enumerated() 'lines'
+		if other == file and first.touches(i as Count) then continue 'lines'
+		if not unfinishedWords(tokensOf(line.text)).isEmpty() then places.push(i as Count)
+	end 'lines'
+	var both as GeneratedProgram
+	var remaining as GeneratedProgram
+	if places.isEmpty() 'typing'
+		let second = EditorChange.started("{kwLet} value = ")
+		both = second.applied(m, program: damaged, file: other)
+		remaining = second.applied(m, program: program, file: other)
+	end 'typing' else 'word'
+		let index = chosen(m.rng, from: places)
+		let second = shortenWord(m, at: index)
+		remaining = second.applied(m, program: program, file: other)
+		// Both draws use original line numbers. Shorten before deleting a line above the word.
+		both = first.applied(m, program: remaining, file: file)
+	end 'word'
+	return [program.clone(), damaged, both, remaining, program.clone()]
+end 'editorStates'
+
+function editedMutation(mutates m Mutator, program GeneratedProgram, first Count, kind RealEdit) returns GeneratedProgram
+	let count = program.files.count()
+	for edit in [kind, RealEdit.line] 'edits'
+		for offset in 0 upto count 'files'
+			let at = wrapAdd(first, b: offset) mod count
+			let text = sourceAt(program, at: at)
+			m.lines = programLinesOf(text)
+			m.terminated = text.endsWith("\n")
+			let made = match edit 'edit'
+				mutation gives m.drawEdit()
+				declaration gives dropDeclaration(m)
+				line gives m.edit(MutantEdit.dropLine)
+				word or
+				block panic("fuzz: {edit.name} needs an editor sequence")
+			end 'edit'
+			if not made then continue 'files'
+			let result = m.text()
+			if result != text then return replacingSource(program, at: at, text: result)
+		end 'files'
+	end 'edits'
+	return replacingSource(program, at: first, text: "{kwLet} {sourceAt(program, at: first)}")
+end 'editedMutation'
+
+export function editSequence(seed Count, program GeneratedProgram, kind RealEdit) returns EditStates
+	let count = program.files.count()
+	if count == 0 then panic("fuzz: no file to edit")
+	var m = Mutator.new(Rand.new(seed), lines: ProgramLines.create(0))
+	let first = m.rng.pick(count)
+	if kind == RealEdit.mutation or kind == RealEdit.declaration 'mutation'
+		return [program.clone(), editedMutation(m, program: program, first: first, kind: kind)]
+	end 'mutation'
+	for offset in 0 upto count 'files'
+		let at = wrapAdd(first, b: offset) mod count
+		m.lines = programLinesOf(sourceAt(program, at: at))
+		let drawn = editorDraw(m, kind: kind)
+		if drawn.isSome() then return editorStates(m, program: program, file: at, first: drawn.unwrap())
+	end 'files'
+	// Even empty files admit an unfinished declaration.
+	let prefix = match kind 'typing'
+		word gives "fu "
+		block gives "{kwFunction} pending()" if sourceAt(program, at: first).isEmpty() else "{kwFunction} pending()\n"
+		line gives "{kwLet} "
+		mutation or
+		declaration panic("fuzz: {kind.name} isn't an editor draw")
+	end 'typing'
+	return editorStates(m, program: program, file: first, first: EditorChange.started(prefix))
+end 'editSequence'

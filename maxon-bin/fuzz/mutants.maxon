@@ -143,6 +143,15 @@ end 'ProgramLine'
 
 typealias ProgramLines = Array with ProgramLine
 
+function programLinesOf(text String) returns ProgramLines
+	var lines = ProgramLines.create(0)
+	for line in text.split("\n") 'lines'
+		lines.push(ProgramLine.read(line))
+	end 'lines'
+	if text.endsWith("\n") or text.isEmpty() then _ = try lines.pop() otherwise panic("fuzz: split gave no lines")
+	return lines
+end 'programLinesOf'
+
 typealias LineTest = function(ProgramLine) returns bool
 
 let tabByte = 9 as Byte
@@ -226,7 +235,8 @@ function tokenEnd(text String, from Count, mutates braces project.CountList) ret
 	while at < n and isWordByte(text.byteAt(at)) 'word'
 		at = table.successor(at)
 	end 'word'
-	return table.successor(from) if at == from else at
+	if at > from then return at
+	return try from + (utf8ByteLengthAt(text, pos: from as BytePos) as Count) otherwise panic("fuzz: a token past memory")
 end 'tokenEnd'
 
 // stringEnd is past the text of a string from from: past its closing quote, or past the brace that opens an interpolation.
@@ -504,12 +514,13 @@ export type MutantProgram
 end 'MutantProgram'
 
 type Mutator
+	var terminated as bool
 	var rng as Rand
 	var lines as ProgramLines
 	var changed as StringList
 
 	static function new(consumes rng Rand, consumes lines ProgramLines) returns Mutator
-		return Mutator{rng: rng, lines: lines, changed: StringList.create(0)}
+		return Mutator{terminated: true, rng: rng, lines: lines, changed: StringList.create(0)}
 	end 'new'
 
 	function lineAt(at Count) returns borrowed ProgramLine
@@ -1059,8 +1070,17 @@ type Mutator
 		for line in lines 'lines'
 			out.push(line.written())
 		end 'lines'
-		return "{out.joined(separator: "\n")}\n"
+		let text = out.joined(separator: "\n")
+		return "{text}\n" if terminated else trimTrailingNewlines(text).clone()
 	end 'text'
+
+	function drawEdit(mutates self) returns bool
+		for _ in 0 upto redraws 'draws'
+			let kind = chosen(rng, from: MutantEdit.allCases)
+			if self.edit(kind) then return true
+		end 'draws'
+		return false
+	end 'drawEdit'
 end 'Mutator'
 
 // isNumber is whether a word is a number written as one, which starts with a digit.
@@ -1102,10 +1122,7 @@ end 'strayed'
 function mutated(consumes rng Rand, consumes lines ProgramLines) returns Mutant
 	var m = Mutator.new(rng, lines: lines)
 	for _ in 0 upto m.rng.atLeast(1, extra: mutantExtraEdits) 'edits'
-		for _ in 0 upto redraws 'draws'
-			let kind = chosen(m.rng, from: MutantEdit.allCases)
-			if m.edit(kind) then break 'draws'
-		end 'draws'
+		_ = m.drawEdit()
 	end 'edits'
 	return Mutant.make(m.text(), changed: m.changed.joined(separator: ", "), strays: false)
 end 'mutated'
@@ -1160,10 +1177,7 @@ export function generateMutants(seed Count, library String) returns MutantProgra
 		try taken.set(rng.pick(taken.count()), value: part) otherwise panic("fuzz: past the parts of a program")
 	end 'unsound'
 	let whole = parts.program(taken)
-	var lines = ProgramLines.create(0)
-	for line in trimTrailingNewlines(whole).split("\n") 'lines'
-		lines.push(ProgramLine.read(line))
-	end 'lines'
+	let lines = programLinesOf(trimTrailingNewlines(whole))
 	var mutants = Mutants.create(0)
 	for _ in 0 upto mutantsOfSeed 'mutants'
 		let drawn = Rand.new(rng.int31())

@@ -1,0 +1,92 @@
+type RealSource
+	var name as String
+	var program as fuzz.GeneratedProgram
+
+	static function make(consumes name String, consumes program fuzz.GeneratedProgram) returns RealSource
+		return RealSource{name: name, program: program}
+	end 'make'
+
+	static function read(root String, row String) returns RealSource
+		let cells = row.split("\t")
+		if cells.count() == 0 then panic("fuzz: empty source row")
+		let name = cells.get(0)
+		return RealSource.make(name.clone(), program: catalogueProgram(root, name: name, cells: cells))
+	end 'read'
+end 'RealSource'
+
+typealias RealSources = Array with RealSource
+
+let mutantCatalogue = "mutantsources.tsv"
+
+function realSources(home ast.Home) returns RealSources
+	let root = match home.compiler 'checkout'
+		some(dir) gives project.parentDir(dir)
+		none panic("fuzz: {mutantCatalogue} needs a checkout")
+	end 'checkout'
+	let catalogue = match consumes libraryText(home, name: mutantCatalogue) 'read'
+		some(text) gives text
+		none panic("fuzz: cannot read {mutantCatalogue}")
+	end 'read'
+	var sources = RealSources.create(0)
+	for row in catalogue.lines() 'rows'
+		if row.isEmpty() or row.startsWith("#") then continue 'rows'
+		sources.push(RealSource.read(root, row: row))
+	end 'rows'
+	if sources.isEmpty() then panic("fuzz: empty {mutantCatalogue}")
+	return sources
+end 'realSources'
+
+function catalogueProgram(root String, name String, cells StringArray) returns fuzz.GeneratedProgram
+	if name.startsWith("tests/modules/") 'project'
+		if cells.count() == 1 then panic("fuzz: {name} lists no companion files")
+		var files = fuzz.GeneratedFileList.create(0)
+		for i in 0 upto cells.count() 'files'
+			let path = mainFileName.clone() if i == 0 else cells.get(i).clone()
+			let text = corpusSourceText(root, name: "{name}/{path}")
+			files.push(fuzz.GeneratedFile.make(path, text: text))
+		end 'files'
+		return fuzz.GeneratedProgram.make(files)
+	end 'project'
+	if cells.count() != 1 then panic("fuzz: unexpected companion files for {name}")
+	if name.startsWith("specs/") then return catalogueSpec(root, key: name)
+	if name.startsWith("tests/run/") or name.startsWith("tests/check/") 'single'
+		return fuzz.GeneratedProgram.oneFile(corpusSourceText(root, name: name))
+	end 'single'
+	panic("fuzz: unknown source in {mutantCatalogue}: {name}")
+end 'catalogueProgram'
+
+function corpusSourceText(root String, name String) returns String
+	let path = FilePath.joinedSpelling(root, name: FilePath.fromSlash(name))
+	let text = readText(path)
+	if project.namesSupportFile(text) then panic("fuzz: {name} depends on corpus support")
+	return withoutCarriageReturns(text, loneToo: true)
+end 'corpusSourceText'
+
+function catalogueSpec(root String, key String) returns fuzz.GeneratedProgram
+	let path = FilePath.joinedSpelling(root, name: FilePath.fromSlash(keyFile(key)))
+	let name = keyTest(key)
+	let text = withoutCarriageReturns(readText(path), loneToo: true)
+	let spec = match consumes LoadedSpec.fromText(path, display: ast.lastComponent(path), text: text, grantsStaging: true) 'parsed'
+		loaded(file) gives file
+		refused(reason) panic("fuzz: {reason}")
+	end 'parsed'
+	for test in spec.tests 'tests'
+		if test.name != name then continue 'tests'
+		if not test.hasSource or vectorsOf(test).isSome() or stagedInLibrary(test) then panic("fuzz: {key} needs the spec runner")
+		let program = CaseProgram.of(test, text: spec.text, declaration: Option.none)
+		if not stagedSections(program.source).isEmpty() then panic("fuzz: {key} stages files")
+		if program.sections.isEmpty() then return fuzz.GeneratedProgram.oneFile(program.source.clone())
+		let held = program.files()
+		if held.count() != program.sections.count() then panic("fuzz: {key} has extra files")
+		var files = fuzz.GeneratedFileList.create(0)
+		for main in [true, false] 'order'
+			for i in 0 upto held.count() 'files'
+				if (program.sections.get(i).name == mainFileName) != main then continue 'files'
+				files.push(fuzz.GeneratedFile.make(program.sections.get(i).name.clone(), text: held.get(i).text.clone()))
+			end 'files'
+		end 'order'
+		if files.count() == 0 or files.get(0).path != mainFileName then panic("fuzz: {key} lacks {mainFileName}")
+		return fuzz.GeneratedProgram.make(files)
+	end 'tests'
+	panic("fuzz: missing case {key}")
+end 'catalogueSpec'
