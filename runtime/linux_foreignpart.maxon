@@ -1,0 +1,74 @@
+// What Linux does of a foreign type's part (foreignpart.maxon). The program and its other roles have no part in their address space: the entry
+// unmaps them all. The system's loader maps every part in a worker, which unmaps those of other types. The part's code is executable from
+// the file and only one of its segments ever changes its protection, so that it opens where the system makes no page executable
+// (PR_SET_MDWE).
+
+#if os(Linux)
+	// otherPartsClosed does its work once, as the worker is asked for its part or, in one of a type without a part, for the first thing but a
+	// library: a page that it unmapped may have been mapped again since, by a library.
+	function otherPartsClosed(kept Count)
+		let unmapped = __Raw.foreignPartsUnmappedAddress()
+		if wordAt(unmapped, offset: 0) != 0 then return
+		if partsClosedBut(kept) != 0 then servedRefused(foreignEndingSystemRefused)
+		__Raw.storeWord(unmapped, offset: 0, value: 1)
+	end 'otherPartsClosed'
+
+	function segmentClosed(table Count, segment Count) returns Count
+		return osErrorOf(unmapBlock(segmentStart(table, segment: segment), bytes: segmentBytes(table, segment: segment)))
+	end 'segmentClosed'
+
+	function segmentProtected(table Count, segment Count, protection Count) returns Count
+		return osErrorOf(__Raw.syscall3(linuxSysMprotect, arg1: segmentStart(table, segment: segment), arg2: segmentBytes(table, segment: segment), arg3: protection))
+	end 'segmentProtected'
+
+	function segmentRefused(served Count, serving Count, segment Count, error Count) returns bool
+		return partNotStarted(served, serving: serving, error: error, refused: "Linux refused to open the constants of its static libraries")
+	end 'segmentRefused'
+
+	// The part's data is writable from the file on.
+	function partOpened(served Count, serving Count, table Count) returns bool
+		return segmentOpened(served, serving: serving, table: table, segment: partAddressedConstants, protection: linuxProtReadWrite)
+	end 'partOpened'
+
+	function partSealed(served Count, serving Count, table Count) returns bool
+		return segmentOpened(served, serving: serving, table: table, segment: partAddressedConstants, protection: linuxProtRead)
+	end 'partSealed'
+
+	// partLibraryIn tells the loader's own text, which names the file: the loader of glibc leaves no errno.
+	function partLibraryIn(served Count, serving Count, name Count) returns Count
+		let library = libraryLoaded(served, name: name)
+		if library != 0 then return library
+		let reason = loaderReason(served)
+		partRefused(served, serving: serving, status: foreignNotStarted, error: 0, text: reason, length: 0 if reason == 0 else terminatedLength(reason))
+		return 0
+	end 'partLibraryIn'
+
+	// isPartNameUsable asks nothing: the link refuses a direct use of a name of a dynamic library that is no call.
+	function isPartNameUsable(address Count, flags Count) returns bool
+		return true
+	end 'isPartNameUsable'
+
+	// partStarted has the part's own routine run the initializers and register the terminators with C, which runs them in its exit. The routine
+	// takes the address of a pair of words for each of the four lists, in the order here, and gives an int.
+	function partStarted(served Count, serving Count, table Count) returns bool
+		let base = partBase(table)
+		let lists = __Raw.frameBuffer(startListsBytes)
+		startListStored(lists, index: 0, table: table, base: base, range: partTableInitializersOffset)
+		startListStored(lists, index: 1, table: table, base: base, range: partTableReversedInitializersOffset)
+		startListStored(lists, index: 2, table: table, base: base, range: partTableTerminatorsOffset)
+		startListStored(lists, index: 3, table: table, base: base, range: partTableForwardTerminatorsOffset)
+		// The stub of pthread_key_create passes addresses and gives an int.
+		let answer = roleCalled(served, kind: workerImportPthreadKeyCreate, address: partPlace(table, base: base, offset: partTableStartRoutineOffset), first: lists, second: 0)
+		return answer == 0 or partNotStarted(served, serving: serving, error: 0, refused: "C refused to register the terminators of its static libraries")
+	end 'partStarted'
+
+	let startListBytes = 2 * wordBytes
+
+	let startListsBytes = 4 * startListBytes
+
+	function startListStored(lists Count, index Count, table Count, base Count, range Count)
+		let list = fieldAt(lists, offset: servedEntries(index, each: startListBytes))
+		__Raw.storeWord(list, offset: 0, value: partPlace(table, base: base, offset: range))
+		__Raw.storeWord(list, offset: wordBytes, value: wordAt(table, offset: __Raw.wrappingAdd(range, right: wordBytes)))
+	end 'startListStored'
+#endif

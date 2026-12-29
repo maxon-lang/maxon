@@ -1,0 +1,252 @@
+// The part of a foreign type that its static libraries make, as the type's worker opens it in its own process: the image holds it, and the
+// table that the link writes beside the program's constants says what is where (the partTable rows of abi.tsv). No system owns this file.
+//
+// What a system does is in its own file (windows_foreignpart.maxon, linux_foreignpart.maxon), which defines:
+//   - segmentProtected, which gives the pages of a segment a protection, and segmentClosed, which takes them from the process: each gives 0
+//     or the system's error;
+//   - segmentRefused, which tells of a protection that the system refused (partNotStarted);
+//   - partOpened, by which what the open writes becomes writable, and partSealed, after which the part can run and its constants not change;
+//   - otherPartsClosed, after which no part but one is to be reached in this process;
+//   - partLibraryIn, a library of the system's by its name, or 0, having told why, and isPartNameUsable, whether an address found in a library
+//     of the type's own is of what the part takes it for;
+//   - partStarted, which runs the part's initializers.
+//
+// Only a program that opens a type with a static library has this code (ir.linkOptions). What it says is refused it says in the reply to the
+// program's request, whose `open` then fails; a fault or an end of the C code that it starts is the worker's own.
+
+#if os(Windows) or os(Linux)
+	// A segment of a table is two words, its place and its size, in the order of the table: code, constants, constants that hold addresses, data.
+	let partSegmentBytes = 2 * wordBytes
+
+	let partConstants = partTableSegmentsOffset + partSegmentBytes
+
+	let partAddressedConstants = partConstants + partSegmentBytes
+
+	let partData = partAddressedConstants + partSegmentBytes
+
+	let partSegmentsEnd = partData + partSegmentBytes
+
+	let noPartAddress = 0 as Count
+
+	// partServed opens the part of the foreign type whose key the request has, and binds each C function of the type that the part defines. Nothing
+	// of it is written before every name that it needs is found. Its code is never writable, and its constants with addresses are writable
+	// only here, before any of its code runs.
+	function partServed(served Count, serving Count) returns Count
+		let table = partTableOfKey(servedArgument(serving, index: 0))
+		let base = partBase(table)
+		otherPartsClosed(table)
+		let slots = wordAt(table, offset: partTableSlotsOffset + wordBytes)
+		let slotBytes = servedEntries(slots, each: wordBytes)
+		let found = servedPages(slotBytes) if slots != 0 else 0
+		if slots != 0 and found == 0 then servedRefused(foreignEndingNoMemory)
+		if not partNamesFound(served, serving: serving, table: table, found: found) then return foreignNotFound
+		if not partOpened(served, serving: serving, table: table) then return foreignNotFound
+		if slots != 0 'names'
+			servedCopied(found, target: partPlace(table, base: base, offset: partTableWordsOffset), count: slotBytes)
+			partImportedAddressesWritten(table, base: base, found: found)
+			_ = servedPagesFreed(found, bytes: slotBytes)
+		end 'names'
+		partAddressesWritten(table, base: base)
+		if not partSealed(served, serving: serving, table: table) then return foreignNotFound
+		if not partStarted(served, serving: serving, table: table) then return foreignNotFound
+		partFunctionsBound(served, table: table, base: base)
+		return foreignOk
+	end 'partServed'
+
+	// partsClosedBut takes from this process the segments of every part but the one whose table is kept, and gives 0 or the system's first error.
+	function partsClosedBut(kept Count) returns Count
+		var table = __Raw.foreignPartTablesAddress()
+		while wordAt(table, offset: partTableBytesOffset) != 0 'tables'
+			var segment = partTableSegmentsOffset
+			while table != kept and segment != partSegmentsEnd 'segments'
+				let error = 0 if segmentBytes(table, segment: segment) == 0 else segmentClosed(table, segment: segment)
+				if error != 0 then return error
+				segment = __Raw.wrappingAdd(segment, right: partSegmentBytes)
+			end 'segments'
+			table = __Raw.wrappingAdd(table, right: wordAt(table, offset: partTableBytesOffset))
+		end 'tables'
+		return 0
+	end 'partsClosedBut'
+
+	// partTableOfKey is the table of the type of a zero-terminated key.
+	function partTableOfKey(key Count) returns Count
+		let length = terminatedLength(key)
+		var table = __Raw.foreignPartTablesAddress()
+		while wordAt(table, offset: partTableBytesOffset) != 0 'tables'
+			if partTextIs(table, row: fieldAt(table, offset: partTableOwnerOffset), text: key, length: length) then return table
+			table = __Raw.wrappingAdd(table, right: wordAt(table, offset: partTableBytesOffset))
+		end 'tables'
+		servedRefused(foreignEndingRequestRefused)
+		return table
+	end 'partTableOfKey'
+
+	// partBase is where the image runs.
+	function partBase(table Count) returns Count
+		return __Raw.wrappingSub(table, right: wordAt(table, offset: partTableStartOffset))
+	end 'partBase'
+
+	// partPlace is the address in the part that a word of the table gives.
+	function partPlace(table Count, base Count, offset Count) returns Count
+		return __Raw.wrappingAdd(base, right: wordAt(table, offset: offset))
+	end 'partPlace'
+
+	// partRows is where the rows start whose place in the table a word of it gives.
+	function partRows(table Count, offset Count) returns Count
+		return __Raw.wrappingAdd(table, right: wordAt(table, offset: offset))
+	end 'partRows'
+
+	// partText is the zero-terminated text that the first word of a row of the table names, whose length is the row's second word.
+	function partText(table Count, row Count) returns Count
+		return __Raw.wrappingAdd(table, right: wordAt(row, offset: 0))
+	end 'partText'
+
+	// partTextIs compares byte by byte: bytesEqual asks the heap in a build given --sanitize, as copyBytes does (servedCopied).
+	function partTextIs(table Count, row Count, text Count, length Count) returns bool
+		if wordAt(row, offset: wordBytes) != length then return false
+		let own = partText(table, row: row)
+		for i in 0 upto length 'bytes'
+			if __Raw.loadByte(own, offset: i) != __Raw.loadByte(text, offset: i) then return false
+		end 'bytes'
+		return true
+	end 'partTextIs'
+
+	// partNamesFound looks up the names of dynamic libraries that the part uses and keeps their addresses at found, in the order of the rows: each
+	// library of the system's has a run of them, and those past the last run are looked for in the type's own libraries. One that is not
+	// there is told of, and nothing is open yet.
+	function partNamesFound(served Count, serving Count, table Count, found Count) returns bool
+		let libraries = partRows(table, offset: partTableLibrariesOffset)
+		let rows = partRows(table, offset: partTableSlotsOffset)
+		var at = 0 as Count
+		for i in 0 upto wordAt(table, offset: partTableLibrariesOffset + wordBytes) 'libraries'
+			let row = __Raw.wrappingAdd(libraries, right: servedEntries(i, each: partTableLibraryBytes))
+			let library = partLibraryIn(served, serving: serving, name: partText(table, row: row))
+			if library == 0 then return false
+			for _ in 0 upto wordAt(row, offset: 3 * wordBytes) 'names'
+				let name = __Raw.wrappingAdd(rows, right: servedEntries(at, each: partTableSlotBytes))
+				if not partNameKept(served, serving: serving, table: table, name: name, address: foreignFunctionIn(served, library: library, name: partText(table, row: name)), found: fieldAt(found, offset: servedEntries(at, each: wordBytes))) then return false
+				at = __Raw.wrappingAdd(at, right: 1)
+			end 'names'
+		end 'libraries'
+		for i in at upto wordAt(table, offset: partTableSlotsOffset + wordBytes) 'own'
+			let name = __Raw.wrappingAdd(rows, right: servedEntries(i, each: partTableSlotBytes))
+			if not partNameKept(served, serving: serving, table: table, name: name, address: addressInOwnLibraries(served, table: table, name: name), found: fieldAt(found, offset: servedEntries(i, each: wordBytes))) then return false
+		end 'own'
+		return true
+	end 'partNamesFound'
+
+	// partNameKept keeps the address of a name, 0 for one that may be missing and is, and tells of any other that is.
+	function partNameKept(served Count, serving Count, table Count, name Count, address Count, found Count) returns bool
+		if address == noPartAddress and (partNameFlags(name) and partTableSlotOptional) == 0 'missing'
+			partRefused(served, serving: serving, status: foreignNotFound, error: 0, text: partText(table, row: name), length: wordAt(name, offset: wordBytes))
+			return false
+		end 'missing'
+		__Raw.storeWord(found, offset: 0, value: address)
+		return true
+	end 'partNameKept'
+
+	function partNameFlags(name Count) returns Count
+		return wordAt(name, offset: 2 * wordBytes)
+	end 'partNameFlags'
+
+	// addressInOwnLibraries is the address of a name in the first of the type's own libraries that has it, or noPartAddress.
+	function addressInOwnLibraries(served Count, table Count, name Count) returns Count
+		for i in 0 upto wordAt(served, offset: servedLibraryCount) 'libraries'
+			let library = wordAt(wordAt(served, offset: servedLibraries), offset: servedEntries(i, each: wordBytes))
+			let address = foreignFunctionIn(served, library: library, name: partText(table, row: name))
+			if address == noPartAddress then continue 'libraries'
+			return address if isPartNameUsable(address, flags: partNameFlags(name)) else noPartAddress
+		end 'libraries'
+		return noPartAddress
+	end 'addressInOwnLibraries'
+
+	// partRefused writes in the reply why the part is not open: foreignNotFound with the name of a library and the system's error, or with the name of a
+	// function and no error, or foreignNotStarted with what the system refused and its error (foreignPartOpen).
+	function partRefused(served Count, serving Count, status Count, error Count, text Count, length Count)
+		let view = wordAt(served, offset: servedView)
+		__Raw.storeWord(view, offset: foreignResultOffset, value: status)
+		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: error)
+		servedReason(served, areaEnd: wordAt(serving, offset: servingEnd), reason: text, length: length)
+	end 'partRefused'
+
+	// partNotStarted tells of what the system or C refused, with the system's error or 0 where there is none, and is false.
+	function partNotStarted(served Count, serving Count, error Count, refused String) returns bool
+		partRefused(served, serving: serving, status: foreignNotStarted, error: error, text: __Raw.stringBytes(refused), length: __Raw.stringLength(refused))
+		return false
+	end 'partNotStarted'
+
+	// segmentOpened gives the pages of a segment, which may have none, a protection, and tells of a refusal.
+	function segmentOpened(served Count, serving Count, table Count, segment Count, protection Count) returns bool
+		let error = 0 if segmentBytes(table, segment: segment) == 0 else segmentProtected(table, segment: segment, protection: protection)
+		return error == 0 or segmentRefused(served, serving: serving, segment: segment, error: error)
+	end 'segmentOpened'
+
+	function segmentStart(table Count, segment Count) returns Count
+		return partPlace(table, base: partBase(table), offset: segment)
+	end 'segmentStart'
+
+	function segmentBytes(table Count, segment Count) returns Count
+		return wordAt(table, offset: __Raw.wrappingAdd(segment, right: wordBytes))
+	end 'segmentBytes'
+
+	// partImportedAddressesWritten writes into each word of the part's constants and data that holds an address in a dynamic library the address
+	// that was found of its name, with the number that C added to it.
+	function partImportedAddressesWritten(table Count, base Count, found Count)
+		let rows = partRows(table, offset: partTableImportedAddressesOffset)
+		for i in 0 upto wordAt(table, offset: partTableImportedAddressesOffset + wordBytes) 'words'
+			let row = __Raw.wrappingAdd(rows, right: servedEntries(i, each: partTableImportedAddressBytes))
+			let address = wordAt(found, offset: servedEntries(wordAt(row, offset: wordBytes), each: wordBytes))
+			__Raw.storeWord(partPlace(row, base: base, offset: 0), offset: 0, value: __Raw.wrappingAdd(address, right: wordAt(row, offset: 2 * wordBytes)))
+		end 'words'
+	end 'partImportedAddressesWritten'
+
+	// partAddressesWritten adds the image's start to each word that holds a place in it.
+	function partAddressesWritten(table Count, base Count)
+		let list = partRows(table, offset: partTableAddressesOffset)
+		for i in 0 upto wordAt(table, offset: partTableAddressesOffset + wordBytes) 'addresses'
+			let word = __Raw.wrappingAdd(base, right: __Raw.loadWord32(list, offset: servedEntries(i, each: partTableAddressBytes)))
+			__Raw.storeWord(word, offset: 0, value: __Raw.wrappingAdd(__Raw.loadWord(word, offset: 0), right: base))
+		end 'addresses'
+	end 'partAddressesWritten'
+
+	// partFunctionsBound keeps under its index each C function of the type that the part defines, as functionServed keeps one
+	// of a dynamic library, so that the program's look ups find those bound (functionServedWithPart).
+	function partFunctionsBound(served Count, table Count, base Count)
+		let functions = __Raw.foreignFunctionsAddress()
+		let owner = fieldAt(table, offset: partTableOwnerOffset)
+		// Both tables have the functions in the order of their declarations, so the search goes on from the last one found.
+		var next = 0 as Count
+		for i in 0 upto foreignFunctions() 'functions'
+			let row = __Raw.wrappingAdd(functions, right: __Raw.wrappingAdd(wordBytes, right: servedEntries(i, each: foreignRowBytes)))
+			if not partTextIs(table, row: owner, text: __Raw.wrappingAdd(functions, right: wordAt(row, offset: foreignRowOwnerOffset)), length: wordAt(row, offset: foreignRowOwnerLengthOffset)) then continue 'functions'
+			let at = partFunctionFrom(table, start: next, name: __Raw.wrappingAdd(functions, right: wordAt(row, offset: foreignRowNameOffset)), length: wordAt(row, offset: foreignRowNameLengthOffset))
+			if at == partRowCount(table) then continue 'functions'
+			next = __Raw.wrappingAdd(at, right: 1)
+			let place = wordAt(partFunctionRow(table, index: at), offset: 2 * wordBytes)
+			let entry = servedEntries(wordAt(row, offset: foreignRowIndexOffset), each: servedFunctionBytes)
+			let bound = servedRoomOf(fieldAt(served, offset: servedFunctions), bytes: __Raw.wrappingAdd(entry, right: servedFunctionBytes))
+			__Raw.storeWord(bound, offset: entry, value: __Raw.wrappingAdd(base, right: place))
+			__Raw.storeWord(bound, offset: __Raw.wrappingAdd(entry, right: servedStubOffset), value: __Raw.wrappingSub(functions, right: wordAt(row, offset: foreignRowStubOffset)))
+		end 'functions'
+	end 'partFunctionsBound'
+
+	function partRowCount(table Count) returns Count
+		return wordAt(table, offset: partTableFunctionsOffset + wordBytes)
+	end 'partRowCount'
+
+	function partFunctionRow(table Count, index Count) returns Count
+		return __Raw.wrappingAdd(partRows(table, offset: partTableFunctionsOffset), right: servedEntries(index, each: partTableFunctionBytes))
+	end 'partFunctionRow'
+
+	// partFunctionFrom is the index of the part's function of a name, looked for from an index on and then from the first, or how many it has
+	// where it defines none of the name.
+	function partFunctionFrom(table Count, start Count, name Count, length Count) returns Count
+		let count = partRowCount(table)
+		for i in start upto count 'on'
+			if partTextIs(table, row: partFunctionRow(table, index: i), text: name, length: length) then return i
+		end 'on'
+		for i in 0 upto start 'before'
+			if partTextIs(table, row: partFunctionRow(table, index: i), text: name, length: length) then return i
+		end 'before'
+		return count
+	end 'partFunctionFrom'
+#endif

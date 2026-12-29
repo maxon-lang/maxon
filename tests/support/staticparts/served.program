@@ -1,0 +1,149 @@
+// An input of maxon-bin/driver's tests of static libraries on Linux (foreignpartsserved.maxtest), which compile it as a test of the runtime.
+//
+// What the worker of a type with a static library does on Linux: the test gives the link the parts of the two types that have one, in their order here.
+// With an argument the program, and so each worker, may make no page executable from its start on.
+
+let partNames = ["Glue", "Starts"]
+
+typealias Step = function(mutates Glue, CInt) returns CInt
+
+foreign type Glue has library ["libc.so.6", "libgcc_s.so.1", "glue.a", "legacy.a", "frames.a"]
+	foreign function glue_sort_gcc(n CInt) returns CInt
+	foreign function glue_sort_clang(n CInt) returns CInt
+	foreign function glue_switch_gcc(k CInt, x CInt) returns CInt
+	foreign function glue_switch_clang(k CInt, x CInt) returns CInt
+	foreign function glue_word_length_gcc(i CInt) returns CInt
+	foreign function glue_errno_gcc(text String) returns CInt
+	foreign function glue_names_are_own_gcc() returns CInt
+	foreign function glue_names_are_own_clang() returns CInt
+	foreign function glue_step_clang(by CInt)
+	foreign function glue_cells_clang() returns CLong
+	foreign function glue_through_legacy_gcc(n CInt) returns CInt
+	foreign function glue_total_of_clang(text String) returns CLong
+	foreign function legacy_words_gcc(text String) returns CInt
+	foreign function legacy_apply_gcc(n CInt, step Step) returns CInt
+	foreign function legacy_through_glue_clang(i CInt, x CInt) returns CInt
+	foreign function frames_depth_gcc(depth CInt) returns CInt
+	foreign function frames_greatest_clang(count CInt) returns CInt
+	foreign function frames_released_gcc(text String) returns CInt
+	foreign function frames_released_clang(text String) returns CInt
+	foreign function frames_counted_gcc(depth CInt) returns CInt
+	foreign function frames_counted_clang(depth CInt) returns CInt
+	foreign function msync(place CSize, bytes CSize, flags CInt) returns CInt
+	foreign function memset(place CSize, byte CInt, count CSize) returns CSize
+end 'Glue'
+
+foreign type Starts has library ["libc.so.6", "ctors.a"]
+	foreign function ctors_order_gcc() returns CLong
+	foreign function ctors_order_clang() returns CLong
+	foreign function ctors_arguments_gcc() returns CInt
+	foreign function ctors_registered_gcc() returns CInt
+	foreign function ctors_static_gcc() returns CInt
+	foreign function msync(place CSize, bytes CSize, flags CInt) returns CInt
+end 'Starts'
+
+foreign type Without has library "libc.so.6"
+	foreign function msync(place CSize, bytes CSize, flags CInt) returns CInt
+end 'Without'
+
+interface Asked
+	function msync(mutates self, place CSize, bytes CSize, flags CInt) returns CInt throws ForeignError
+end 'Asked'
+
+extension Glue implements Asked
+end 'Glue'
+
+extension Starts implements Asked
+end 'Starts'
+
+extension Without implements Asked
+end 'Without'
+
+// MS_ASYNC, with which msync changes nothing and refuses a range that has a page of no mapping.
+let looksAlone = 1 as CInt
+
+// partsSeen is which segments of each part the worker has in its address space, a letter for each that has bytes: m for a mapped one.
+function partsSeen(mutates worker Worker) uses Worker returns String throws ForeignError where Worker implements Asked
+	var seen = ""
+	var table = __Raw.foreignPartTablesAddress()
+	for name in partNames 'parts'
+		seen = "{seen} {name} "
+		var segment = partTableSegmentsOffset
+		while segment != partSegmentsEnd 'segments'
+			let bytes = segmentBytes(table, segment: segment)
+			if bytes != 0 then seen = "{seen}{"m" if try worker.msync(segmentStart(table, segment: segment) as CSize, bytes: bytes as CSize, flags: looksAlone) == 0 else "-"}"
+			segment = __Raw.wrappingAdd(segment, right: partSegmentBytes)
+		end 'segments'
+		table = __Raw.wrappingAdd(table, right: wordAt(table, offset: partTableBytesOffset))
+	end 'parts'
+	return seen
+end 'partsSeen'
+
+function stepped(mutates glue Glue, n CInt) returns CInt
+	let frames = try glue.frames_counted_gcc(n) otherwise return -1
+	return try n * 10 + frames otherwise return -1
+end 'stepped'
+
+function glueUsed(mutates glue Glue) throws ForeignError
+	print("sorted {try glue.glue_sort_gcc(5)} {try glue.glue_sort_clang(7)}\n")
+	print("switched {try glue.glue_switch_gcc(0, x: 8)} {try glue.glue_switch_gcc(4, x: 3)} {try glue.glue_switch_gcc(6, x: -2)} {try glue.glue_switch_clang(5, x: 20)}, by a table {try glue.glue_word_length_gcc(3)}\n")
+	print("errno {try glue.glue_errno_gcc("99999999999999999999")} {try glue.glue_errno_gcc("12")}\n")
+	print("addresses in tables are the names' own {try glue.glue_names_are_own_gcc()} {try glue.glue_names_are_own_clang()}\n")
+	try glue.glue_step_clang(2)
+	print("data {try glue.glue_cells_clang()}\n")
+	print("two libraries {try glue.glue_through_legacy_gcc(5)} {try glue.glue_total_of_clang("1 2 3")} {try glue.legacy_words_gcc("a bc d")} {try glue.legacy_through_glue_clang(1, x: 7)}\n")
+	print("the program called back {try glue.legacy_apply_gcc(4, step: stepped)}\n")
+	print("frames {try glue.frames_depth_gcc(2)} {try glue.frames_greatest_clang(10)} {try glue.frames_released_gcc("four")} {try glue.frames_released_clang("three")} {try glue.frames_counted_gcc(5)} {try glue.frames_counted_clang(9)}\n")
+end 'glueUsed'
+
+// sealedWritten is what a write to the constants of the worker's own part gives, which the open wrote and closed.
+function sealedWritten() returns String
+	var glue = try Glue.open() otherwise return "not opened"
+	let table = __Raw.foreignPartTablesAddress()
+	_ = try glue.memset(segmentStart(table, segment: partAddressedConstants) as CSize, byte: 0, count: 1) otherwise (e) 'refused'
+		glue.close()
+		return "{e}"
+	end 'refused'
+	glue.close()
+	return "written"
+end 'sealedWritten'
+
+let setMemorySealed = 65 as Count
+
+let refusesNewCode = 1 as Count
+
+function said(error ForeignOpenError) returns String
+	return match error 'error'
+		libraryNotFound(name, reason) gives "no library {name}: {reason}"
+		symbolNotFound(name) gives "no function {name}"
+		workerNotStarted(reason) gives "no worker: {reason}"
+	end 'error'
+end 'said'
+
+function main() returns ExitCode
+	// A kernel that has not the call lets the program go on without it.
+	if CommandLine.args().count() > 1 then _ = __Raw.syscall5(linuxSysPrctl, arg1: setMemorySealed, arg2: refusesNewCode, arg3: 0, arg4: 0, arg5: 0)
+	var glue = try Glue.open() otherwise (e) 'closed'
+		panic("Glue does not open: {said(e)}")
+	end 'closed'
+	try glueUsed(glue) otherwise (e) 'failed'
+		panic("Glue fails: {e}")
+	end 'failed'
+	var starts = try Starts.open() otherwise (e) 'stopped'
+		panic("Starts does not open: {said(e)}")
+	end 'stopped'
+	print("started {try starts.ctors_order_gcc() otherwise -1} {try starts.ctors_order_clang() otherwise -1}, arguments {try starts.ctors_arguments_gcc() otherwise -1}, registered {try starts.ctors_registered_gcc() otherwise -1}, static {try starts.ctors_static_gcc() otherwise -1}\n")
+	var without = try Without.open() otherwise (e) 'lost'
+		panic("Without does not open: {said(e)}")
+	end 'lost'
+	print("Glue sees{try partsSeen(glue) otherwise " nothing"}\n")
+	print("Starts sees{try partsSeen(starts) otherwise " nothing"}\n")
+	print("Without sees{try partsSeen(without) otherwise " nothing"}\n")
+	print("sealed constants: {sealedWritten()}\n")
+	without.close()
+	glue.close()
+	print("closing\n")
+	starts.close()
+	print("closed\n")
+	return 0
+end 'main'

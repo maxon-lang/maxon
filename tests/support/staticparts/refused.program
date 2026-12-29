@@ -1,0 +1,113 @@
+// An input of maxon-bin/driver's tests of static libraries on Linux (foreignpartsserved.maxtest), which compile it as a test of the runtime.
+//
+// The opens of types with a static library that fail on Linux, the weak names of one, which a dynamic library of the type may have, a buffer that a
+// call would go past, and a walk of the stack in a program that C never calls back.
+
+foreign type Lacks has library ["libc.so.6", "missing.a"]
+	foreign function missing_nobody_gcc(x CInt) returns CInt
+end 'Lacks'
+
+foreign type Leaves has library "starts.a"
+	foreign function starts_exit_gcc() returns CInt
+end 'Leaves'
+
+foreign type Falls has library "starts.a"
+	foreign function starts_crash_clang() returns CInt
+end 'Falls'
+
+foreign type Weak has library "weak.a"
+	foreign function weak_absent_gcc() returns CInt
+	foreign function weak_on_glibc_gcc() returns CInt
+	foreign function weak_length_clang(text String) returns CInt
+end 'Weak'
+
+foreign type WeakBeside has library ["libc.so.6", "weak.a"]
+	foreign function weak_absent_gcc() returns CInt
+	foreign function weak_call_guarded_clang(x CInt) returns CInt
+	foreign function strlen(text String) returns CSize
+end 'WeakBeside'
+
+foreign type Checked has library "fortify.a"
+	foreign function fortify_join_gcc(left String, right String) returns CInt
+	foreign function fortify_format_clang(number CInt, name String) returns CInt
+	foreign function fortify_copy_gcc(text String, count CInt) returns CInt
+	foreign function fortify_bounded_clang(text String, count CInt) returns CInt
+	foreign function fortify_small_gcc(number CInt) returns CInt
+end 'Checked'
+
+foreign type Walked has library ["libgcc_s.so.1", "frames.a"]
+	foreign function frames_counted_gcc(depth CInt) returns CInt
+end 'Walked'
+
+function checkedUsed(mutates checked Checked) throws ForeignError
+	print("checked {try checked.fortify_join_gcc("ab", right: "cde")} {try checked.fortify_format_clang(123, name: "name")} {try checked.fortify_copy_gcc("abcd", count: 4)} {try checked.fortify_bounded_clang("abcd", count: 3)} {try checked.fortify_small_gcc(1234567)}\n")
+	print("past the end {try checked.fortify_small_gcc(12345678)}\n")
+end 'checkedUsed'
+
+function said(error ForeignOpenError) returns String
+	return match error 'error'
+		libraryNotFound(name, reason) gives "no library {name}: {reason}"
+		symbolNotFound(name) gives "no function {name}"
+		workerNotStarted(reason) gives "no worker: {reason}"
+	end 'error'
+end 'said'
+
+function lackingOpened()
+	var lacks = try Lacks.open() otherwise (e) 'refused'
+		print("{said(e)}\n")
+		return
+	end 'refused'
+	lacks.close()
+end 'lackingOpened'
+
+function leavingOpened()
+	var leaves = try Leaves.open() otherwise (e) 'refused'
+		print("{said(e)}\n")
+		return
+	end 'refused'
+	leaves.close()
+end 'leavingOpened'
+
+function fallingOpened()
+	var falls = try Falls.open() otherwise (e) 'refused'
+		print("{said(e)}\n")
+		return
+	end 'refused'
+	falls.close()
+end 'fallingOpened'
+
+function how(error ForeignError) returns String
+	return match error 'error'
+		crashed(code) gives "crashed with {code}"
+		default panic("a call failed: {error}")
+	end 'error'
+end 'how'
+
+function main() returns ExitCode
+	lackingOpened()
+	leavingOpened()
+	fallingOpened()
+	var weak = try Weak.open() otherwise (e) 'closed'
+		panic("weak: {said(e)}")
+	end 'closed'
+	print("weak names {try weak.weak_absent_gcc() otherwise -1} {try weak.weak_on_glibc_gcc() otherwise -1} {try weak.weak_length_clang("four") otherwise -1}")
+	weak.close()
+	var beside = try WeakBeside.open() otherwise (e) 'stopped'
+		panic("weak beside a library: {said(e)}")
+	end 'stopped'
+	print(", beside a library {try beside.weak_absent_gcc() otherwise -1} {try beside.weak_call_guarded_clang(5) otherwise -1} {try beside.strlen("three") otherwise 0}\n")
+	beside.close()
+	var walked = try Walked.open() otherwise (e) 'unwalked'
+		panic("walked: {said(e)}")
+	end 'unwalked'
+	print("walked {try walked.frames_counted_gcc(4) otherwise -1}\n")
+	walked.close()
+	var checked = try Checked.open() otherwise (e) 'unchecked'
+		panic("checked: {said(e)}")
+	end 'unchecked'
+	try checkedUsed(checked) otherwise (e) 'ended'
+		print("{how(e)}\n")
+	end 'ended'
+	checked.close()
+	return 0
+end 'main'

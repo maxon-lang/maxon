@@ -7504,23 +7504,32 @@ worker while it is loaded, or while a function is looked up, makes the `open` fa
 ended.
 
 **The static libraries of a type** are no request of their own. The link has made one **part** of them (`objects/parttable.maxon`), which lies
-in the image in sections without any access, with a table in the read-only data that says what is where (the `partTable` rows of
+in the image as segments of its own, with a table in the read-only data that says what is where (the `partTable` rows of
 `abi.tsv`). After the dynamic libraries the `open` makes one request, `foreignKindPart`, with the type's key, and
-`runtime/windows_foreignpart.maxon` opens the part in the worker, in this order:
+`runtime/foreignpart.maxon` opens the part in the worker, over the functions of the system's file, in this order:
 
-1. it looks up every name that the part uses, those of the system's libraries from System32 alone and the rest in the type's own
-   libraries, where a name that the part calls has to be code. Nothing is open before all of them are found;
-2. the constants that hold addresses and the data become writable, the names' addresses are written, and the image's start is added to each
-   word that holds a place in it;
-3. those constants are closed to writes, the code becomes executable and is never writable, the other constants readable;
-4. the part's unwind rows are given to the system, so that an exception in what comes next is dispatched by them;
-5. the initializers run: those that give a status, of which one other than 0 ends the worker by C's `exit`, then the others;
+1. no part of another type is to be reached: on Linux, whose loader maps every part, the worker unmaps the others;
+2. it looks up every name that the part uses, those of the system's libraries in these (on Windows from System32 alone) and the rest in the
+   type's own libraries, where on Windows a name that the part calls has to be code. Nothing is written before all of them are found; a weak
+   name of an ELF object may be missing, and its address is then 0;
+3. the constants that hold addresses become writable, and on Windows the data. The names' addresses are written into the part's words and into
+   the constants and data that hold one (`partTableImportedAddresses`), and the image's start is added to each word that holds a place in it,
+   of which an image that does not move has none;
+4. those constants are closed to writes. On Windows the code becomes executable and the other constants readable, which on Linux they are from
+   the file on. The code is never writable, and Linux makes no page executable, so a part opens under `PR_SET_MDWE`;
+5. the initializers run. On Windows the runtime gives the system the part's unwind rows first, so that an exception in what comes next is
+   dispatched by them, then runs those that give a status, of which one other than 0 ends the worker by C's `exit`, then the others. On Linux it
+   calls the part's own routine, `__maxon_part_start` of the support archive, which registers the terminators with C before the first
+   initializer, so that C's `exit` at the close runs them after all that the initializers registered;
 6. each declared C function that the part defines is bound under its index, so the look ups that follow find it before any of a dynamic
    library.
 
-A name that is not there fails the `open` with `symbolNotFound`, a library of the system's with `libraryNotFound`, and a segment that Windows
-refuses to open, as it refuses code to a process that may make none of its own (error 1655), with `workerNotStarted`, whose reason says
-which. Each worker opens the part of its own type. The section headers alone do not keep the others out: Windows lets a process read a page
+A name that is not there fails the `open` with `symbolNotFound`, and a library of the system's on Windows with `libraryNotFound`. What else goes
+wrong fails it with `workerNotStarted`, whose reason says which: on Linux the loader's text for a library of the system's, a segment that the
+system refuses to open, as Windows refuses code to a process that may make none of its own (error 1655), and an initializer that ends the worker.
+
+Each worker opens the part of its own type. A Linux worker of a type without a static library unmaps every part at its first request that loads no
+library. On Windows the section headers give no access, which alone does not keep the others out: Windows lets a process read a page
 that is mapped with no access as soon as another process of the image has it open, unless the process set that protection itself. So the
 entry of an image with a part first calls `rt.foreign.partsClosed`, in the program and in each worker, which does
 (`EntryCalls.closesParts`, `maxon-bin/backend/entry.maxon`), before the worker's role and before any code of the program. A process that
@@ -10831,7 +10840,8 @@ are a `Count`:
 | `__Raw.fatalBegunAddress()` | the address of `g.fatalBegun`, the word that says the program's ending has begun (see "Stack traces") |
 | `__Raw.foreignWorkersAddress()` | the address of `g.foreignWorkers`, the word that counts the workers of foreign types that the program has started, each of which has its number from it (see "Foreign types"); a program without a foreign type has no such word |
 | `__Raw.foreignEndersAddress()` | the address of `g.foreignEnders`, the lock and the first entry of the list of the workers that an ender can end (see "Foreign types"); only a program whose live code makes an ender has them |
-| `__Raw.foreignPartTablesAddress()` | the address of `g.foreignPartTables`, the link's tables of the parts that the static libraries of foreign types make (see "Foreign types"), on Windows; in a program with no part it is the word of zero that ends them |
+| `__Raw.foreignPartTablesAddress()` | the address of `g.foreignPartTables`, the link's tables of the parts that the static libraries of foreign types make (see "Foreign types"), on Windows and Linux; in a program with no part it is the word of zero that ends them |
+| `__Raw.foreignPartsUnmappedAddress()` | the address of `g.foreignPartsUnmapped`, the word by which a worker on Linux knows that it has unmapped the parts of the other foreign types; only a program that opens a type with a static library has it |
 | `__Raw.foreignRoleStubsAddress()` | the address of `g.foreignRoleStubs`, the link's table of the stubs that the worker of a foreign library calls C through itself (see "Foreign types"), of a program that serves foreign types |
 | `__Raw.foreignImportsAddress()` | the address of `g.foreignImports`, the words that Linux's loader fills in with the addresses of the C functions of the `workerImport` rows of `abi.tsv`, one for each in their order; 0 for one that the image does not bind, and in a process that no loader started |
 | `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows, x64-linux, arm64-linux and arm64-macos |
