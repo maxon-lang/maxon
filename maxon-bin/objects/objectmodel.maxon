@@ -12,6 +12,9 @@ typealias SectionOffset = int(0 to u64.max)
 // PcBias is how many bytes past a 32-bit field the processor counts from, beyond the field's own.
 typealias PcBias = int(0 to 5)
 
+// AccessScale is the power of two of the bytes that an instruction of arm64 loads or stores, by which it counts its offset.
+typealias AccessScale = int(0 to 4)
+
 // SectionKind is what a section's bytes are for, which decides where a layout puts them.
 enum SectionKind
 	code
@@ -22,6 +25,10 @@ enum SectionKind
 	// system searches them.
 	unwindRows
 	unwindData
+	// frameShared and frameEntry hold one entry each of a table of call frames: a CIE, and an FDE, which is associative with the
+	// code that it is of and points back at its CIE.
+	frameShared
+	frameEntry
 	// statusInitializers return a status that stops the start where it is not zero; initializers return nothing. Both run from
 	// the first section to the last in the order of their keys.
 	statusInitializers
@@ -29,6 +36,10 @@ enum SectionKind
 	// reversedInitializers return nothing and run from the last section to the first in the order of their keys, sections of one
 	// key in the reverse of their input order: GCC's `.ctors`, whose names order them by priority.
 	reversedInitializers
+	// Both return nothing and run when the program ends: terminators from the last section to the first in the order of their
+	// keys, as an array of ELF's, and forwardTerminators from the first to the last, as GCC's `.dtors`.
+	terminators
+	forwardTerminators
 	threadLocal
 	// discarded sections are no part of an image: debug information and notes to the linker.
 	discarded
@@ -47,17 +58,53 @@ union RelocationKind
 	sectionRelative32
 	// the number of S's section, plus A
 	sectionIndex16
+	// S + A - P
+	distance64
+	// P - (S + A), by which an FDE points back at its CIE
+	behind32
+	// From here on the kinds are of arm64, each some bits of the 32-bit instruction at P, whose others stay.
+	// the 4 KiB page of S + A, counted in pages from the page of P
+	page21
+	// S + A within its page, counted by the scale
+	pageOffset12(scale AccessScale)
+	// S + A - P in bytes
+	near21
+	// S + A - P in instructions, for a load as for a branch
+	branch26
+	branch19
+	branch14
 
 	function width() returns target.FieldBytes
 		return match self 'kind'
-			absolute64 gives target.u64FieldBytes
+			absolute64 or
+			distance64 gives target.u64FieldBytes
 			imageRelative32 or
 			pcRelative32 or
-			sectionRelative32 gives target.u32FieldBytes
+			sectionRelative32 or
+			behind32 or
+			page21 or
+			pageOffset12 or
+			near21 or
+			branch26 or
+			branch19 or
+			branch14 gives target.u32FieldBytes
 			sectionIndex16 gives target.u16FieldBytes
 		end 'kind'
 	end 'width'
 end 'RelocationKind'
+
+// ReferenceRoute is what a relocation lets stand for the symbol that it names, where that is a name of a dynamic library or
+// the part keeps a word for it.
+enum ReferenceRoute
+	// The object does not say, as none of COFF's does: a jump where the name is imported.
+	either
+	// The symbol's own address and nothing in its place.
+	itself
+	// A call or a branch, which a jump may take.
+	code
+	// The address of a word that holds the symbol's address, whoever defines it.
+	word
+end 'ReferenceRoute'
 
 // Relocation may name a symbol of a section that no image holds, a discarded one or one of directives: a link that takes the
 // relocation's own section refuses it.
@@ -66,9 +113,10 @@ type Relocation
 	var symbol as SymbolIndex
 	var kind as RelocationKind
 	var addend as FullRangeInt
+	var route as ReferenceRoute
 
-	static function make(at SectionOffset, symbol SymbolIndex, consumes kind RelocationKind, addend FullRangeInt) returns Relocation
-		return Relocation{at: at, symbol: symbol, kind: kind, addend: addend}
+	static function make(at SectionOffset, symbol SymbolIndex, consumes kind RelocationKind, addend FullRangeInt, route ReferenceRoute) returns Relocation
+		return Relocation{at: at, symbol: symbol, kind: kind, addend: addend, route: route}
 	end 'make'
 end 'Relocation'
 
@@ -76,7 +124,8 @@ typealias Relocations = Array with Relocation
 
 // ObjectSection is a section: the family whose sections of one kind an image holds side by side and the key that orders it
 // among them, its alignment, its size when loaded and the bytes of the file that hold it, which a section of zeros has none
-// of. A discarded section's relocations are not read.
+// of. A discarded section's relocations are not read. isKept is whether a section of a group that is kept is in the image
+// though nothing refers to it; one of no group always is.
 type ObjectSection
 	var name as String
 	var family as String
@@ -86,9 +135,10 @@ type ObjectSection
 	var size as Count
 	var contents as Option with target.FileSpan
 	var relocations as Relocations
+	var isKept as bool
 
-	static function make(consumes name String, consumes family String, consumes orderKey String, kind SectionKind, alignment Count, size Count, consumes contents Option with target.FileSpan) returns ObjectSection
-		return ObjectSection{name: name, family: family, orderKey: orderKey, kind: kind, alignment: alignment, size: size, contents: contents, relocations: Relocations.create(0)}
+	static function make(consumes name String, consumes family String, consumes orderKey String, kind SectionKind, alignment Count, size Count, consumes contents Option with target.FileSpan, isKept bool) returns ObjectSection
+		return ObjectSection{name: name, family: family, orderKey: orderKey, kind: kind, alignment: alignment, size: size, contents: contents, relocations: Relocations.create(0), isKept: isKept}
 	end 'make'
 end 'ObjectSection'
 
@@ -121,12 +171,15 @@ union SymbolBinding
 	imageStart
 end 'SymbolBinding'
 
+// ObjectSymbol is a symbol of an object. isInner is whether its name is of the part alone, as one of hidden visibility: where no
+// member defines it, it is missing and is looked for in no dynamic library.
 type ObjectSymbol
 	var name as String
 	var binding as SymbolBinding
+	var isInner as bool
 
-	static function make(consumes name String, consumes binding SymbolBinding) returns ObjectSymbol
-		return ObjectSymbol{name: name, binding: binding}
+	static function make(consumes name String, consumes binding SymbolBinding, isInner bool) returns ObjectSymbol
+		return ObjectSymbol{name: name, binding: binding, isInner: isInner}
 	end 'make'
 end 'ObjectSymbol'
 
@@ -142,16 +195,24 @@ union Selection
 	associative(parent SectionIndex)
 end 'Selection'
 
-// ObjectGroup is sections that are kept or discarded together, and the symbol by whose name they are chosen. The leader is
-// none where no name that the link sees chooses the group: an associative group, which goes with its parent, and a group whose
-// symbol is local or that has none, which is compared with no other group and lives when something live refers to it.
-// Nothing refers to unwind rows, so a group of them is always associative, with the code that they describe.
+// GroupLeader is the name by which a group is chosen: a symbol's of the object, one that no symbol of the object may define, or
+// none where no name that the link sees chooses the group. That is so of an associative group, which goes with its parent, and of
+// a group that is compared with no other and lives when something live refers to it.
+union GroupLeader
+	symbol(at SymbolIndex)
+	name(text String)
+	none
+end 'GroupLeader'
+
+// ObjectGroup is sections that are kept or discarded together, each a child of the others: one that is reached brings the rest.
+// A section of such a group may be of an associative one too. Nothing refers to unwind rows, so a group of them is always
+// associative, with the code that they describe.
 type ObjectGroup
 	var selection as Selection
-	var leader as Option with SymbolIndex
+	var leader as GroupLeader
 	var sections as SectionIndices
 
-	static function make(consumes selection Selection, consumes leader Option with SymbolIndex, consumes sections SectionIndices) returns ObjectGroup
+	static function make(consumes selection Selection, consumes leader GroupLeader, consumes sections SectionIndices) returns ObjectGroup
 		return ObjectGroup{selection: selection, leader: leader, sections: sections}
 	end 'make'
 end 'ObjectGroup'
@@ -221,6 +282,20 @@ export union MemberRefusal
 	terminators(section String)
 	// Unwind rows in a group of their own that no one section of code can be found for.
 	unboundUnwindRows(section String)
+	// An entry of call frames whose code is in no section of its object.
+	unboundFrame(section String, at Count)
+	// A function whose address another function gives at the start.
+	indirectFunction(symbol String)
+	executableStack
+	// What only the medium and large code models ask: the table of addresses itself, or its place in it.
+	largeModel(section String, symbol String)
+	// What only arm64's `-fpic` asks: a table of addresses that is small.
+	smallGot(section String, symbol String)
+	// A piece of a function that the start files of C complete.
+	startFragment(section String)
+	// Relocations in one of ELF's forms that no compiler for the target writes unasked.
+	unreadRelocations(section String)
+	compressedContents(section String)
 
 	// describe says what the member is.
 	function describe() returns String
@@ -242,6 +317,14 @@ export union MemberRefusal
 			writableCode(section) gives "an object whose code in {shownName(section)} may be written to"
 			terminators(section) gives "an object with functions that run when the program ends ({shownName(section)}), which are not linked"
 			unboundUnwindRows(section) gives "an object of GCC's C++ whose unwind rows in {shownName(section)} do not name one section of code that they describe"
+			unboundFrame(section, at) gives "an object whose unwind entry at {at} of {shownName(section)} names no section of code of its own"
+			indirectFunction(symbol) gives "an object whose function {shownName(symbol)} is chosen when the program starts, which is not linked"
+			executableStack gives "an object that asks for a stack that runs code, as a nested function whose address is taken does, and no stack of a worker runs any"
+			largeModel(section, symbol) gives "an object of the medium or large code model, whose reference to {shownName(symbol)} in {shownName(section)} is not linked"
+			smallGot(section, symbol) gives "an object that reaches {shownName(symbol)} in {shownName(section)} by the small table of addresses of `-fpic`, which is not made"
+			startFragment(section) gives "an object with a piece of C's own start or end in {shownName(section)}, which no other completes"
+			unreadRelocations(section) gives "an object whose relocations of {shownName(section)} are in the form REL or CREL, which is not read"
+			compressedContents(section) gives "an object whose section {shownName(section)} is compressed, which only one of debug information may be"
 		end 'why'
 	end 'describe'
 end 'MemberRefusal'

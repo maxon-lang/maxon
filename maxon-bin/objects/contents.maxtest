@@ -35,6 +35,14 @@ function memberRefusalText(why MemberRefusal) returns String
 		writableCode(section) gives "writable code {section}"
 		terminators(section) gives "terminators {section}"
 		unboundUnwindRows(section) gives "unbound unwind rows {section}"
+		unboundFrame(section, at) gives "unbound frame at {at} of {section}"
+		indirectFunction(symbol) gives "indirect function {symbol}"
+		executableStack gives "executable stack"
+		largeModel(section, symbol) gives "large model in {section} to {symbol}"
+		smallGot(section, symbol) gives "small GOT in {section} to {symbol}"
+		startFragment(section) gives "start fragment {section}"
+		unreadRelocations(section) gives "unread relocations of {section}"
+		compressedContents(section) gives "compressed {section}"
 	end 'why'
 end 'memberRefusalText'
 
@@ -71,9 +79,13 @@ function kindText(kind SectionKind) returns String
 		zero gives "zero"
 		unwindRows gives "unwindRows"
 		unwindData gives "unwindData"
+		frameShared gives "frameShared"
+		frameEntry gives "frameEntry"
 		statusInitializers gives "statusInitializers"
 		initializers gives "initializers"
 		reversedInitializers gives "reversedInitializers"
+		terminators gives "terminators"
+		forwardTerminators gives "forwardTerminators"
 		threadLocal gives "threadLocal"
 		discarded gives "discarded"
 		directives gives "directives"
@@ -87,8 +99,26 @@ function relocationKindText(kind RelocationKind) returns String
 		pcRelative32(bias) gives "pcRelative32/{bias}"
 		sectionRelative32 gives "sectionRelative32"
 		sectionIndex16 gives "sectionIndex16"
+		distance64 gives "distance64"
+		behind32 gives "behind32"
+		page21 gives "page21"
+		pageOffset12(scale) gives "pageOffset12/{scale}"
+		near21 gives "near21"
+		branch26 gives "branch26"
+		branch19 gives "branch19"
+		branch14 gives "branch14"
 	end 'kind'
 end 'relocationKindText'
+
+// routeText is what a line of a relocation ends in where its object says a route.
+function routeText(route ReferenceRoute) returns String
+	return match route 'route'
+		either gives ""
+		itself gives " itself"
+		code gives " code"
+		word gives " word"
+	end 'route'
+end 'routeText'
 
 function placeText(place SymbolPlace, gap String) returns String
 	return match place 'place'
@@ -160,17 +190,18 @@ function pushModelLines(mutates lines ast.StringList, model ObjectFile)
 	for i in 0 upto model.sections.count() 'sections'
 		let section = model.sections.get(i)
 		let contents = " contents" if section.contents.isSome() else ""
-		lines.push("section {table.successor(i)} {section.name} {kindText(section.kind)} align={section.alignment} size={section.size}{contents}")
+		lines.push("section {table.successor(i)} {section.name} {kindText(section.kind)} align={section.alignment} size={section.size}{contents}{" kept" if section.isKept else ""}")
 		for relocation in section.relocations 'relocations'
-			lines.push("reloc {relocation.at} {relocationKindText(relocation.kind)} {targetText(model, at: relocation.symbol as Count)} {relocation.addend}")
+			lines.push("reloc {relocation.at} {relocationKindText(relocation.kind)} {targetText(model, at: relocation.symbol as Count)} {relocation.addend}{routeText(relocation.route)}")
 		end 'relocations'
 	end 'sections'
 	for symbol in model.symbols 'symbols'
-		lines.push("symbol {symbol.name} {bindingText(model, binding: symbol.binding)}")
+		lines.push("symbol {symbol.name} {bindingText(model, binding: symbol.binding)}{" inner" if symbol.isInner else ""}")
 	end 'symbols'
 	for group in model.groups 'groups'
 		let leader = match group.leader 'leader'
-			some(at) gives " {symbolNameAt(model, at: at as Count)}"
+			symbol(at) gives " {symbolNameAt(model, at: at as Count)}"
+			name(text) gives " {text}"
 			none gives ""
 		end 'leader'
 		for section in group.sections 'members'

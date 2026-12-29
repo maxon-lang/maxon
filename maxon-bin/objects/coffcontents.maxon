@@ -290,7 +290,7 @@ function readSections(file ByteArray, image target.FileSpan, header CoffHeader, 
 		end 'refusal'
 		let alignment = try coffAlignmentOf(section.characteristics, at: section.header.start)
 		let contents = try sectionContents(file, image: image, section: section, kind: kind, steps: steps)
-		parts.sections.push(ObjectSection.make(name.clone(), family: group.clone(), orderKey: name.clone(), kind: kind, alignment: alignment, size: section.rawBytes, contents: contents))
+		parts.sections.push(ObjectSection.make(name.clone(), family: group.clone(), orderKey: name.clone(), kind: kind, alignment: alignment, size: section.rawBytes, contents: contents, isKept: false))
 	end 'sections'
 end 'readSections'
 
@@ -326,7 +326,7 @@ function readSymbols(file ByteArray, image target.FileSpan, header CoffHeader, m
 				bound(found) then binding = found.clone()
 				refused(why) then parts.refuse(why.clone())
 			end 'binding'
-			parts.symbols.push(ObjectSymbol.make(name, binding: binding))
+			parts.symbols.push(ObjectSymbol.make(name, binding: binding, isInner: false))
 		end 'symbols'
 	end 'named'
 	if not fallbacksEnd(parts.symbols) then throw target.FieldError.impossible("weak externals that fall back on each other", at: image.start)
@@ -521,7 +521,7 @@ function groupOf(definition Definition, section Count, parts CoffParts) returns 
 		return Grouped.refused(MemberRefusal.unknownSelection(definition.selection, section: held.name.clone()))
 	end 'unknown'
 	var selection as Selection
-	var leader = Option.none as Option with SymbolIndex
+	var leader = GroupLeader.none
 	match consumes chosen 'selection'
 		some(found) then selection = found
 		none then panic("objects: a selection that was there")
@@ -541,22 +541,22 @@ end 'groupOf'
 
 // linkLeaderOf is the symbol of a definition's group where the link sees its name: a local one names nothing outside its
 // object, so another object's symbol of its spelling is no copy of its group.
-function linkLeaderOf(definition Definition, parts CoffParts) returns Option with SymbolIndex
+function linkLeaderOf(definition Definition, parts CoffParts) returns GroupLeader
 	var place as SymbolIndex
 	match definition.leader 'leader'
 		some(found) then place = found
-		none then return Option.none
+		none then return GroupLeader.none
 	end 'leader'
 	let symbol = try parts.symbols.get(place as Count) otherwise panic("objects: a place without its symbol")
 	return match symbol.binding 'binding'
 		strong or
-		weak gives Option.some(place)
+		weak gives GroupLeader.symbol(place)
 		local or
 		weakExternal or
 		common or
 		undefined or
 		pointer or
-		imageStart gives Option.none
+		imageStart gives GroupLeader.none
 	end 'binding'
 end 'linkLeaderOf'
 
@@ -714,7 +714,7 @@ function relocationOf(file ByteArray, entry target.FileSpan, relocationType Coun
 	end 'contents'
 	let field = try littleWithin(file, span: contents, at: at, width: width, what: what)
 	let addend = ast.u64BitsToSigned(target.signExtended(field, bits: target.product(width as Count, b: target.bitsPerByte)))
-	return Placed.placed(Relocation.make(at as SectionOffset, symbol: symbol, kind: kind, addend: addend))
+	return Placed.placed(Relocation.make(at as SectionOffset, symbol: symbol, kind: kind, addend: addend, route: ReferenceRoute.either))
 end 'relocationOf'
 
 // bindUnwindRows makes each group of unwind rows that goes with no parent associative with the section of code that its rows
@@ -732,7 +732,7 @@ function bindUnwindRows(mutates parts CoffParts)
 			continue 'groups'
 		end 'unbound'
 		group.selection = Selection.associative(described.unwrap())
-		group.leader = Option.none
+		group.leader = GroupLeader.none
 		table.setItemAt(parts.groups, at: i, value: group)
 	end 'groups'
 end 'bindUnwindRows'

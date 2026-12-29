@@ -177,9 +177,13 @@ function isCarried(kind SectionKind) returns bool
 		zero or
 		unwindRows or
 		unwindData or
+		frameShared or
+		frameEntry or
 		statusInitializers or
 		initializers or
 		reversedInitializers or
+		terminators or
+		forwardTerminators or
 		threadLocal gives true
 	end 'kind'
 end 'isCarried'
@@ -387,11 +391,21 @@ function followSection(mutates reach PartReach, section Count) throws PartRefusa
 	end 'marked'
 	for i in 0 upto reach.sectionAt(section).relocations.count() 'relocations'
 		let relocation = table.itemAt(reach.sectionAt(section).relocations, at: i).clone()
+		requireUnsaidRoute(relocation.route)
 		let leads = try referenceTarget(reach, m: m, symbol: relocation.symbol as Count)
 		try checkReference(reach, section: section, relocation: relocation, leads: leads)
 		try reachTarget(reach, target: leads, by: Option.some(m))
 	end 'relocations'
 end 'followSection'
+
+function requireUnsaidRoute(route ReferenceRoute)
+	match route 'route'
+		either then return
+		itself or
+		code or
+		word then panic("objects: a relocation whose route an ELF object says, in a part, which takes no member of ELF")
+	end 'route'
+end 'requireUnsaidRoute'
 
 // reachTarget puts what a reference leads to in the part. The word of a name leads on to what the name is.
 function reachTarget(mutates reach PartReach, target LinkTarget, by Option with Count) throws PartRefusal
@@ -488,12 +502,16 @@ function tableEntryBytes(kind SectionKind) returns Option with Count
 		unwindRows gives Option.some(unwindRowBytes)
 		statusInitializers or
 		initializers or
-		reversedInitializers gives Option.some(ast.wordBytes)
+		reversedInitializers or
+		terminators or
+		forwardTerminators gives Option.some(ast.wordBytes)
 		code or
 		constants or
 		data or
 		zero or
 		unwindData or
+		frameShared or
+		frameEntry or
 		threadLocal or
 		discarded or
 		directives gives Option.none
@@ -509,7 +527,15 @@ function fitsTable(relocation Relocation, kind SectionKind) returns bool
 		absolute64 gives kind != SectionKind.unwindRows
 		pcRelative32 or
 		sectionRelative32 or
-		sectionIndex16 gives false
+		sectionIndex16 or
+		distance64 or
+		behind32 or
+		page21 or
+		pageOffset12 or
+		near21 or
+		branch26 or
+		branch19 or
+		branch14 gives false
 	end 'field'
 	return wanted and aligned == 0
 end 'fitsTable'
@@ -574,7 +600,15 @@ function isAbsolute(kind RelocationKind) returns bool
 		imageRelative32 or
 		pcRelative32 or
 		sectionRelative32 or
-		sectionIndex16 gives false
+		sectionIndex16 or
+		distance64 or
+		behind32 or
+		page21 or
+		pageOffset12 or
+		near21 or
+		branch26 or
+		branch19 or
+		branch14 gives false
 	end 'kind'
 end 'isAbsolute'
 
@@ -584,6 +618,14 @@ function isOfSection(kind RelocationKind) returns bool
 		sectionIndex16 gives true
 		absolute64 or
 		imageRelative32 or
-		pcRelative32 gives false
+		pcRelative32 or
+		distance64 or
+		behind32 or
+		page21 or
+		pageOffset12 or
+		near21 or
+		branch26 or
+		branch19 or
+		branch14 gives false
 	end 'kind'
 end 'isOfSection'

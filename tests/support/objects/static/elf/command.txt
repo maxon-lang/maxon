@@ -1,0 +1,243 @@
+# How x64/*.a and arm64/*.a are made, on x64 Ubuntu 24.04 with gcc 13.3.0, aarch64-linux-gnu-gcc 13.3.0, clang 18.1.3,
+# binutils 2.42 and llvm-ar 18.1.3: run `sh command.txt` in this folder. The same sources and tools give the same bytes in any
+# folder: no time, path or user name goes into them.
+#
+# Each source is compiled with the name's suffix for its compiler (by.h), so one archive holds what both compilers write.
+set -eu
+
+folder=$PWD
+export PWD
+objects=$(mktemp -d)
+trap 'rm -rf "$objects"' EXIT
+
+# compile <arch> <compiler> <member> <source> [flags]
+compile() {
+    arch=$1
+    compiler=$2
+    member=$3
+    source=$4
+    shift 4
+    case $source in
+        *.cpp) gnu=g++ llvm=clang++ ;;
+        *) gnu=gcc llvm=clang ;;
+    esac
+    case $compiler:$arch in
+        gcc:x64) set -- "$gnu" -frandom-seed=maxon "$@" ;;
+        gcc:arm64) set -- "aarch64-linux-gnu-$gnu" -frandom-seed=maxon "$@" ;;
+        clang:x64) set -- "$llvm" "$@" ;;
+        clang:arm64) set -- "$llvm" --target=aarch64-linux-gnu "$@" ;;
+    esac
+    "$@" -c -o "$objects/$arch/$member.o" "$source"
+}
+
+# plain <arch> <compiler> <source> [flags]: the object of a source, optimised, position independent and unfortified.
+plain() {
+    arch=$1
+    compiler=$2
+    source=$3
+    shift 3
+    compile "$arch" "$compiler" "${source%.*}_$compiler" "$source" -O2 -fPIC -U_FORTIFY_SOURCE "-DBY=_$compiler" "$@"
+    members="$members $objects/$arch/${source%.*}_$compiler.o"
+}
+
+# both <arch> <source> [flags]
+both() {
+    arch=$1
+    shift
+    plain "$arch" gcc "$@"
+    plain "$arch" clang "$@"
+}
+
+# named <arch> <compiler> <member> <source> [flags]: a member whose name is not its source's.
+named() {
+    arch=$1
+    compiler=$2
+    member=$3_$compiler
+    source=$4
+    shift 4
+    compile "$arch" "$compiler" "$member" "$source" -O2 -fPIC -U_FORTIFY_SOURCE "-DBY=_$compiler" "$@"
+    members="$members $objects/$arch/$member.o"
+}
+
+# pack <arch> <name> [librarian]: the archive of the members since the last one.
+pack() {
+    rm -f "$1/$2.a"
+    ${3:-ar} rcsD "$1/$2.a" $members
+    members=
+    rm -f "$objects/$1"/*.o
+}
+
+members=
+for arch in x64 arm64; do
+    mkdir -p "$arch" "$objects/$arch"
+    case $arch in
+        x64) gcc_ar=gcc-ar ;;
+        arm64) gcc_ar=aarch64-linux-gnu-gcc-ar ;;
+    esac
+
+    both $arch glue.c
+    pack $arch glue
+
+    both $arch legacy.c
+    pack $arch legacy
+
+    both $arch strings.c
+    pack $arch strings
+
+    both $arch weak.c
+    both $arch weak_strong.c
+    both $arch weak_other.c
+    pack $arch weak
+
+    both $arch common.c -fcommon
+    both $arch common_more.c -fcommon
+    if [ $arch = x64 ]; then plain $arch gcc common_large.S; fi
+    pack $arch common
+
+    both $arch comdat_a.cpp -fno-exceptions -fno-rtti
+    both $arch comdat_b.cpp -fno-exceptions -fno-rtti
+    both $arch comdat_delete.cpp -fno-exceptions -fno-rtti
+    pack $arch comdat
+
+    both $arch ctors.c
+    both $arch ctors_exit.c
+    both $arch ctors_static.cpp -fno-exceptions -fno-threadsafe-statics
+    pack $arch ctors
+
+    named $arch clang old_ctors ctors.c -fno-use-init-array -UBY -DBY=_old
+    named $arch clang old_ctors_static ctors_static.cpp -fno-use-init-array -fno-exceptions -fno-threadsafe-statics -UBY -DBY=_old
+    pack $arch old_ctors
+
+    both $arch frames.c -fexceptions -ffunction-sections
+    both $arch frames_cleanup.c -fexceptions
+    both $arch frames_backtrace.c -fexceptions
+    plain $arch gcc frames_sframe.c -Wa,--gsframe
+    if [ $arch = arm64 ]; then both $arch frames_pac.c -mbranch-protection=pac-ret+b-key+bti; fi
+    pack $arch frames
+
+    both $arch nopic.c -fno-pic -fno-pie
+    plain $arch gcc nopic_word32.S
+    plain $arch gcc nopic_word16.S
+    if [ $arch = x64 ]; then plain $arch gcc nopic_word8.S; fi
+    pack $arch nopic
+
+    both $arch fpic.c -fpic
+    both $arch fpic_data.c -fpic
+    pack $arch fpic
+
+    both $arch noplt.c -fno-plt
+    both $arch noplt_other.c -fno-plt
+    pack $arch noplt
+
+    both $arch large.c -mcmodel=large -fno-pic -fno-pie
+    if [ $arch = arm64 ]; then plain $arch gcc large_movw_signed.S; fi
+    pack $arch large
+
+    if [ $arch = x64 ]; then
+        both $arch medium.c -mcmodel=medium -fexceptions
+        pack $arch medium
+
+        both $arch large_pic.c -mcmodel=large
+        for kind in got32 gotpc32 gotpcrel64 gotplt64; do plain $arch gcc large_pic_$kind.S; done
+        pack $arch large_pic
+    else
+        both $arch tiny.c -mcmodel=tiny
+        pack $arch tiny
+    fi
+
+    plain $arch gcc tls_define.c
+    plain $arch clang tls_define.c
+    for compiler in gcc clang; do
+        named $arch $compiler tls_gd tls_use.c -DMODEL=gd -ftls-model=global-dynamic
+        named $arch $compiler tls_ld tls_use.c -DMODEL=ld -DOWN -ftls-model=local-dynamic
+        named $arch $compiler tls_ie tls_use.c -DMODEL=ie -ftls-model=initial-exec
+        named $arch $compiler tls_le tls_use.c -DMODEL=le -ftls-model=local-exec
+    done
+    if [ $arch = x64 ]; then
+        named $arch gcc tls_desc tls_use.c -DMODEL=desc -mtls-dialect=gnu2
+        plain $arch gcc tls_offset.S
+    else
+        named $arch gcc tls_trad tls_use.c -DMODEL=trad -mtls-dialect=trad
+    fi
+    pack $arch tls
+
+    both $arch ifunc.c
+    if [ $arch = x64 ]; then both $arch ifunc_clones.c; fi
+    pack $arch ifunc
+
+    plain $arch gcc trampoline.c
+    pack $arch trampoline
+
+    # GCC writes the folder into its own form, whatever maps it has, and takes $PWD for it where that names this folder.
+    PWD=/proc/self/cwd
+    plain $arch gcc lto.c -flto
+    PWD=$folder
+    pack $arch lto_gcc $gcc_ar
+
+    plain $arch clang lto.c -flto
+    pack $arch lto_llvm llvm-ar
+
+    # The compilation directory of the debug information is this folder, so it is written as ".".
+    for compiler in gcc clang; do
+        named $arch $compiler debug_g debug.c -ffreestanding -g -DFORM=plain "-ffile-prefix-map=$folder=."
+        named $arch $compiler debug_g3 debug.c -ffreestanding -g3 -gz -DFORM=g3 "-ffile-prefix-map=$folder=."
+    done
+    pack $arch debug
+
+    if [ $arch = x64 ]; then
+        both $arch asm_x64.S
+        both $arch asm_x64_other.S
+    else
+        both $arch asm_arm64.S
+        both $arch asm_arm64_other.S
+    fi
+    pack $arch asm
+
+    both $arch sets.c
+    both $arch sets_more.c
+    both $arch sets_split.c
+    both $arch sets_split_more.c
+    both $arch sets_patch.c -fpatchable-function-entry=2
+    pack $arch sets
+
+    both $arch int128.c
+    pack $arch int128
+
+    both $arch atomics.c
+    if [ $arch = x64 ]; then
+        both $arch atomics_wide.c -mcx16
+    else
+        both $arch atomics_wide.c
+    fi
+    pack $arch atomics
+
+    both $arch fortify.c -D_FORTIFY_SOURCE=3
+    both $arch fortify_c23.c -std=gnu2x -D_FORTIFY_SOURCE=3
+    both $arch fortify_jump.c -D_FORTIFY_SOURCE=3
+    pack $arch fortify
+
+    # What reaches stdout by a distance: the default build of x64, and on arm64, whose default goes through a word, -fno-pic.
+    if [ $arch = x64 ]; then
+        both $arch direct.c -fPIE
+    else
+        both $arch direct.c -fno-pic -fno-pie
+    fi
+    pack $arch direct
+
+    both $arch missing_nobody.c
+    both $arch missing_versioned.c
+    both $arch missing_hidden.c
+    both $arch missing_image.c
+    both $arch missing_libraries.c
+    both $arch missing_runtime.c -Wno-atomic-alignment
+    pack $arch missing
+
+    for kind in init fini writable_code unbound_frame pc16; do plain $arch gcc refused_$kind.S; done
+    if [ $arch = x64 ]; then
+        for kind in pc8 size32 size64; do plain $arch gcc refused_$kind.S; done
+    else
+        plain $arch gcc refused_movw_prel.S
+        plain $arch clang refused_plt32.S
+    fi
+    pack $arch refused
+done
