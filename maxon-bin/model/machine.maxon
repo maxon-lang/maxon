@@ -69,6 +69,7 @@ union Running
 	irRunning
 	routineRunning(routine Count)
 	intrinsicRunning(symbol String)
+	cRunning(step CStep)
 end 'Running'
 
 function kindWords(k ir.IrKind) returns Count
@@ -284,6 +285,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			irRunning gives program.symbolOf(self.runningCode()).clone()
 			routineRunning(routine) gives program.routineAt(routine).symbol.clone()
 			intrinsicRunning(symbol) gives symbol.clone()
+			cRunning(step) gives "C's {cFunctionName(step.called)}"
 		end 'running'
 	end 'placeName'
 
@@ -291,7 +293,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return match thread.running 'running'
 			irRunning gives self.runningBlock()
 			routineRunning(_) gives thread.step
-			intrinsicRunning(_) gives 0
+			intrinsicRunning or
+			cRunning gives 0
 		end 'running'
 	end 'placeAt'
 
@@ -372,6 +375,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			irRunning then return self.stoppedIr()
 			routineRunning(routine) then symbol = program.routineAt(routine).symbol.clone()
 			intrinsicRunning(name) then symbol = name.clone()
+			cRunning(step) then return cAddress(step.called)
 		end 'running'
 		return self.resolve(symbol)
 	end 'stoppedPc'
@@ -1457,6 +1461,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// threadContext is the running thread's context, held at fs:0 or in a slot of the TEB.
 	function threadContext(mutates self) returns Count
+		if process.libc.isSome() then self.found(interp.Oracle.runtimeState, what: "the worker of a foreign library reads the context of its thread, whose word is libc's")
 		return self.loadWord(thread.locals.context)
 	end 'threadContext'
 

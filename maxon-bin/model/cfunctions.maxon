@@ -1,0 +1,696 @@
+// What each function of the C library answers that a foreign library's worker calls (cfunctions.tsv), by the host convention. A function lies at an
+// address that no mapping can have, and each step of its code some bytes past the one before: a load, a store or a jump anywhere there but to a step
+// faults as at any address with nothing mapped.
+
+let cCodeStart = mappingEnd
+
+let cStepBytes = 16 as Count
+
+// The most steps that a row of the table has.
+let cMostSteps = 4 as Count
+
+let cFunctionBytes = cMostSteps * cStepBytes
+
+typealias CCalls = Array with Option with SystemCall
+
+// CLibrary is a library that the worker may load, by the name that the loader knows it by.
+enum CLibrary
+	libc = "libc.so.6"
+	libm = "libm.so.6"
+
+	// finds is whether a look up in the library finds the names of another: its own, and those of the library that it needs.
+	function finds(other CLibrary) returns bool
+		return self == other or other == CLibrary.libc
+	end 'finds'
+end 'CLibrary'
+
+// LoaderFailure is why a call of the loader failed: its text, and the errno of the system's where that is why.
+type LoaderFailure
+	var text as String
+	var errno as Option with Count
+
+	static function make(consumes text String, consumes errno Option with Count) returns LoaderFailure
+		return LoaderFailure{text: text, errno: errno}
+	end 'make'
+end 'LoaderFailure'
+
+// LibcState is what libc keeps for a process that the system's loader started: where errno of the process's thread is, the room of the text that
+// dlerror gives, the environment that __libc_start_main was given, and why the last call of the loader failed, until dlerror tells it.
+type LibcState
+	var errnoAt as Count
+	var textAt as Count
+	var environment = 0 as Count
+	var failure = Option.none as Option with LoaderFailure
+
+	static function make(errnoAt Count, textAt Count) returns LibcState
+		return LibcState{errnoAt: errnoAt, textAt: textAt}
+	end 'make'
+end 'LibcState'
+
+// CStep is a step of a function of C's.
+type CStep
+	var called as CFunction
+	var step as Count
+
+	static function make(called CFunction, step Count) returns CStep
+		return CStep{called: called, step: step}
+	end 'make'
+end 'CStep'
+
+function cAddress(called CFunction) returns Count
+	return ir.wrapAdd(cCodeStart, b: ir.wrapMul(called.ordinal as Count, b: cFunctionBytes))
+end 'cAddress'
+
+// cStepAt is the step that starts at an address, none for any other address.
+function cStepAt(address Count) returns Option with CStep
+	if address < cCodeStart then return Option.none
+	let past = address - cCodeStart
+	let called = try CFunction.allCases.get(past / cFunctionBytes) otherwise return Option.none
+	let step = past mod cFunctionBytes / cStepBytes
+	if past mod cStepBytes != 0 or (step != 0 and step >= cCallsOf(called).count()) then return Option.none
+	return Option.some(CStep.make(called, step: step))
+end 'cStepAt'
+
+// The handle of a library is an address past those of the functions.
+function cHandle(library CLibrary) returns Count
+	return ir.wrapAdd(cCodeStart, b: ir.wrapMul(ir.wrapAdd(CFunction.allCases.count(), b: library.ordinal as Count), b: cFunctionBytes))
+end 'cHandle'
+
+// runC runs a step of a function of C's. A signal comes before any step, whose state lies in registers and memory alone. What an oracle finds of it
+// is told of at the code of the image that called the function (standsAtCaller).
+function runC(mutates m Machine, step CStep)
+	m.thread.running = Running.cRunning(step.clone())
+	m.standsAtCaller(step.called)
+	let calls = cCallsOf(step.called)
+	if calls.isEmpty() 'none'
+		m.cGap(step.called)
+		return
+	end 'none'
+	let sp = m.thread.regs.sp()
+	if step.step == 0 and step.called != CFunction.restoreRt and ir.wrapAdd(sp, b: bytesPerWord) mod callAlignment != 0 'unaligned'
+		m.found(interp.Oracle.runtimeState, what: "a call of C's {cFunctionName(step.called)} with the stack pointer {sp:x}, which stands at no multiple of {callAlignment} before the return address")
+		return
+	end 'unaligned'
+	if m.signalTaken(cStepBytes) then return
+	let call = table.itemAt(calls, at: step.step).clone()
+	if call.isSome() and m.switchesAt(SwitchPoint.syscall(call.unwrap().rawValue)) then return
+	m.stepped()
+	m.callC(step.called, step: step.step)
+end 'runC'
+
+// The registers that a function keeps for its caller (psABI x86-64, the figure Register Usage). The direction flag is clear at every return, and the
+// model has no other flag that outlives a step.
+let cKeptRegisters = [target.X64Register.rbx.rawValue as Count, target.X64Register.rsp.rawValue as Count, target.X64Register.rbp.rawValue as Count, target.X64Register.r12.rawValue as Count, target.X64Register.r13.rawValue as Count, target.X64Register.r14.rawValue as Count, target.X64Register.r15.rawValue as Count] as Words
+
+// How many words below its caller's stack pointer a function of C's has written over as it returns: the red zone and more.
+let cFrameWords = 64 as Count
+
+// The bytes that glibc's malloc keeps before a block with pages of its own: how far the chunk lies into the pages, and its size with the bit
+// IS_MMAPPED. A chunk's size is a multiple of two words and at least four. Here each ends where its pages do, so that what lies past a block
+// is not mapped.
+let chunkHeadBytes = 2 * bytesPerWord
+
+let chunkLeastBytes = 4 * bytesPerWord
+
+let chunkMapped = 2 as Count
+
+// PTRDIFF_MAX, the longest request that malloc takes.
+let longestRequest = 0x7FFFFFFFFFFFFFFF as Count
+
+// The largest errno that a system call answers with, below 0 (MAX_ERRNO of include/linux/err.h).
+let largestErrno = 4095 as Count
+
+// SIG_ERR, and the signals that libc keeps for itself, SIGCANCEL and SIGSETXID.
+let cSignalError = 0xFFFFFFFFFFFFFFFF as Count
+
+let cInternalSignals = [32, 33] as Words
+
+let cPastSignals = 65 as Count
+
+// The room at the start of libc's page for the text that dlerror gives.
+let loaderTextBytes = linuxPageBytes / 4
+
+let cErrorResult = 0xFFFFFFFFFFFFFFFF as Count
+
+let mainReturned = 1 as Count
+
+let cForked = 1 as Count
+
+let cDaemonParent = 2 as Count
+
+let cDaemonChild = 3 as Count
+
+let cWaitCalled = 1 as Count
+
+let cWaited = 2 as Count
+
+extension Machine
+	function cGap(mutates self, called CFunction)
+		self.gap(GapKind.processes, what: "a call of C's {cFunctionName(called)}")
+	end 'cGap'
+
+	function cArgument(index Count) returns Count
+		return thread.regs.word(hostArg(index))
+	end 'cArgument'
+
+	function cReturns(mutates self, value Count)
+		if self.halted() then return
+		self.returnFrom()
+		self.cDestroys()
+		thread.regs.setWord(handlerResult(), value: value)
+	end 'cReturns'
+
+	// cReturnsInt returns an int, whose upper half in the register has any bits.
+	function cReturnsInt(mutates self, value Count)
+		let upper = system.foreignRandom.uint64() and not intArgumentMask
+		self.cReturns((value and intArgumentMask) or upper)
+	end 'cReturnsInt'
+
+	// cDestroys leaves other words wherever a function of C's need keep nothing for the code that it goes on in.
+	function cDestroys(mutates self)
+		for number in 0 upto generalCount 'general'
+			if not cKeptRegisters.contains(number) then thread.regs.setWord(number, value: system.foreignRandom.uint64())
+		end 'general'
+		for number in generalCount upto generalCount + vectorCount 'vectors'
+			for lane in 0 upto vectorLanes 'lanes'
+				thread.regs.setLane(number, lane: lane, value: system.foreignRandom.uint64())
+			end 'lanes'
+		end 'vectors'
+		let sp = thread.regs.sp()
+		for below in 1 to cFrameWords 'stack'
+			self.storeWord(ir.wrapSub(sp, b: ir.wrapMul(below, b: bytesPerWord)), value: system.foreignRandom.uint64())
+		end 'stack'
+	end 'cDestroys'
+
+	function cFails(mutates self, errno Count, result Count)
+		self.setErrno(errno)
+		self.cReturns(result)
+	end 'cFails'
+
+	function setErrno(mutates self, errno Count)
+		self.store(self.libcState().errnoAt, value: errno, width: ir.RawWidth.width32)
+	end 'setErrno'
+
+	function libcState() returns LibcState
+		return match process.libc 'libc'
+			some(state) gives state.clone()
+			none gives panic("model: a function of C's in a process with no libc")
+		end 'libc'
+	end 'libcState'
+
+	// cAnswers returns what a system call answered as C does: -1 for an error, whose number is in errno.
+	function cAnswers(mutates self, answer Count)
+		if isErrno(answer) 'failed'
+			self.setErrno(ir.wrapSub(0, b: answer))
+			self.cReturnsInt(cErrorResult)
+			return
+		end 'failed'
+		self.cReturnsInt(answer)
+	end 'cAnswers'
+
+	function cCallReturned(mutates self, args Words)
+		match consumes self.cSystem(args) 'answer'
+			some(answer) then self.cAnswers(answer)
+			none then return
+		end 'answer'
+	end 'cCallReturned'
+
+	// cInt is an argument that is an int, as its 32 bits.
+	function cInt(index Count) returns Count
+		return self.cArgument(index) and intArgumentMask
+	end 'cInt'
+
+	// standsAtCaller has the accesses of the running function be those of the code that it returns to, for a return from a signal those of the
+	// handler: another thread may have run since the call.
+	function standsAtCaller(mutates self, called CFunction)
+		let sp = thread.regs.sp()
+		if called == CFunction.restoreRt 'signal'
+			let handler = linked.resolve(backend.foreignSignalSymbol)
+			if handler.isSome() then self.standsAt(handler.unwrap())
+			return
+		end 'signal'
+		let watched = memory.races.pause()
+		let caller = try memory.loadWord(sp, width: ir.RawWidth.width64) otherwise 0
+		memory.races.resume(watched)
+		self.standsAt(caller)
+	end 'standsAtCaller'
+
+	function standsAt(mutates self, address Count)
+		let part = program.partAt(address)
+		if part.isSome() then memory.races.stands(part.unwrap(), step: 0)
+	end 'standsAt'
+
+	// cSystem is what the system call that the row of the running step names gave, none where the run or the process ended in it. No function
+	// names a call itself, since runC made that of the row a switch point.
+	function cSystem(mutates self, args Words) returns Option with Count
+		return self.syscall(self.cCalled(), args: args)
+	end 'cSystem'
+
+	function cCalled() returns Count
+		let step = match thread.running 'running'
+			cRunning(at) gives at.clone()
+			irRunning or
+			intrinsicRunning or
+			routineRunning gives panic("model: a system call of C's outside its functions")
+		end 'running'
+		return match table.itemAt(cCallsOf(step.called), at: step.step) 'call'
+			some(call) gives call.rawValue
+			none gives panic("model: a system call of {cFunctionName(step.called)} at a step whose row has none")
+		end 'call'
+	end 'cCalled'
+
+	// cText is the text at an address up to its zero.
+	function cText(mutates self, address Count) returns String
+		var bytes = ByteArray.create(0)
+		var at = address
+		while not self.halted() 'bytes'
+			let byte = self.load(at, width: ir.RawWidth.width8)
+			if byte == 0 then break 'bytes'
+			bytes.push(try byte as Byte otherwise panic("model: a byte of more than eight bits"))
+			at = ir.wrapAdd(at, b: 1)
+		end 'bytes'
+		return String.from(bytes)
+	end 'cText'
+
+	// cLibcStartMain is __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end): main(argc, argv, environ), and exit of what it gives.
+	function cLibcStartMain(mutates self, step Count)
+		if step == mainReturned 'returned'
+			self.cExits(thread.regs.word(handlerResult()))
+			return
+		end 'returned'
+		let main = self.cArgument(0)
+		let count = self.cArgument(1)
+		let args = self.cArgument(2)
+		self.cDestroys()
+		thread.regs.setWord(hostArg(0), value: count)
+		thread.regs.setWord(hostArg(1), value: args)
+		var state = self.libcState()
+		state.environment = wordsPast(args, words: ir.wrapAdd(count, b: 1))
+		thread.regs.setWord(hostArg(2), value: state.environment)
+		process.libc = Option.some(state)
+		self.lowerSp(target.alignDown(thread.regs.sp(), alignment: callAlignment))
+		self.pushReturn(ir.wrapAdd(cAddress(CFunction.libcStartMain), b: ir.wrapMul(mainReturned, b: cStepBytes)))
+		thread.pc = main
+	end 'cLibcStartMain'
+
+	function cExit(mutates self)
+		self.cExits(self.cInt(0))
+	end 'cExit'
+
+	function cExits(mutates self, status Count)
+		_ = self.cSystem([status and intArgumentMask] as Words)
+	end 'cExits'
+
+	function cErrnoLocation(mutates self)
+		self.cReturns(self.libcState().errnoAt)
+	end 'cErrnoLocation'
+
+	function cDlopen(mutates self)
+		let name = self.cText(self.cArgument(0))
+		if self.halted() then return
+		if name != CLibrary.libc.rawValue and not process.fds.lowestFree(0, limit: table.itemAt(process.limits, at: limitsOfFiles)).isSome() 'full'
+			self.gap(GapKind.processes, what: "a load of the library {name} with no descriptor left to open it by")
+			return
+		end 'full'
+		let mode = self.cInt(1)
+		if mode != linuxRtldNow 'mode'
+			self.gap(GapKind.processes, what: "a load of a library in the mode {mode:x}")
+			return
+		end 'mode'
+		if missingLibraries.contains(name) 'missing'
+			self.loaderAnswered(Option.some(LoaderFailure.make("{name}: cannot open shared object file", errno: Option.some(linuxEnoent))))
+			self.cReturns(0)
+			return
+		end 'missing'
+		let library = try CLibrary.fromRawValue(name) otherwise 'other'
+			self.gap(GapKind.processes, what: "a load of the library {name}")
+			return
+		end 'other'
+		self.loaderAnswered(Option.none)
+		self.cReturns(cHandle(library))
+	end 'cDlopen'
+
+	// cDlsym looks a name up by a handle. The scope of the program itself (RTLD_DEFAULT) is that of libc, the one library that its image needs.
+	function cDlsym(mutates self)
+		let handle = self.cArgument(0)
+		let name = self.cText(self.cArgument(1))
+		if self.halted() then return
+		let asked = Option.some(CLibrary.libc) if handle == linuxRtldDefault else cLibraryAt(handle)
+		if not asked.isSome() 'handle'
+			self.gap(GapKind.processes, what: "a look up of C's {name} by the handle {handle:x}")
+			return
+		end 'handle'
+		let library = asked.unwrap()
+		for called in CFunction.allCases 'functions'
+			let home = cLibraryOf(called)
+			if home.isSome() and cFunctionName(called) == name and library.finds(libraryNamed(home.unwrap())) 'found'
+				self.loaderAnswered(Option.none)
+				self.cReturns(cAddress(called))
+				return
+			end 'found'
+		end 'functions'
+		if not cAbsentFrom(name).holds(library.rawValue) 'other'
+			self.gap(GapKind.processes, what: "a look up of C's {name} in {library.rawValue}")
+			return
+		end 'other'
+		self.loaderAnswered(Option.some(LoaderFailure.make("/lib/{libcDirectory}/{library.rawValue}: undefined symbol: {name}", errno: Option.none)))
+		self.cReturns(0)
+	end 'cDlsym'
+
+	function loaderAnswered(mutates self, consumes failure Option with LoaderFailure)
+		var state = self.libcState()
+		state.failure = failure
+		process.libc = Option.some(state)
+	end 'loaderAnswered'
+
+	function cDlerror(mutates self)
+		let state = self.libcState()
+		if not state.failure.isSome() 'none'
+			self.cReturns(0)
+			return
+		end 'none'
+		let failure = state.failure.clone().unwrap()
+		var text = failure.text.clone()
+		if failure.errno.isSome() 'system'
+			let errno = failure.errno.clone().unwrap()
+			if errno != linuxEnoent then panic("model: an error of the loader whose text the model has none of")
+			text = "{text}: No such file or directory"
+			self.setErrno(errno)
+		end 'system'
+		var bytes = text.toByteArray()
+		bytes.push(0 as Byte)
+		if bytes.count() > loaderTextBytes 'long'
+			self.gap(GapKind.unmodelled, what: "a text of dlerror of {bytes.count()} bytes")
+			return
+		end 'long'
+		try memory.writeBytes(state.textAt, bytes: bytes) otherwise (fault) 'unwritten'
+			self.faulted(fault)
+			return
+		end 'unwritten'
+		self.loaderAnswered(Option.none)
+		self.cReturns(state.textAt)
+	end 'cDlerror'
+
+	// cSignal is signal(signal, handler) with BSD's rules.
+	function cSignal(mutates self)
+		let signal = self.cInt(0)
+		if self.cArgument(1) == cSignalError or signal == 0 or signal >= cPastSignals or cInternalSignals.contains(signal) 'refused'
+			self.cFails(linuxEinval, result: cSignalError)
+			return
+		end 'refused'
+		let sp = thread.regs.sp()
+		let new = ir.wrapSub(target.alignDown(sp, alignment: callAlignment), b: 2 * linuxSigactionBytes)
+		let old = ir.wrapAdd(new, b: linuxSigactionBytes)
+		self.storeWord(ir.wrapAdd(new, b: linuxSigactionHandlerOffset), value: self.cArgument(1))
+		self.storeWord(ir.wrapAdd(new, b: linuxSigactionFlagsOffset), value: linuxSaRestart or linuxSaRestorer)
+		self.storeWord(ir.wrapAdd(new, b: linuxSigactionRestorerOffset), value: cAddress(CFunction.restoreRt))
+		self.storeWord(ir.wrapAdd(new, b: linuxSigactionMaskOffset), value: pendingBit(signal))
+		match consumes self.cSystem([signal, new, old, linuxSignalMaskBytes] as Words) 'answer'
+			some(answer) then self.signalSet(answer, old: old)
+			none then return
+		end 'answer'
+	end 'cSignal'
+
+	function signalSet(mutates self, answer Count, old Count)
+		if answer != 0 'refused'
+			self.cFails(ir.wrapSub(0, b: answer), result: cSignalError)
+			return
+		end 'refused'
+		let before = self.loadWord(ir.wrapAdd(old, b: linuxSigactionHandlerOffset))
+		self.cReturns(before)
+	end 'signalSet'
+
+	function cRestoreRt(mutates self)
+		_ = self.cSystem(Words.create(0))
+	end 'cRestoreRt'
+
+	function cCalloc(mutates self)
+		let bytes = try self.cArgument(0) * self.cArgument(1) otherwise 'large'
+			self.cFails(linuxEnomem, result: 0)
+			return
+		end 'large'
+		let block = self.cAllocated(bytes)
+		if block.isSome() then self.cReturns(block.unwrap())
+	end 'cCalloc'
+
+	// cAllocated is a new block, whose bytes are 0, none where C has none to give and the function that asked for it has returned.
+	function cAllocated(mutates self, bytes Count) returns Option with Count
+		if bytes > longestRequest then return self.noBlock()
+		let rounded = target.alignDown(ir.wrapAdd(bytes, b: 2 * chunkHeadBytes - 1), alignment: chunkHeadBytes)
+		let size = chunkLeastBytes if rounded < chunkLeastBytes else rounded
+		let pages = pagesRoundedUp(size)
+		if not pages.isSome() then return self.noBlock()
+		let length = pages.unwrap()
+		let asked = self.cSystem([0, length, linuxProtReadWrite, linuxMapAnonPrivate, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words)
+		if not asked.isSome() then return Option.none
+		let start = asked.unwrap()
+		if isErrno(start) then return self.noBlock()
+		let before = ir.wrapSub(length, b: size)
+		let chunk = ir.wrapAdd(start, b: before)
+		self.storeWord(chunk, value: before)
+		self.storeWord(wordsPast(chunk, words: 1), value: size or chunkMapped)
+		return Option.some(ir.wrapAdd(chunk, b: chunkHeadBytes))
+	end 'cAllocated'
+
+	function noBlock(mutates self) returns Option with Count
+		self.cFails(linuxEnomem, result: 0)
+		return Option.none
+	end 'noBlock'
+
+	function cFree(mutates self)
+		let block = self.cArgument(0)
+		if block != 0 'block'
+			let chunk = ir.wrapSub(block, b: chunkHeadBytes)
+			let before = self.loadWord(chunk)
+			let size = self.loadWord(wordsPast(chunk, words: 1))
+			if self.halted() then return
+			let start = ir.wrapSub(chunk, b: before)
+			let length = ir.wrapAdd(before, b: size and not (chunkHeadBytes - 1))
+			if (size and chunkMapped) == 0 or not pageAligned(start) or not pageAligned(length) 'other'
+				self.gap(GapKind.processes, what: "a free of {block:x}, which is no block of C's")
+				return
+			end 'other'
+			_ = self.cSystem([start, length] as Words)
+		end 'block'
+		self.cReturns(0)
+	end 'cFree'
+
+	function cAbs(mutates self)
+		self.cReturnsInt(magnitude(self.cSigned(0)))
+	end 'cAbs'
+
+	function cSigned(index Count) returns Count
+		return extendedFrom(self.cArgument(index), bits: 32, signed: true)
+	end 'cSigned'
+
+	// cDiv is div(n, by), whose quotient and remainder are the halves of its result. C has none where the quotient is no int.
+	function cDiv(mutates self)
+		let n = self.cSigned(0)
+		let by = self.cSigned(1)
+		let negative = ((n xor by) and signBit) != 0
+		let quotient = try magnitude(n) / magnitude(by) otherwise intSignBit
+		if by == 0 or (quotient == intSignBit and not negative) 'undefined'
+			self.gap(GapKind.unmodelled, what: "a div of C's whose quotient is no int")
+			return
+		end 'undefined'
+		let given = ir.wrapSub(0, b: quotient) if negative else quotient
+		let left = ir.wrapSub(n, b: ir.wrapMul(given, b: by))
+		self.cReturns((given and intArgumentMask) or ir.wrapMul(left, b: intArgumentMask + 1))
+	end 'cDiv'
+
+	function cStrlen(mutates self)
+		let length = self.cLength(self.cArgument(0), most: longestRequest)
+		self.cReturns(length)
+	end 'cStrlen'
+
+	function cStrnlen(mutates self)
+		let length = self.cLength(self.cArgument(0), most: self.cArgument(1))
+		self.cReturns(length)
+	end 'cStrnlen'
+
+	// cLength is how many bytes come before the zero of a text, of which it reads no more than most.
+	function cLength(mutates self, address Count, most Count) returns Count
+		var length = 0 as Count
+		while length < most and self.load(ir.wrapAdd(address, b: length), width: ir.RawWidth.width8) != 0 'bytes'
+			length = table.successor(length)
+		end 'bytes'
+		return length
+	end 'cLength'
+
+	function cStrchr(mutates self)
+		let wanted = self.cArgument(1) and lowByte
+		var at = self.cArgument(0)
+		while true 'bytes'
+			let byte = self.load(at, width: ir.RawWidth.width8)
+			if self.halted() then return
+			if byte == wanted then break 'bytes'
+			if byte == 0 'none'
+				self.cReturns(0)
+				return
+			end 'none'
+			at = ir.wrapAdd(at, b: 1)
+		end 'bytes'
+		self.cReturns(at)
+	end 'cStrchr'
+
+	function cMemcpy(mutates self)
+		let to = self.cArgument(0)
+		let from = self.cArgument(1)
+		let count = self.cArgument(2)
+		if count != 0 and (ir.wrapSub(to, b: from) < count or ir.wrapSub(from, b: to) < count) 'overlap'
+			self.gap(GapKind.unmodelled, what: "a memcpy of C's between areas that overlap")
+			return
+		end 'overlap'
+		self.cMemmove()
+	end 'cMemcpy'
+
+	function cMemmove(mutates self)
+		let count = self.cArgument(2)
+		if count != 0 then self.copyRun(self.cArgument(1), target: self.cArgument(0), count: count)
+		self.cReturns(self.cArgument(0))
+	end 'cMemmove'
+
+	function cStrdup(mutates self)
+		let text = self.cArgument(0)
+		let bytes = table.successor(self.cLength(text, most: longestRequest))
+		if self.halted() then return
+		let block = self.cAllocated(bytes)
+		if not block.isSome() then return
+		self.copyRun(text, target: block.clone().unwrap(), count: bytes)
+		self.cReturns(block.unwrap())
+	end 'cStrdup'
+
+	function cGetenv(mutates self)
+		let name = "{self.cText(self.cArgument(0))}="
+		if name == "=" 'unnamed'
+			self.cReturns(0)
+			return
+		end 'unnamed'
+		var place = self.libcState().environment
+		while not self.halted() 'variables'
+			let variable = self.loadWord(place)
+			if variable == 0 'none'
+				self.cReturns(0)
+				return
+			end 'none'
+			if self.cText(variable).startsWith(name) 'found'
+				self.cReturns(ir.wrapAdd(variable, b: name.byteLength()))
+				return
+			end 'found'
+			place = wordsPast(place, words: 1)
+		end 'variables'
+	end 'cGetenv'
+
+	function cClose(mutates self)
+		self.cCallReturned([self.cInt(0)] as Words)
+	end 'cClose'
+
+	function cDup2(mutates self)
+		let from = self.cInt(0)
+		let to = self.cInt(1)
+		if from != to 'two'
+			self.cCallReturned([from, to, 0] as Words)
+			return
+		end 'two'
+		self.cAnswers(to if process.fds.at(from).isSome() else errnoWord(linuxEbadf))
+	end 'cDup2'
+
+	function cGetpid(mutates self)
+		self.cCallReturned(Words.create(0))
+	end 'cGetpid'
+
+	function cGetpgrp(mutates self)
+		self.cCallReturned([0] as Words)
+	end 'cGetpgrp'
+
+	function cFork(mutates self, step Count)
+		if step == cForked 'forked'
+			self.cAnswers(thread.regs.word(syscallResult()))
+			return
+		end 'forked'
+		self.cForks()
+	end 'cFork'
+
+	// cForks makes a process, in both of which the function goes on at its next step with the answer of clone. The child is the caller's copy, its
+	// frames and libc's memory too.
+	function cForks(mutates self)
+		thread.pc = ir.wrapAdd(thread.pc, b: cStepBytes)
+		match consumes self.cSystem([target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words) 'answer'
+			some(answer) then thread.regs.setWord(syscallResult(), value: answer)
+			none then return
+		end 'answer'
+	end 'cForks'
+
+	// cWait is wait(status), the words of whose call go into their registers a step before it, so that the call can be made again.
+	function cWait(mutates self, step Count)
+		if step == cWaitCalled 'call'
+			self.callStep(self.cCalled(), bytes: cStepBytes)
+			return
+		end 'call'
+		if step == cWaited 'waited'
+			self.cAnswers(thread.regs.word(syscallResult()))
+			return
+		end 'waited'
+		let status = self.cArgument(0)
+		for (at, word) in ([intArgumentMask, status, 0, 0] as Words).enumerated() 'registers'
+			thread.regs.setWord(syscallArg(at as Count), value: word)
+		end 'registers'
+		thread.pc = ir.wrapAdd(thread.pc, b: cStepBytes)
+	end 'cWait'
+
+	function cDaemon(mutates self, step Count)
+		if step == cDaemonParent 'parent'
+			self.cExits(0)
+			return
+		end 'parent'
+		if step == cDaemonChild 'child'
+			match consumes self.cSystem(Words.create(0)) 'session'
+				some(answer) then self.cAnswers(answer if isErrno(answer) else 0)
+				none then return
+			end 'session'
+			return
+		end 'child'
+		if step != cForked 'fork'
+			if self.cInt(0) == 0 or self.cInt(1) == 0 'changes'
+				self.gap(GapKind.processes, what: "a daemon of C's that changes its directory or closes its streams")
+				return
+			end 'changes'
+			self.cForks()
+			return
+		end 'fork'
+		let child = thread.regs.word(syscallResult())
+		if isErrno(child) 'refused'
+			self.cAnswers(child)
+			return
+		end 'refused'
+		let next = cDaemonChild if child == 0 else cDaemonParent
+		thread.pc = ir.wrapAdd(cAddress(CFunction.daemon), b: ir.wrapMul(next, b: cStepBytes))
+	end 'cDaemon'
+
+	function cFabs(mutates self)
+		let value = thread.regs.of(backend.stubFloatArg(ast.TargetSystem.linux, number: 0))
+		self.returnFrom()
+		self.cDestroys()
+		thread.regs.set(backend.stubResultFloat(ast.TargetSystem.linux, number: 0), value: value and not signBit)
+	end 'cFabs'
+end 'Machine'
+
+// isErrno is whether what a system call answered is an error, whose number it has below 0.
+function isErrno(answer Count) returns bool
+	return answer > ir.wrapSub(0, b: largestErrno + 1)
+end 'isErrno'
+
+function magnitude(value Count) returns Count
+	return ir.wrapSub(0, b: value) if (value and signBit) != 0 else value
+end 'magnitude'
+
+function libraryNamed(file String) returns CLibrary
+	return try CLibrary.fromRawValue(file) otherwise panic("model: a function of C in {file}, which no worker loads")
+end 'libraryNamed'
+
+function cLibraryAt(handle Count) returns Option with CLibrary
+	for library in CLibrary.allCases 'libraries'
+		if cHandle(library) == handle then return Option.some(library)
+	end 'libraries'
+	return Option.none
+end 'cLibraryAt'

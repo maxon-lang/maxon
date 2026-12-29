@@ -180,6 +180,17 @@ extension Machine
 		end 'number'
 	end 'fileNamed'
 
+	// inC is whether a function of C's makes the running thread's call. A library may close any number, twice too, and the runtime's code in
+	// its process has to bear it: a number that C closed is one that the process was told is closed.
+	function inC() returns bool
+		return match thread.running 'running'
+			cRunning gives true
+			irRunning or
+			routineRunning or
+			intrinsicRunning gives false
+		end 'running'
+	end 'inC'
+
 	// numbered is what a number that a call names is now, which the oracle badDescriptor is told of (numbers.maxon). A number past the most of
 	// fds Linux numbers is closed as well, but was never open to be closed. A probe can enumerate the table without naming an unknown file.
 	function numbered(mutates self, fd Count, call SystemCall, args Words) returns Numbered
@@ -196,13 +207,15 @@ extension Machine
 		let found = process.fds.at(fd)
 		if not found.isSome() 'closed'
 			// A diagnostic can take EBADF on a closed standard stream. A reused slot still goes through numberUsed.
-			if call != SystemCall.write or fd >= standardStreams then memory.races.numberMissed(processAt, number: fd, asks: asks)
+			if call != SystemCall.write or fd >= standardStreams then memory.races.numberMissed(processAt, number: fd, asks: asks or self.inC())
 			return Numbered.closed
 		end 'closed'
 		if asks 'asks'
 			memory.races.numberAsked(processAt, number: fd)
 		end 'asks' else 'uses'
-			memory.races.numberUsed(processAt, number: fd, closes: call == SystemCall.close)
+			let closes = call == SystemCall.close
+			memory.races.numberUsed(processAt, number: fd, closes: closes)
+			if closes and self.inC() then memory.races.numberMissed(processAt, number: fd, asks: true)
 		end 'uses'
 		return Numbered.file(found.unwrap().file)
 	end 'numbered'

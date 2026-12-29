@@ -1,0 +1,219 @@
+// The stubs of foreign functions as the model runs them, from the plan of a call that the backend's emitters write (backend.StubPlan), with the
+// frame of the x64 one: what a stub needs after C has come back lies in memory, below its frame pointer.
+
+// The step of a stub that the C function returns to.
+let stubCReturned = 1 as Count
+
+let stubRecordRegister = target.X64Register.r10
+
+let stubFunctionRegister = target.X64Register.r11
+
+// runStubCode runs a step of a stub or an entry of a table of them, which symbol names, and is false where symbol is other code.
+function runStubCode(mutates m Machine, symbol String, step Count, start Count) returns bool
+	let signature = m.linked.stubNamed(symbol)
+	if signature.isSome() 'stub'
+		foreignStub(m, signature: signature.unwrap(), step: step, start: start)
+		return true
+	end 'stub'
+	if symbol != backend.foreignStubTableSymbol and symbol != backend.foreignRoleTableSymbol then return false
+	let listed = m.linked.stubListed(symbol, entry: step / backend.foreignStubEntryBytes)
+	if step mod backend.foreignStubEntryBytes != 0 or not listed.isSome() 'inside'
+		m.gap(GapKind.unmodelled, what: "a jump into {symbol} that enters none of its stubs")
+		return true
+	end 'inside'
+	m.jumpToSymbol(backend.foreignStubSymbol(listed.unwrap()))
+	return true
+end 'runStubCode'
+
+function foreignStub(mutates m Machine, signature ast.ForeignSignature, step Count, start Count)
+	let plan = backend.StubPlan.of(signature, platform: ast.Target.linuxX64())
+	if step == stubStart 'start'
+		stubEntered(m, plan: plan)
+		stubHalf(m, plan: plan, returned: false)
+		if m.halted() then return
+		m.pushReturn(ir.wrapAdd(start, b: stubCReturned))
+		m.thread.pc = m.thread.regs.of(stubFunctionRegister)
+		return
+	end 'start'
+	if step == stubCReturned 'returned'
+		stubHalf(m, plan: plan, returned: true)
+		stubVectors(m, saves: false)
+		leaveRoutineFrame(m)
+		m.returnFrom()
+		return
+	end 'returned'
+	m.gap(GapKind.unmodelled, what: "a jump into a foreign stub past its steps")
+end 'foreignStub'
+
+function stubEntered(mutates m Machine, plan backend.StubPlan)
+	let record = m.thread.regs.word(argNumber(0))
+	enterStub(m)
+	let vectors = backend.hostChangedVectors(ast.TargetSystem.linux)
+	let bytes = ir.wrapAdd(backend.stubLocalBytes(ast.TargetSystem.linux, vectors: vectors), b: plan.frameBytes)
+	m.lowerSp(ir.wrapSub(target.alignDown(m.thread.regs.sp(), alignment: callAlignment), b: bytes))
+	stubVectors(m, saves: true)
+	m.storeWord(displaced(m.thread.regs.fp(), disp: backend.stubRecordSlot), value: record)
+	m.thread.regs.set(stubRecordRegister, value: record)
+	let errno = m.loadWord(ir.wrapAdd(record, b: foreignCallErrnoPlaceOffset))
+	m.store(errno, value: 0, width: ir.RawWidth.width32)
+	let called = m.loadWord(ir.wrapAdd(record, b: foreignCallFunctionOffset))
+	m.thread.regs.set(stubFunctionRegister, value: called)
+end 'stubEntered'
+
+function stubVectors(mutates m Machine, saves bool)
+	let vectors = backend.hostChangedVectors(ast.TargetSystem.linux)
+	for (nth, n) in vectors.enumerated() 'vectors'
+		let slot = backend.stubVectorSlot(ast.TargetSystem.linux, vectors: vectors, nth: nth as Count)
+		keepVector(m, n: n, at: displaced(m.thread.regs.fp(), disp: slot), saves: saves)
+	end 'vectors'
+end 'stubVectors'
+
+// stubHalf does the steps of a plan that come before the call of the C function, or those that come after it.
+function stubHalf(mutates m Machine, plan backend.StubPlan, returned bool)
+	var past = false
+	for step in plan.steps 'steps'
+		if past == returned then stubStep(m, step: step)
+		if step.callsFunction() then past = true
+		if past and not returned then return
+	end 'steps'
+end 'stubHalf'
+
+function stubStep(mutates m Machine, step backend.StubStep)
+	match step 'step'
+		copyRecord(index, bytes, start) then stubCopiesRecord(m, index: index, bytes: bytes, start: start)
+		passScalar(index, cType, place, widens) then stubPassesScalar(m, index: index, cType: cType, place: place, widens: widens)
+		passPart(piece, source) then stubPassesPart(m, piece: piece, source: source)
+		passAddress(start, place) then stubPassesAddress(m, start: start, place: place)
+		passResultAddress(_) then panic("model: x64 has no register for the address of a result")
+		callFunction then return
+		keepResult(pieces) then stubKeepsResult(m, pieces: pieces)
+		keepErrors then stubKeepsErrors(m)
+		giveScalar(cType) then stubGivesScalar(m, cType: cType)
+		giveRecord(index, bytes, source) then stubGivesRecord(m, index: index, bytes: bytes, source: source)
+		giveNothing then m.thread.regs.setWord(resultNumber(false), value: 0)
+	end 'step'
+end 'stubStep'
+
+// stubArgument is the argument word index of the record of a call.
+function stubArgument(mutates m Machine, record Count, index Count) returns Count
+	return m.loadWord(ir.wrapAdd(record, b: backend.stubArgumentOffset(index)))
+end 'stubArgument'
+
+function stubRoom(m Machine, start Count) returns Count
+	return ir.wrapAdd(m.thread.regs.sp(), b: start)
+end 'stubRoom'
+
+function stubCopiesRecord(mutates m Machine, index Count, bytes Count, start Count)
+	let from = stubArgument(m, record: m.thread.regs.of(stubRecordRegister), index: index)
+	copyPages(m, from: from, to: stubRoom(m, start: start), count: bytes)
+end 'stubCopiesRecord'
+
+function stubPassesAddress(mutates m Machine, start Count, place backend.CPlace)
+	let address = stubRoom(m, start: start)
+	stubSettles(m, place: place, value: address)
+end 'stubPassesAddress'
+
+function stubPassesScalar(mutates m Machine, index Count, cType ast.CType, place backend.CPlace, widens bool)
+	let word = stubArgument(m, record: m.thread.regs.of(stubRecordRegister), index: index)
+	let isFloat = not place.onStack() and place.registerClass() == backend.CRegisterClass.float
+	stubSettles(m, place: place, value: widened(word, widening: backend.argumentWidening(cType)) if widens and not isFloat else word)
+end 'stubPassesScalar'
+
+function stubPassesPart(mutates m Machine, piece backend.CPiece, source backend.StubSource)
+	let value = match source 'source'
+		given(index) gives stubGivenPart(m, piece: piece, index: index)
+		copied(start) gives m.loadWord(stubRoom(m, start: ir.wrapAdd(start, b: piece.offset)))
+		placed gives panic("model: a piece of a record that is in its place already")
+	end 'source'
+	stubSettles(m, place: piece.place, value: value)
+end 'stubPassesPart'
+
+function stubGivenPart(mutates m Machine, piece backend.CPiece, index Count) returns Count
+	let record = stubArgument(m, record: m.thread.regs.of(stubRecordRegister), index: index)
+	return m.load(ir.wrapAdd(record, b: piece.offset), width: widthOfBytes(piece.bytes as Count))
+end 'stubGivenPart'
+
+function stubSettles(mutates m Machine, place backend.CPlace, value Count)
+	match place 'place'
+		register(class, number) then stubSettlesInRegister(m, class: class, number: number, value: value)
+		stack(offset) then m.storeWord(stubRoom(m, start: offset), value: value)
+	end 'place'
+end 'stubSettles'
+
+function stubSettlesInRegister(mutates m Machine, class backend.CRegisterClass, number Count, value Count)
+	match class 'class'
+		word then m.thread.regs.setWord(hostArg(number), value: value)
+		float then m.thread.regs.set(backend.stubFloatArg(ast.TargetSystem.linux, number: number), value: value)
+	end 'class'
+end 'stubSettlesInRegister'
+
+function stubKeepsResult(mutates m Machine, pieces backend.CPieces)
+	for piece in pieces 'pieces'
+		let number = piece.place.registerIndex()
+		let register = match piece.place.registerClass() 'class'
+			word gives backend.stubResultWord(ast.TargetSystem.linux, number: number)
+			float gives backend.stubResultFloat(ast.TargetSystem.linux, number: number)
+		end 'class'
+		m.storeWord(stubResultAt(m, offset: piece.offset), value: m.thread.regs.of(register))
+	end 'pieces'
+end 'stubKeepsResult'
+
+// stubResultAt is where the stub keeps the piece of the result that starts offset bytes into it.
+function stubResultAt(m Machine, offset Count) returns Count
+	return displaced(m.thread.regs.fp(), disp: backend.stubResultSlot(ast.TargetSystem.linux, offset: offset))
+end 'stubResultAt'
+
+function stubKeepsErrors(mutates m Machine)
+	let record = stubRecord(m)
+	let place = m.loadWord(ir.wrapAdd(record, b: foreignCallErrnoPlaceOffset))
+	let errno = m.load(place, width: ir.RawWidth.width32)
+	m.storeWord(ir.wrapAdd(record, b: foreignCallErrnoOffset), value: widened(errno, widening: backend.resultWidening(ast.CType.int32)))
+end 'stubKeepsErrors'
+
+function stubRecord(mutates m Machine) returns Count
+	return m.loadWord(displaced(m.thread.regs.fp(), disp: backend.stubRecordSlot))
+end 'stubRecord'
+
+function stubGivesScalar(mutates m Machine, cType ast.CType)
+	let held = m.loadWord(stubResultAt(m, offset: 0))
+	m.thread.regs.setWord(resultNumber(false), value: widened(held, widening: backend.resultWidening(cType)))
+end 'stubGivesScalar'
+
+function stubGivesRecord(mutates m Machine, index Count, bytes Count, source backend.StubResultSource)
+	let record = stubRecord(m)
+	let to = stubArgument(m, record: record, index: index)
+	let from = match source 'source'
+		room(start) gives stubRoom(m, start: start)
+		kept gives stubResultAt(m, offset: 0)
+	end 'source'
+	copyPages(m, from: from, to: to, count: bytes)
+	m.thread.regs.setWord(resultNumber(false), value: 0)
+end 'stubGivesRecord'
+
+// widened is the word that the low end of a register is made.
+function widened(value Count, widening backend.StubWidening) returns Count
+	return match widening 'widening'
+		none gives value
+		extended(bits, signed) gives extendedFrom(value, bits: bits, signed: signed)
+		truth gives 1 if (value and lowByte) != 0 else 0
+	end 'widening'
+end 'widened'
+
+// extendedFrom is the word of the low bits of a value, by their sign where signed.
+function extendedFrom(value Count, bits Count, signed bool) returns Count
+	let past = try (1 as Count) shl bits otherwise panic("model: a C type of a whole word that is extended")
+	let sign = past / 2
+	let low = value and ir.wrapSub(past, b: 1)
+	if not signed then return low
+	return ir.wrapSub(low xor sign, b: sign)
+end 'extendedFrom'
+
+function widthOfBytes(bytes Count) returns ir.RawWidth
+	return match bytes 'bytes'
+		1 gives ir.RawWidth.width8
+		2 gives ir.RawWidth.width16
+		4 gives ir.RawWidth.width32
+		8 gives ir.RawWidth.width64
+		default panic("model: no load of {bytes} bytes")
+	end 'bytes'
+end 'widthOfBytes'

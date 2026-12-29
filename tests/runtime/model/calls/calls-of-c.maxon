@@ -1,0 +1,192 @@
+// What the machine model says that C's functions answer (cfunctions.tsv), each beside what C itself answers natively. The names before the first
+// colon of a line are the rows that it holds: what the worker calls by itself is held by the start and the end of one.
+// with: foreigners
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes foreign
+//> __libc_start_main, dlopen, dlsym, abs: a worker starts, and the absolute value of -7 is 7
+//> div: 17 by -5: -3 2, and -17 by 5: -3 -2
+//> calloc, free: at a multiple of 16: true, of 6 zeros: 0 0 0 0 0 0, and too many: null, errno 12
+//> strlen, memmove, memcpy: abcd put in the block: 4, and its bytes from the second on: 98 99 100 0 0 0
+//> strnlen: of four letters at most 2: 2, at most 9: 4
+//> strdup: a copy of its own, as long: 6
+//> strchr: from the first p of apple: pple, and of a letter that is not there: null
+//> getenv: the search path is the program's own: true, and a variable that is not set: null
+//> fabs: of -2.5: 2.5
+//> close, __errno_location: of no descriptor: -1, errno 9
+//> dup2: one number to 90: 90, 90 to itself: 90, and one that is not open to itself: -1, errno 9
+//> getpid, getpgrp: the worker's own: true, and a group that it does not lead: true
+//> signal: ignored after the default: 0, the default after that: 1, and of the number 32: -1, errno 22
+//> __restore_rt: a call after a signal that the worker's handler takes: 7
+//> fork, wait: C waits for the process that it forked: true, and there is no other: -1, errno 10
+//> exit: exited 3
+//> daemon: exited 0
+//> no_such_function: not found, and the text names it: true
+//> libnothere.so, dlerror: not found, and the text names it: true
+//> libmx-no-such-library.so: not found, and the text names it: true
+
+// Address is an address of the worker's memory, 0 for null.
+typealias Address = int(0 to u64.max) implements CUint64
+
+typealias Letter = int(0 to 127) implements CInt8
+
+typealias Letters = Array with Letter
+
+type Division
+	export var quotient as CInt
+	export var remainder as CInt
+end 'Division'
+
+foreign type C has library "libc.so.6"
+	foreign function abs(n CInt) returns CInt
+	foreign function div(n CInt, by CInt) returns Division
+	foreign function calloc(count CSize, bytes CSize) returns Address
+	foreign function free(block Address)
+	foreign function strlen(text Address) returns CSize
+	foreign function memmove(to Address, from String, bytes CSize) returns Address
+	foreign function memcpy(mutates to Letters, from Address, bytes CSize) returns Address
+	foreign function strnlen(text String, most CSize) returns CSize
+	foreign function strdup(text String) returns Address
+	foreign function strchr(text String, letter CInt) returns Option with String
+	foreign function getenv(name String) returns Option with String
+end 'C'
+
+foreign type Maths has library "libm.so.6"
+	foreign function fabs(x CDouble) returns CDouble
+end 'Maths'
+
+let listedLetters = 6 as CSize
+
+let blockBytes = 24 as CSize
+
+// More than any block has, by a product that is no overflow.
+let tooMany = 0x4000000000000000 as CSize
+
+let absIndex = 0 as Count
+
+let handled = 2 as Count
+
+let quiet = 10 as Count
+
+let internal = 32 as Count
+
+let ignored = 1 as Count
+
+let freeNumber = 90 as Count
+
+let closedNumber = 91 as Count
+
+function main() returns ExitCode
+	var c = try C.open() otherwise (e) 'failed'
+		panic("{openText(e)}")
+	end 'failed'
+	try values(c) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	c.close()
+	var m = try Maths.open() otherwise (e) 'failed'
+		panic("{openText(e)}")
+	end 'failed'
+	print("fabs: of -2.5: {try m.fabs(-2.5) otherwise 0.0}\n")
+	m.close()
+	let worker = clibrary()
+	descriptors(worker)
+	identities(worker)
+	signals(worker)
+	forks(worker)
+	ended("exit", words: 1, first: 3)
+	ended("daemon", words: 2, first: 1)
+	print("no_such_function: {missing(worker, status: lookUpNamed(worker, index: absIndex, name: "no_such_function", stub: stubOf(0)), name: "no_such_function")}\n")
+	print("libnothere.so, dlerror: {missing(worker, status: foreignLoad(worker, library: "libnothere.so"), name: "libnothere.so")}\n")
+	print("libmx-no-such-library.so: {missing(worker, status: foreignLoad(worker, library: "libmx-no-such-library.so"), name: "libmx-no-such-library.so")}\n")
+	foreignClose(worker)
+	return 0
+end 'main'
+
+function values(mutates c C) throws ForeignError
+	print("__libc_start_main, dlopen, dlsym, abs: a worker starts, and the absolute value of -7 is {try c.abs(-7)}\n")
+	let first = try c.div(17, by: -5)
+	let second = try c.div(-17, by: 5)
+	print("div: 17 by -5: {first.quotient} {first.remainder}, and -17 by 5: {second.quotient} {second.remainder}\n")
+	let block = try c.calloc(1, bytes: blockBytes)
+	let zeros = try lettersAt(c, address: block)
+	let none = try c.calloc(tooMany, bytes: 3)
+	print("calloc, free: at a multiple of 16: {block != 0 and block mod 16 == 0}, of 6 zeros: {zeros}, and too many: {"null" if none == 0 else "a block"}, errno {c.lastError().errno}\n")
+	_ = try c.memmove(block, from: "abcd", bytes: 5)
+	let length = try c.strlen(block)
+	let rest = try lettersAt(c, address: __Raw.wrappingAdd(block as Count, right: 1) as Address)
+	print("strlen, memmove, memcpy: abcd put in the block: {length}, and its bytes from the second on: {rest}\n")
+	try c.free(block)
+	let two = try c.strnlen("abcd", most: 2)
+	let four = try c.strnlen("abcd", most: 9)
+	print("strnlen: of four letters at most 2: {two}, at most 9: {four}\n")
+	let copy = try c.strdup("copied")
+	print("strdup: a copy of its own, as long: {try c.strlen(copy)}\n")
+	try c.free(copy)
+	let found = try c.strchr("apple", letter: 0x70)
+	let absent = try c.strchr("apple", letter: 0x7A)
+	print("strchr: from the first p of apple: {orNull(found)}, and of a letter that is not there: {orNull(absent)}\n")
+	let path = try c.getenv("PATH")
+	let ownPath = try Process.environmentVariable("PATH") otherwise ""
+	let unset = try c.getenv("MAXON_NO_SUCH_VARIABLE")
+	print("getenv: the search path is the program's own: {path.isSome() and orNull(path) == ownPath}, and a variable that is not set: {orNull(unset)}\n")
+end 'values'
+
+function lettersAt(mutates c C, address Address) returns String throws ForeignError
+	var letters = Letters.filled(listedLetters as Count, value: 1)
+	_ = try c.memcpy(letters, from: address, bytes: listedLetters)
+	return letters.joined(separator: " ")
+end 'lettersAt'
+
+function orNull(text Option with String) returns String
+	return match text 'text'
+		some(given) gives given.clone()
+		none gives "null"
+	end 'text'
+end 'orNull'
+
+// answer is an int that a function of C's gave, and errno where that is -1.
+function answer(worker Count, name String, words Count, first Count = 0, second Count = 0) returns String
+	let given = resultOf(worker, name: name, words: words, first: first, second: second) and lowHalfMask
+	return "-1, errno {foreignErrno(worker)}" if given == lowHalfMask else "{given}"
+end 'answer'
+
+function descriptors(worker Count)
+	print("close, __errno_location: of no descriptor: {answer(worker, name: "close", words: 1, first: noFd)}\n")
+	let copied = answer(worker, name: "dup2", words: 2, first: 0, second: freeNumber)
+	let same = answer(worker, name: "dup2", words: 2, first: freeNumber, second: freeNumber)
+	print("dup2: one number to 90: {copied}, 90 to itself: {same}, and one that is not open to itself: {answer(worker, name: "dup2", words: 2, first: closedNumber, second: closedNumber)}\n")
+	_ = answer(worker, name: "close", words: 1, first: freeNumber)
+end 'descriptors'
+
+function identities(worker Count)
+	let pid = resultOf(worker, name: "getpid", words: 0) and lowHalfMask
+	let group = resultOf(worker, name: "getpgrp", words: 0) and lowHalfMask
+	print("getpid, getpgrp: the worker's own: {pid == workerPid(worker) and pid != osProcessId()}, and a group that it does not lead: {group != pid}\n")
+end 'identities'
+
+function signals(worker Count)
+	let before = answer(worker, name: "signal", words: 2, first: quiet, second: ignored)
+	let after = answer(worker, name: "signal", words: 2, first: quiet, second: 0)
+	print("signal: ignored after the default: {before}, the default after that: {after}, and of the number 32: {answer(worker, name: "signal", words: 2, first: internal, second: ignored)}\n")
+	if failed(__Raw.syscall2(linuxSysKill, arg1: workerPid(worker), arg2: handled)) then panic("the worker took no signal")
+	print("__restore_rt: a call after a signal that the worker's handler takes: {answer(worker, name: "abs", words: 1, first: 7)}\n")
+end 'signals'
+
+function forks(worker Count)
+	let child = resultOf(worker, name: "fork", words: 0) and lowHalfMask
+	let ended = resultOf(worker, name: "wait", words: 1) and lowHalfMask
+	print("fork, wait: C waits for the process that it forked: {child != 0 and ended == child}, and there is no other: {answer(worker, name: "wait", words: 1)}\n")
+end 'forks'
+
+function ended(name String, words Count, first Count)
+	let worker = clibrary()
+	print("{name}: {endingName(worker, status: calledOf(worker, name: name, words: words, first: first, second: 1))}\n")
+	foreignClose(worker)
+end 'ended'
+
+function missing(worker Count, status Count, name String) returns String
+	if status != foreignNotFound then return endingName(worker, status: status)
+	return "not found, and the text names it: {says(foreignResultText(worker), part: name)}"
+end 'missing'

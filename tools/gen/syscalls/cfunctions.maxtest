@@ -1,0 +1,57 @@
+let cAbi = "const\twordBytes\t8\tplain\truntime\t-\tthe size of a word.\nconst\tlinuxSysMmap\t9\tplain\truntime model\t222\tmmap.\nconst\tlinuxSysWait4\t61\tplain\truntime model\t260\twait4.\nworkerImport\tlinux\tcalloc\tptr ptr -> ptr\nworkerImport\tlinux\tpthread_key_create\tptr ptr -> int\n"
+
+let callocRow = "calloc\tlibc.so.6\tanswered\tMmap\tof-c\tmalloc.c\n"
+
+let keyRow = "pthread_key_create\tlibc.so.6\tgap\t-\t-\t-\n"
+
+let otherRows = "wait\tlibc.so.6\tanswered\t- Wait4 -\tof-c\twait.c\nnone\tlibc.so.6\tabsent\t-\tof-c\tdl-lookup.c\nlibnone.so\t-\tmissing\t-\tof-c\tdl-load.c\n"
+
+function smallC() returns String
+	return "{callocRow}{keyRow}{otherRows}"
+end 'smallC'
+
+function cNames() returns abi.CallNames
+	return try abi.CallNames.of(cAbi, system: windowsSystem) otherwise (error) 'invalid'
+		panic("the small ABI table is refused: {error.text()}")
+	end 'invalid'
+end 'cNames'
+
+function cProblem(old String, new String) returns String
+	let taken = try generatedCFunctions(fixture.replacedOnce(smallC(), old: old, new: new), names: cNames()) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("the table of C's functions was accepted: it generated {taken.path}")
+end 'cProblem'
+
+test 'the functions of C are matched with no default arm, each to its function in the model or its gap'
+	let out = try generatedCFunctions(smallC(), names: cNames()) otherwise (error) 'refused'
+		panic("the small table is refused: {error.text()}")
+	end 'refused'
+	Expect.equal(out.path, expected: "maxon-bin/model/cfunctions_gen.maxon")
+	Expect.contains(out.code, needle: "enum CFunction\n\tcalloc\n\tpthreadKeyCreate\n\twait\nend 'CFunction'\n")
+	Expect.contains(out.code, needle: "\t\t\tcalloc then self.cCalloc()\n\t\t\tpthreadKeyCreate then self.cGap(called)\n\t\t\twait then self.cWait(step)\n\t\tend 'called'\n")
+	Expect.contains(out.code, needle: "\t\tcalloc gives CFunction.calloc\n\t\tpthreadKeyCreate gives CFunction.pthreadKeyCreate\n\tend 'kind'\n")
+	Expect.contains(out.code, needle: "\t\twait gives [Option.none, Option.some(SystemCall.wait4), Option.none] as CCalls\n")
+	Expect.contains(out.code, needle: "let missingLibraries = [\"libnone.so\"] as Texts\n")
+	Expect.contains(out.code, needle: "\tif name == \"none\" then return Option.some(\"libc.so.6\")\n")
+end 'the functions of C are matched with no default arm, each to its function in the model or its gap'
+
+test 'an import of the worker with no row is refused, and one that the table says is absent'
+	Expect.contains(cProblem(keyRow, new: ""), needle: "no row for pthread_key_create, which maxon-bin/backend/abi.tsv has a workerImport row of")
+	Expect.contains(cProblem(keyRow, new: "pthread_key_create\tlibc.so.6\tabsent\t-\tof-c\tdl-lookup.c\n"), needle: "no row for pthread_key_create")
+end 'an import of the worker with no row is refused, and one that the table says is absent'
+
+test 'an answered function names its case and its source, and a gap names no case'
+	Expect.contains(cProblem("Mmap\tof-c", new: "Mmap\t-"), needle: "calloc names no case that holds it")
+	Expect.contains(cProblem("of-c\tmalloc.c", new: "of-c\t-"), needle: "calloc names no source of its answer")
+	Expect.contains(cProblem("gap\t-\t-", new: "gap\t-\tof-c"), needle: "pthread_key_create is a gap, so no case holds it")
+end 'an answered function names its case and its source, and a gap names no case'
+
+test 'a row of C says nothing that its part has no use for'
+	Expect.contains(cProblem(keyRow, new: "{keyRow}{callocRow}"), needle: "calloc has two rows")
+	Expect.contains(cProblem("answered\tMmap", new: "answered\tMunmap"), needle: "calloc makes the system call Munmap, and maxon-bin/backend/abi.tsv has no constant linuxSysMunmap")
+	Expect.contains(cProblem("gap\t-", new: "gap\tMmap"), needle: "pthread_key_create is not answered, and makes system calls")
+	Expect.contains(cProblem("none\tlibc.so.6", new: "none\t-"), needle: "none is absent, and names no library that lacks it")
+	Expect.contains(cProblem("libnone.so\t-", new: "libnone.so\tlibc.so.6"), needle: "libnone.so is a library itself")
+	Expect.contains(cProblem("\tgap\t", new: "\tpartly\t"), needle: "partly")
+end 'a row of C says nothing that its part has no use for'

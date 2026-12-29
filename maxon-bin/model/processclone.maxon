@@ -120,7 +120,8 @@ extension Machine
 	end 'forgetProcessEntry'
 
 	function cloneProcess(mutates self, vfork bool) returns SyscallOutcome
-		if not thread.inFrame then return gapOf(GapKind.processes, what: "clone of a process outside a function of the IR")
+		let inC = process.libc.isSome() and not thread.inFrame
+		if not thread.inFrame and (not inC or vfork) then return gapOf(GapKind.processes, what: "clone of a process outside a function of the IR")
 		let owner = try system.processes.count() as ProcessIndex otherwise panic("model: more processes than threads")
 		let index = placeOf(system.threads.count())
 		let pid = self.registerChild(index, vfork: vfork)
@@ -135,16 +136,20 @@ extension Machine
 		made.limits = process.limits.clone()
 		made.umask = process.umask
 		made.leftAt = retired
+		made.libc = process.libc.clone()
 		if not vfork 'private'
 			made.parked = process.parked.clone()
 			framesHeld = heldSum(framesHeld, b: made.parked.heldBytes())
 		end 'private'
 		system.processes.push(ProcessSlot.some(made))
 		// visitSyscall advances before dispatch. The child must resume on clone itself to collect its zero result.
-		var child = self.clonedThread(pid, pc: self.stoppedInFrame())
+		// C's code is at its next step already, whose register of the result clonedThread gives the zero.
+		var child = self.clonedThread(pid, pc: thread.pc if inC else self.stoppedInFrame())
 		child.frames = thread.frames.clone()
-		child.frames.atInstr = table.predecessor(child.frames.atInstr)
-		child.resume = Resume.answered
+		if not inC 'instruction'
+			child.frames.atInstr = table.predecessor(child.frames.atInstr)
+			child.resume = Resume.answered
+		end 'instruction'
 		child.locals = thread.locals.clone()
 		child.altstack = thread.altstack.clone()
 		child.stack = thread.stack.clone()

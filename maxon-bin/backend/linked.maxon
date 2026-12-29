@@ -149,6 +149,22 @@ export type Linked
 		return parts.types.copied(ty as Count)
 	end 'typeSymbol'
 
+	// stubNamed is the signature of the C functions that the stub of a symbol calls, and stubListed that of an entry of the table of stubs of
+	// a symbol: none where the symbol is of no stub, or of no table with such an entry.
+	export function stubNamed(symbol String) returns Option with ast.ForeignSignature
+		parts.requireDescribed()
+		var slot as Count
+		if parts.stubs.find(symbol, slot: slot) then return Option.some(parts.stubs.valueAt(slot).clone())
+		return Option.none
+	end 'stubNamed'
+
+	export function stubListed(symbol String, entry Count) returns Option with ast.ForeignSignature
+		parts.requireDescribed()
+		var slot as Count
+		if not parts.stubTables.find(symbol, slot: slot) then return Option.none
+		return Option.some((try parts.stubTables.valueAt(slot).get(entry) otherwise return Option.none).clone())
+	end 'stubListed'
+
 	// textAddress is where the image holds the bytes of a literal the code of the unit at place unit of the layout points at
 	// (stringInto), none where that unit keeps no such literal.
 	export function textAddress(unit Count, text String) returns Option with Count
@@ -315,9 +331,13 @@ type LinkedParts
 	// types it names, by the type.
 	var routines as KindSymbols
 	var types as TypeSymbols
+	// stubs are the signatures of the stubs of foreign functions, by the stub's symbol, and stubTables those of the entries of their tables, by the
+	// table's.
+	var stubs as table.StringMap with ast.ForeignSignature
+	var stubTables as table.StringMap with ast.ForeignSignatures
 
 	static function none() returns LinkedParts
-		return LinkedParts{described: false, addresses: table.StringMap.new(), sections: LinkedSections.create(0), starts: project.CountList.create(0), texts: UnitTexts.create(0), counted: TextAddresses.new(), depthWords: UnitDepthWords.create(0), routines: KindSymbols.new(), types: TypeSymbols.new()}
+		return LinkedParts{described: false, addresses: table.StringMap.new(), sections: LinkedSections.create(0), starts: project.CountList.create(0), texts: UnitTexts.create(0), counted: TextAddresses.new(), depthWords: UnitDepthWords.create(0), routines: KindSymbols.new(), types: TypeSymbols.new(), stubs: table.StringMap.new(), stubTables: table.StringMap.new()}
 	end 'none'
 
 	// addCounted adds the addresses of the live counted texts of a unit that no unit before it keeps.
@@ -333,6 +353,14 @@ type LinkedParts
 		routines.add(u.needed.symbols)
 		addSymbols(u.typeSymbols, into: types)
 	end 'addNames'
+
+	function addStubs(mutates self, symbol String, consumes signatures ast.ForeignSignatures)
+		for signature in signatures 'stubs'
+			let stub = foreignStubSymbol(signature)
+			if not stubs.has(stub) then stubs.insert(stub, value: signature.clone())
+		end 'stubs'
+		stubTables.insert(symbol.clone(), value: signatures)
+	end 'addStubs'
 
 	function requireDescribed()
 		if not described then panic("link: the parts of a link that was not asked to describe them")
@@ -365,7 +393,7 @@ end 'requireSameSymbol'
 
 // describeParts are the parts of a link whose code and data are placed and patched (link), with the references of its code
 // as they were patched: a substitute's symbol is described as its own only by the map of the code's symbols (symbolMapText).
-function describeParts(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, image Image, places TablePlaces, sizes LinkSizes) returns LinkedParts
+function describeParts(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, image Image, places TablePlaces, sizes LinkSizes, system ast.TargetSystem) returns LinkedParts
 	var parts = LinkedParts.none()
 	parts.described = true
 	for u in 0 upto links.count() 'units'
@@ -379,10 +407,12 @@ function describeParts(links LinkUnitList, units LinkUnits, symbols SymbolIds, d
 		parts.addCounted(liveTexts(l, offsets: units.at(u).data.strings, image: image))
 		parts.addNames(units.at(u))
 	end 'units'
-	for rt in [ir.Rt.rtCodeMap, ir.Rt.rtWaitNames, ir.Rt.rtCodeStart, ir.Rt.rtCodeEnd, ir.Rt.rtTraceFacts, ir.Rt.rtLateFunctions, ir.Rt.rtForeignPartTables, ir.Rt.rtForeignPartsStart, ir.Rt.rtForeignPartsEnd] as ir.RtList 'tables'
+	for rt in [ir.Rt.rtCodeMap, ir.Rt.rtWaitNames, ir.Rt.rtCodeStart, ir.Rt.rtCodeEnd, ir.Rt.rtTraceFacts, ir.Rt.rtLateFunctions, ir.Rt.rtForeignPartTables, ir.Rt.rtForeignPartsStart, ir.Rt.rtForeignPartsEnd, ir.Rt.rtForeignImports, ir.Rt.rtForeignRoleStubs, ir.Rt.rtForeignFunctionsTable] as ir.RtList 'tables'
 		let symbol = ir.rtSymbol(rt)
 		addAddress(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, symbol: symbol, id: lookupSymbol(symbols, symbol: symbol))
 	end 'tables'
+	parts.addStubs(foreignStubTableSymbol, signatures: foreignSignaturesOf(units))
+	if hasForeignRole(system) then parts.addStubs(foreignRoleTableSymbol, signatures: foreignRoleSignatures(system))
 	addData(parts, image: image, rva: image.constRva, bytes: sizes.constant)
 	addData(parts, image: image, rva: image.dataRva, bytes: sizes.data)
 	return parts

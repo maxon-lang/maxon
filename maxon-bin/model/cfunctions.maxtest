@@ -1,0 +1,120 @@
+// The stack of the rig's caller of C, as a call leaves it: the return address at a word past a multiple of 16.
+let callerStack = scratch + 2 * linuxPageBytes - bytesPerWord
+
+let callerCode = 0x401000 as Count
+
+let keptWord = 0x1234 as Count
+
+// cRig is a machine whose process has a C library, about to enter a function of C's.
+function cRig(called CFunction, argument Count, seed ir.Word = 0) returns Machine
+	var m = kernelRig(ByteArray.create(0), seed: seed)
+	m.process.libc = Option.some(LibcState.make(scratch, textAt: scratch + linuxPageBytes))
+	for number in 0 upto generalCount 'registers'
+		m.thread.regs.setWord(number, value: keptWord)
+	end 'registers'
+	m.thread.regs.setSp(callerStack)
+	store64(m.memory, address: callerStack, value: callerCode)
+	m.thread.regs.setWord(hostArg(0), value: argument)
+	m.thread.pc = cAddress(called)
+	return m
+end 'cRig'
+
+function runsC(mutates m Machine)
+	runC(m, step: cStepAt(m.thread.pc).unwrap())
+end 'runsC'
+
+test 'every name of the table that is no gap has a case with a line of output of its own'
+	var problems = ast.StringList.create(0)
+	for name in cHeldNames 'names'
+		addCaseProblems(problems, name: name, stem: cHeldBy(name).unwrap(), constant: Option.none, grouped: true)
+	end 'names'
+	Expect.equal(problems.joined(separator: "\n"), expected: "")
+end 'every name of the table that is no gap has a case with a line of output of its own'
+
+test 'an address of C is a step only where one starts, and each lies in the page that Linux maps for no process'
+	for called in CFunction.allCases 'functions'
+		let steps = cCallsOf(called).count()
+		Expect.isTrue(steps <= cMostSteps, message: "{cFunctionName(called)} has more steps than lie before the next function")
+		for past in 0 upto cFunctionBytes 'bytes'
+			let starts = past mod cStepBytes == 0 and (past == 0 or past / cStepBytes < steps)
+			Expect.isTrue(cStepAt(ir.wrapAdd(cAddress(called), b: past)).isSome() == starts, message: "{past} bytes into {cFunctionName(called)}")
+		end 'bytes'
+	end 'functions'
+	for library in CLibrary.allCases 'libraries'
+		Expect.isFalse(cStepAt(cHandle(library)).isSome(), message: "the handle of {library.rawValue} is code")
+		Expect.isTrue(ir.wrapAdd(cHandle(library), b: cFunctionBytes) <= userSpaceEnd, message: "the handle of {library.rawValue} is past the page")
+	end 'libraries'
+end 'an address of C is a step only where one starts, and each lies in the page that Linux maps for no process'
+
+test 'no mapping reaches C, however it is asked for'
+	var m = newRig()
+	let fixed = linuxMapAnonPrivate or linuxMapFixed
+	for address in [cCodeStart, cCodeStart - linuxPageBytes] as Words 'fixed'
+		expectErrno(m, number: linuxSysMmap, args: [address, 2 * linuxPageBytes, linuxProtReadWrite, fixed, noFile, 0] as Words, errno: linuxEnomem)
+	end 'fixed'
+	let hinted = callOn(m, number: linuxSysMmap, args: [cCodeStart, linuxPageBytes, linuxProtReadWrite, linuxMapAnonPrivate, noFile, 0] as Words)
+	Expect.isTrue(hinted < cCodeStart, message: "a mapping that is asked for at C lies at {hinted:x}")
+	expectDone(m, number: linuxSysMmap, args: [cCodeStart - linuxPageBytes, linuxPageBytes, linuxProtReadWrite, fixed, noFile, 0] as Words, expected: cCodeStart - linuxPageBytes)
+	Expect.isTrue(m.memory.isFree(cCodeStart, length: linuxPageBytes))
+end 'no mapping reaches C, however it is asked for'
+
+test 'a store to a function of C and to a handle of a library is a fault of an address with no mapping'
+	for address in [cAddress(CFunction.signal), cHandle(CLibrary.libc)] as Words 'addresses'
+		var m = cRig(CFunction.abs, argument: 0)
+		m.storeWord(address, value: 7)
+		let raised = m.thread.raised.unwrap()
+		Expect.equal(raised.signal, expected: target.linuxSignalNumber("SIGSEGV"))
+		match raised.cause 'cause'
+			fault(code, at) then Expect.isTrue(code == linuxSegvMapErr and at == address, message: "the fault of {address:x} has the code {code} and the address {at:x}")
+			default panic("a store to C raised a signal of another cause")
+		end 'cause'
+	end 'addresses'
+end 'a store to a function of C and to a handle of a library is a fault of an address with no mapping'
+
+test 'a function of C that is entered with the stack pointer off its place is a finding'
+	var m = cRig(CFunction.abs, argument: 1)
+	m.thread.regs.setSp(callerStack - bytesPerWord)
+	runsC(m)
+	match m.ending.unwrap() 'end'
+		found(failure) then Expect.contains(failure.found, needle: "a call of C's abs with the stack pointer")
+		default panic("a call of C off its alignment ended otherwise")
+	end 'end'
+end 'a function of C that is entered with the stack pointer off its place is a finding'
+
+test 'a function of C keeps what the convention has it keep, and leaves the rest and what lies below the stack as the seed says'
+	var words = Words.create(0)
+	for seed in [1, 2] as Array with ir.Word 'seeds'
+		var m = cRig(CFunction.abs, argument: 0xFFFFFFF9, seed: seed)
+		let below = callerStack - bytesPerWord
+		store64(m.memory, address: below, value: keptWord)
+		runsC(m)
+		Expect.equal(m.thread.pc, expected: callerCode)
+		Expect.equal(m.thread.regs.sp(), expected: callerStack + bytesPerWord)
+		Expect.equal(m.thread.regs.word(handlerResult()) and intArgumentMask, expected: 7)
+		Expect.isTrue(m.thread.regs.word(handlerResult()) > intArgumentMask, message: "the upper half of an int is clear")
+		for number in 0 upto generalCount 'registers'
+			let kept = cKeptRegisters.contains(number)
+			if number != target.X64Register.rsp.rawValue as Count then Expect.isTrue((m.thread.regs.word(number) == keptWord) == kept, message: "the register {number}")
+		end 'registers'
+		Expect.isTrue(storedWord(m, address: below) != keptWord, message: "the word below the stack is kept")
+		words.push(m.thread.regs.word(handlerResult()))
+	end 'seeds'
+	Expect.isTrue(words.get(0) != words.get(1), message: "two seeds leave the same words")
+end 'a function of C keeps what the convention has it keep, and leaves the rest and what lies below the stack as the seed says'
+
+test 'a library may close a number twice, and what the worker then does with it is no finding, as its own second close is'
+	var m = newRig()
+	m.memory.races.ask(RaceMode.ends)
+	m.process.libc = Option.some(LibcState.make(scratch, textAt: scratch + linuxPageBytes))
+	let library = newEventfd(m, flags: 0)
+	let own = newEventfd(m, flags: 0)
+	m.thread.running = Running.cRunning(CStep.make(CFunction.close, step: 0))
+	expectDone(m, number: linuxSysClose, args: [library] as Words, expected: 0)
+	expectErrno(m, number: linuxSysClose, args: [library] as Words, errno: linuxEbadf)
+	m.thread.running = Running.irRunning
+	expectErrno(m, number: linuxSysClose, args: [library] as Words, errno: linuxEbadf)
+	Expect.isFalse(m.memory.races.badCall.isSome())
+	expectDone(m, number: linuxSysClose, args: [own] as Words, expected: 0)
+	expectErrno(m, number: linuxSysClose, args: [own] as Words, errno: linuxEbadf)
+	Expect.isTrue(m.memory.races.badCall.isSome())
+end 'a library may close a number twice, and what the worker then does with it is no finding, as its own second close is'
