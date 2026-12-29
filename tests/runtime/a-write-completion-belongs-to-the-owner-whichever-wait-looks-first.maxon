@@ -1,0 +1,78 @@
+// A port of the test's own delivers a write packet after the watcher looked and before it can park.
+// The owner may take the packet in that interval, without closing the pipe or making another write.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+// with: runtime/members
+//> watcher first: the owner took the packet
+//> owner first: the watcher needed no second packet
+//> cancel and close left the packet for the owner
+
+let watcherBound = memberWithinMs * nanosPerMilli
+
+function main() returns ExitCode
+	let port = __Raw.callImport4("CreateIoCompletionPort", arg1: invalidHandle, arg2: 0, arg3: 0, arg4: anyConcurrency)
+	if port == 0 then panic("the completion port did not open")
+	let left = deliveredBetween(port, ownerFirst: false)
+	let woke = deliveredBetween(port, ownerFirst: true)
+	if not left or not woke then panic("the watcher left the packet: {left}, the watcher woke before its deadline: {woke}")
+	print("watcher first: the owner took the packet\n")
+	print("owner first: the watcher needed no second packet\n")
+	interrupted(port, close: false)
+	interrupted(port, close: true)
+	print("cancel and close left the packet for the owner\n")
+	closeHandle(port)
+	return 0
+end 'main'
+
+function watchingWrite(g Count) returns Count
+	return eventWaitBeside(greenArgument(g, index: 0), mode: eventWrite, deadline: eventDeadline(watcherBound))
+end 'watchingWrite'
+
+function heldWatcher(entry Count) returns Count
+	operationStarted(entry, mode: eventWrite)
+	return startHeld(__Raw.codeAddress("watchingWrite"), argument: entry, holds: testHoldBeside, step: "the watcher")
+end 'heldWatcher'
+
+function deliveredBetween(port Count, ownerFirst bool) returns bool
+	let entry = entryTake(schedulerOfThread(), kind: entryKindHandle, handle: invalidHandle)
+	let watcher = heldWatcher(entry)
+	deliverWrite(port, entry: entry)
+	if ownerFirst and not operationEnded(entry, mode: eventWrite) then panic("the owner missed the delivered packet")
+	letHeldGo()
+	let status = greenAwait(watcher)
+	if status != eventReady and status != eventExpired then panic("the watcher ended with {status}")
+	let taken = ownerFirst or operationEnded(entry, mode: eventWrite)
+	if operationInFlight(entry, mode: eventWrite) then panic("the write stayed in flight")
+	if operationEnded(entry, mode: eventWrite) then panic("the packet came twice")
+	eventForget(entry)
+	return taken and status == eventReady
+end 'deliveredBetween'
+
+function interrupted(port Count, close bool)
+	let entry = entryTake(schedulerOfThread(), kind: entryKindHandle, handle: invalidHandle)
+	let watcher = heldWatcher(entry)
+	if close 'evict'
+		eventEvict(entry)
+	end 'evict' else 'cancel'
+		_ = cancelWaits(__Raw.threadContext(), g: watcher)
+	end 'cancel'
+	letHeldGo()
+	let expected = eventClosed if close else eventCancelled
+	if greenAwait(watcher) != expected then panic("the interrupted watcher did not give {expected}")
+	deliverWrite(port, entry: entry)
+	if not operationEnded(entry, mode: eventWrite) then panic("the interrupted watcher took the packet")
+	eventForget(entry)
+end 'interrupted'
+
+function deliverWrite(port Count, entry Count)
+	let key = entryKey(entry)
+	let address = overlappedOf(entry, mode: eventWrite)
+	if dword(__Raw.callImport4("PostQueuedCompletionStatus", arg1: port, arg2: 0, arg3: key, arg4: address)) == 0 then panic("the packet was refused")
+	let packet = __Raw.frameBuffer(windowsEntryBytes)
+	var count = 0 as Count
+	let got = dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: port, arg2: packet, arg3: 1, arg4: __Raw.addressOf(count), arg5: 0, arg6: notAlertable))
+	if got == 0 or count != 1 then panic("the packet was missing")
+	let delivered = __Raw.loadWord(packet, offset: windowsEntryKeyOffset)
+	if eventQueuedForCompletion(schedulerOfThread(), entry: packet, key: delivered, list: noGreen) != noGreen then panic("the watcher parked before it was released")
+	if __Raw.loadAcquire(entry, offset: eventWrite) != eventQueued then panic("the write was not delivered")
+end 'deliverWrite'
