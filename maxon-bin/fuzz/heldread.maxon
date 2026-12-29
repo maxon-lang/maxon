@@ -672,19 +672,17 @@ end 'scopeOf'
 // storedReading is the cell of a block whose last statement calls a function that stores in a field of its first parameter
 // what is read through a lent var: of the record that the call is given as 'v', or of one of the function's own.
 function storedReading(program ReadProgram, body HeldBody) returns Option with HeldReading throws Unread
-	let count = body.statements.count()
-	if count < 2 then return Option.none
-	let found = try scopeOf(program, statement: try body.statementAt(count - 2))
+	let found = try scopeBeforeRead(program, body: body)
 	if not found.isSome() then return Option.none
 	let scope = found.unwrap()
 	if program.kindOf(scope.last) != ast.NodeKind.exprStmt then return Option.none
 	let call = ast.exprStmtE(program.parsed.tree, id: scope.last)
 	if program.kindOf(call) != ast.NodeKind.callExpr then return Option.none
-	let declared = program.calleeOf(call)
-	if not declared.isSome() then return Option.none
-	let decl = declared.unwrap()
-	let params = decl.params.clone()
-	if params.count() == 0 or params.get(0).convention != "mutates" then return Option.none
+	let taking = calleeTaking(program, call: call)
+	if not taking.isSome() then return Option.none
+	let decl = taking.unwrap()
+	let stored = try decl.params.get(0) otherwise return Option.none
+	if stored.convention != "mutates" then return Option.none
 	let inner = HeldBody.of(program, decl: decl, given: NameNodes.new())
 	let last = try inner.statementAt(try inner.lastAt())
 	if program.kindOf(last) != ast.NodeKind.assignStmt then return Option.none
@@ -705,6 +703,20 @@ function storedReading(program ReadProgram, body HeldBody) returns Option with H
 	let own = read.unwrap()
 	return Option.some(HeldReading.cell(own.held, source: own.source, destination: HeldDestination.parameterField, conflict: HeldConflict.scopeEnded, lender: HeldLender.variable))
 end 'storedReading'
+
+// scopeBeforeRead is the block of the 'if' that stands before the read of a body, and none where no 'if' does.
+function scopeBeforeRead(program ReadProgram, body HeldBody) returns Option with ScopeRead throws Unread
+	let count = body.statements.count()
+	if count < 2 then return Option.none
+	return try scopeOf(program, statement: try body.statementAt(count - 2))
+end 'scopeBeforeRead'
+
+// calleeTaking is the function that a call names, where it takes a parameter.
+function calleeTaking(program ReadProgram, call ast.NodeID) returns Option with ast.FuncDecl
+	let declared = program.calleeOf(call)
+	if not declared.isSome() or declared.clone().unwrap().params.count() == 0 then return Option.none
+	return declared
+end 'calleeTaking'
 
 // endedByBlock is what a block takes out of itself: the value borrows a lender that the block declares, or a field of one.
 function endedByBlock(program ReadProgram, body HeldBody, inside ast.NodeIDList, value ast.NodeID, destination HeldDestination) returns HeldFound throws Unread
@@ -759,9 +771,7 @@ end 'escapedValue'
 
 // outlivingValue: a block that declares the lender or a second one gives a var that outlives it what the value is.
 function outlivingValue(program ReadProgram, body HeldBody) returns Option with HeldFound throws Unread
-	let count = body.statements.count()
-	if count < 2 then return Option.none
-	let found = try scopeOf(program, statement: try body.statementAt(count - 2))
+	let found = try scopeBeforeRead(program, body: body)
 	if not found.isSome() then return Option.none
 	let scope = found.unwrap()
 	let assigned = scope.last
@@ -800,12 +810,11 @@ function printedHeld(program ReadProgram, body HeldBody, printed ast.NodeID) ret
 		throw Unread.unrecognised("no call writes '{name}'")
 	end 'sets'
 	if program.kindOf(init) != ast.NodeKind.callExpr then return Option.none
-	let declared = program.calleeOf(init)
-	if not declared.isSome() then return Option.none
-	let decl = declared.unwrap()
+	let taking = calleeTaking(program, call: init)
+	if not taking.isSome() then return Option.none
+	let decl = taking.unwrap()
 	let params = decl.params.clone()
-	if params.count() == 0 then return Option.none
-	let first = params.get(0).clone()
+	let first = (try params.get(0) otherwise return Option.none).clone()
 	let lazily = first.lazy != ""
 	if lazily or (params.count() == 2 and params.get(1).name == "n") 'passed'
 		let second = try argumentAt(program, call: init, at: 1)
