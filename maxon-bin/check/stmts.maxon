@@ -1907,8 +1907,7 @@ end 'checkReturn'
 // of its place could type, which no place here has.
 function checkGivesNothing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, mutates errs diag.ErrorList)
 	let mark = errs.count()
-	c.statement = value
-	let given = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+	let given = checkStanding(c, p: p, ms: ms, value: value, errs: errs)
 	let untyped = given == ast.noType and failsForPlaceAlone(errs, mark: mark)
 	if untyped then errs.truncate(mark)
 	if untyped or (given != ast.noType and given != p.builtins.voidTy and given != p.builtins.neverTy) 'valued'
@@ -1917,6 +1916,16 @@ function checkGivesNothing(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		requireReplyHandled(c, p: p, ms: ms, e: value, errs: errs)
 	end 'nothing'
 end 'checkGivesNothing'
+
+// checkStanding types value, which a return gives where no result is known or none is given, as an expression that stands alone
+// as a statement. The mark is of this reading alone: a try that is read again for a result may not ignore its failure.
+function checkStanding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let around = c.statement
+	c.statement = value
+	let given = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
+	c.statement = around
+	return given
+end 'checkStanding'
 
 // returnedAs is the type of the value of node, of type t, once a return of the function being checked gives it: the declared
 // type, which it is converted to at node, none for a value that never comes, or noType after it refused at at one that goes
@@ -1959,8 +1968,7 @@ function awaitsResult(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	c.closureFrameAt(c.activeClosure).noted = ReturnsNoted.valued
 	let around = AroundReading.now(c)
 	var found = diag.ErrorList.create(0)
-	c.statement = value
-	_ = checkExpr(c, p: p, ms: ms, e: value, errs: found)
+	_ = checkStanding(c, p: p, ms: ms, value: value, errs: found)
 	for error in found 'found'
 		if needsPlaceType(error) 'mends'
 			around.restore(c)

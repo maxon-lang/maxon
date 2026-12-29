@@ -2156,7 +2156,8 @@
   integer, and float literals give `FullRangeFloat`; an argument of a range that names no alias joins the span the same
   way. A literal inside another spans the same way, each part by itself: `later(("a", 1), b: ("b", 300))` gives
   `(String, int(1 to 300))`, where maxon's type parameter takes no tuple. Arguments of a declared type fix the parameter first
-  and where the result goes fixes it next, as Go fixes one by its typed arguments before its untyped constants, so the literal is
+  (a function type or a float that no alias names gives way to the alias that the place of the result names, unless the
+  result is the parameter itself, which its place converts) and where the result goes fixes it next, as Go fixes one by its typed arguments before its untyped constants, so the literal is
   then fitted to that type at compile time (`show(Picker.pop(a, fallback: 100))` over a `show(s Small)` refuses 100 as a
   `Small`, `E3005`, where maxon's full-range value reaches `show` and fails its range check at run time), and a literal
   above `i64.max` fits the parameter (`id(0xFFFFFFFFFFFFFFFF)`, where maxon refuses the literal, `E2011`).

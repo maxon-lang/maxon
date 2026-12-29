@@ -51,7 +51,7 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	if v.problems.count() == 0 then v.returnsOneKind(f)
 	if v.problems.count() == 0 then v.frameStaysHome(f, lends: lends)
 	if v.problems.count() == 0 then v.closuresStayFramed(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
-	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
+	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(p, f: f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
 	if foldedHere and v.problems.count() == 0 then v.noLoneJumps(f)
 	if optimized and v.problems.count() == 0 then v.originsKept(f)
 	if inRuntime and v.problems.count() == 0 then v.noFixedLoad(f)
@@ -226,6 +226,7 @@ end 'setRegFlag'
 // projectsDatum is whether the instruction x projects out of a register that flags holds as a datum, reading its registers
 // into reads.
 function projectsDatum(f IrFunction, x Instr, flags Array with bool, calls CallUses, mutates reads RegList) returns bool
+	if calls.givesLentNumber(f, x: x) then return false
 	reads.clear()
 	instrReads(f, x: x, out: reads)
 	for i in 0 upto reads.count() 'reads'
@@ -234,10 +235,9 @@ function projectsDatum(f IrFunction, x Instr, flags Array with bool, calls CallU
 	return false
 end 'projectsDatum'
 
-// changesDatum is whether a use of a register of the kind, derived from a datum, writes into the datum, changes what it
-// reaches, or takes it: a datum is a frozen module constant, which no use may do any of. A register that owns nothing gives
-// nothing away, and may hold a number that a call lent of a datum, so taking it copies the number.
-function changesDatum(use OperandUse, kind IrKind) returns bool
+// changesDatum is whether a use of a datum writes into it, changes what it reaches, or takes it: a datum is a frozen module
+// constant, which no use may do any of.
+function changesDatum(use OperandUse) returns bool
 	return match use 'use'
 		reads or
 		projects or
@@ -246,8 +246,8 @@ function changesDatum(use OperandUse, kind IrKind) returns bool
 		lent or
 		unstated gives false
 		writes or
-		changes gives true
-		takes gives owning(kind)
+		changes or
+		takes gives true
 	end 'use'
 end 'changesDatum'
 
@@ -763,15 +763,17 @@ type Verifier
 	end 'closuresStayFramed'
 
 	// datumsStayFrozen checks that no use of a datum (derivedRegs of the data) writes into it, changes what it reaches or takes it, and that a
-	// function that lends nothing does not return one that may own something: a copy of a constant that an optimization took
-	// for the constant itself is lent only to what reads it. A terminator's read, but a return, is out of sight.
-	function datumsStayFrozen(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, lends bool)
+	// function that lends nothing does not return one: a copy of a constant that an optimization took for the constant itself
+	// is lent only to what reads it. A number that a call lent of a datum is none of it (CallUses.givesLentNumber). A
+	// terminator's read, but a return, is out of sight.
+	function datumsStayFrozen(mutates self, p ast.Project, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, lends bool)
 		var any = false
 		for k in 0 upto f.instrs.count() 'find'
 			any = any or f.instrAt(k).op == Opcode.opDatum
 		end 'find'
 		if not any then return
 		calls.prepare(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+		calls.learnLentValues(p, f: f, ft: ft, funcReads: funcReads)
 		let datums = derivedRegs(f, from: Derivation.ofData, calls: calls, join: ParamJoin.any)
 		for blk in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(blk).first upto f.blocks.get(blk).endAt 'instrs'
@@ -782,11 +784,11 @@ type Verifier
 					let r = try scratch.get(i) otherwise panic("scratch: index out of range")
 					if not regFlag(datums, r: r) then continue 'reads'
 					let use = operandUse(f, x: x, operand: Operand.read(i), calls: calls)
-					if changesDatum(use, kind: f.kindAt(r)) then self.problem("instruction {k} of b{blk}, a {x.op.name}, {use.name} %{r}, a datum, which is frozen")
+					if changesDatum(use) then self.problem("instruction {k} of b{blk}, a {x.op.name}, {use.name} %{r}, a datum, which is frozen")
 				end 'reads'
 			end 'instrs'
 			let t = f.blocks.get(blk).term.clone()
-			if t.kind == TermKind.termRet and regFlag(datums, r: retValue(t)) and owning(f.kindAt(retValue(t))) and not lends then self.problem("b{blk} returns %{retValue(t)}, a datum, from a function that lends nothing")
+			if t.kind == TermKind.termRet and regFlag(datums, r: retValue(t)) and not lends then self.problem("b{blk} returns %{retValue(t)}, a datum, from a function that lends nothing")
 		end 'blocks'
 	end 'datumsStayFrozen'
 

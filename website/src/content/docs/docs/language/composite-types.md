@@ -777,6 +777,13 @@ A call infers `T` from its arguments, whichever is written first:
   takes. An interface value goes into no other interface. A float that no alias names, computed or chosen by a
   conditional, is fitted to the alias of the others where that holds it, and a character literal inside a literal beside
   integers is its code point, as in an array.
+- A type that no alias names also takes the alias that the result needs where it goes, where that holds the value: a declared
+  function, a closure, and a float that is computed or chosen by a conditional or a `match`. So
+  `return Option.some(double)` gives an `Option with Step`, where `Step` is a function alias of the shape of `double`, and
+  `return Array.filled(3, value: 3.5 if on else 0.5)` gives an `Array with Price`, where `Price` holds both numbers. A value
+  of another alias keeps it, and the result is refused there (**E3005**). A call that returns `T` itself keeps the type of an
+  argument that is no closure and no written number, and what it returns is converted where it goes:
+  `exchange(held, value: function(n Count) gives n)` is of the type of `held`.
 - Arguments that no one type holds are **E3180**, at the later written of two of them, the same two in every order; an
   argument that is wrong by itself is reported instead.
 - A [frozen value](/docs/language/ownership-and-borrowing/#frozen-values) given to a `let` parameter declared `T` is lent as `T`, so beside an owned value, or

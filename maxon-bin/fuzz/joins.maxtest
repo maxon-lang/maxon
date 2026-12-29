@@ -44,23 +44,22 @@ function typedPair() returns JoinCase
 	panic("no seed up to {joinsTestSeeds} draws a pair of typed values")
 end 'typedPair'
 
-// meeting are the containers of the case where its values meet, and returning its closures that return from inside what they
-// give.
+// meeting are the containers of the case where its values meet, and twinned its closures, which state no result.
 function meeting(c JoinCase) returns JoinContainers
 	var containers = JoinContainers.create(0)
 	for container in joinContainers(c) 'containers'
-		if not container.returning() then containers.push(container)
+		if not container.twinned() then containers.push(container)
 	end 'containers'
 	return containers
 end 'meeting'
 
-function returning(c JoinCase) returns JoinContainers
+function twinned(c JoinCase) returns JoinContainers
 	var containers = JoinContainers.create(0)
 	for container in joinContainers(c) 'containers'
-		if container.returning() then containers.push(container)
+		if container.twinned() then containers.push(container)
 	end 'containers'
 	return containers
-end 'returning'
+end 'twinned'
 
 // judgesOf names the faults by their judge, container and placements, each ended by a semicolon.
 function judgesOf(faults JoinFaults) returns String
@@ -310,7 +309,7 @@ test 'a smaller case drops a value, a wrap or the `let`s, and is still a case of
 			let placements = joinPlacements(fewer, containers: joinContainers(fewer))
 			_ = joinProgram(fewer, library: joinsTestLibrary(), placements: placements, probes: true)
 			for placement in placements 'placements'
-				if not placement.container.returning() then _ = joinExpected(fewer, placement: placement)
+				if not placement.container.twinned() then _ = joinExpected(fewer, placement: placement)
 			end 'placements'
 			smaller = smaller + 1
 		end 'cases'
@@ -318,11 +317,11 @@ test 'a smaller case drops a value, a wrap or the `let`s, and is still a case of
 	if smaller == 0 then panic("no case is made smaller")
 end 'a smaller case drops a value, a wrap or the `let`s, and is still a case of its containers'
 
-test 'a closure that returns is placed beside its twin, and every value is returned where every other is given'
+test 'a closure held to its twin stands beside it, and every value is returned where every other is given'
 	var drawn = StringList.create(0)
 	for seed in 1 upto joinsTestSeeds 'seeds'
 		let c = drawJoinCase(seed)
-		let placements = joinPlacements(c, containers: returning(c))
+		let placements = joinPlacements(c, containers: twinned(c))
 		var pairs = StringList.create(0)
 		var at = 0 as Count
 		if placements.count() == 0 then continue 'seeds'
@@ -342,14 +341,14 @@ test 'a closure that returns is placed beside its twin, and every value is retur
 		if pairs.count() != c.size() * (try c.size() - 1 otherwise panic("a case of no value")) then panic("seed {seed}: a pair of values stands twice")
 	end 'seeds'
 	for container in JoinContainer.allCases 'containers'
-		if container.returning() and not drawn.contains(container.name) then panic("no seed up to {joinsTestSeeds} places {container.name}")
+		if container.twinned() and not drawn.contains(container.name) then panic("no seed up to {joinsTestSeeds} places {container.name}")
 	end 'containers'
-end 'a closure that returns is placed beside its twin, and every value is returned where every other is given'
+end 'a closure held to its twin stands beside it, and every value is returned where every other is given'
 
-test 'a closure states no result and returns from inside what it gives, and its twin states one'
+test 'a closure states no result and returns from inside what it gives or ignores the refusal, and its twin is a named function'
 	for seed in 1 upto joinsTestSeeds 'seeds'
 		let c = drawJoinCase(seed)
-		let placements = joinPlacements(c, containers: returning(c))
+		let placements = joinPlacements(c, containers: twinned(c))
 		let program = joinProgram(c, library: joinsTestLibrary(), placements: placements, probes: true)
 		let lines = program.text.split("\n")
 		for (number, span) in program.spans.enumerated() 'spans'
@@ -363,10 +362,10 @@ test 'a closure states no result and returns from inside what it gives, and its 
 				if not placement.twin and text.contains(" returns ") then panic("seed {seed}: the closure of {placement.container.name} states a result: {text}")
 			end 'lines'
 			if closures == placement.twin then panic("seed {seed}: placement {number} of {placement.container.name} is no {"named function" if placement.twin else "closure"}")
-			if not returned then panic("seed {seed}: placement {number} of {placement.container.name} returns nowhere")
+			if not returned and placement.container != JoinContainer.ignoredNothing then panic("seed {seed}: placement {number} of {placement.container.name} returns nowhere")
 		end 'spans'
 	end 'seeds'
-end 'a closure states no result and returns from inside what it gives, and its twin states one'
+end 'a closure states no result and returns from inside what it gives or ignores the refusal, and its twin is a named function'
 
 // judgedPair is what the judges say of a closure and its twin, of these verdicts, among pairs that agree.
 function judgedPair(closure JoinVerdict, twin JoinVerdict) returns String
@@ -407,3 +406,68 @@ test 'what a closure prints is held to what its twin prints'
 	let apart = printedApart(2, other: "0 4000 \n")
 	if apart != "value returnedFallback 2 3;" then panic("a closure that prints another value than its twin gives '{apart}'")
 end 'what a closure prints is held to what its twin prints'
+
+test 'every case takes every closure, whatever its values are and are wrapped in'
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let containers = joinContainers(drawJoinCase(seed))
+		for container in JoinContainer.allCases 'containers'
+			if container.twinned() and not containers.contains(container) then panic("seed {seed} does not place {container.name}")
+		end 'containers'
+	end 'seeds'
+end 'every case takes every closure, whatever its values are and are wrapped in'
+
+// How a closure of the lane that gives nothing starts what it does where its `try` is refused.
+let nothingClosureStart = "\tlet c = function(q Arm) gives try saved(q) otherwise "
+
+test 'a closure that gives nothing returns every value, one of no type among them, or ignores the refusal'
+	var wanted = ["return Option.none", "return Array.create(0)", "ignore"]
+	var twinIgnores = false
+	for seed in 1 upto joinsTestSeeds 'seeds'
+		let c = drawJoinCase(seed)
+		let placements = joinPlacements(c, containers: twinned(c))
+		for line in joinProgram(c, library: joinsTestLibrary(), placements: placements, probes: true).text.split("\n") 'lines'
+			if line == "\ttry saved(q) otherwise ignore" then twinIgnores = true
+			let rest = try line.cutPrefix(nothingClosureStart) otherwise continue 'lines'
+			for (at, form) in wanted.clone().enumerated() 'forms'
+				if rest != form then continue 'forms'
+				_ = try wanted.remove(at) otherwise panic("no form {at}")
+				break 'forms'
+			end 'forms'
+		end 'lines'
+		var led = project.CountList.create(0)
+		for placement in placements 'placements'
+			if placement.container == JoinContainer.returnedToNothing and not placement.twin then led.push(valueIn(placement.order, place: 0))
+		end 'placements'
+		for value in 0 upto c.size() 'values'
+			if not led.contains(value) then panic("seed {seed}: the value {value} is never returned where nothing is given")
+		end 'values'
+	end 'seeds'
+	if wanted.count() > 0 then panic("no seed up to {joinsTestSeeds} gives nothing and writes `otherwise {wanted.joined(separator: "` or `otherwise ")}`")
+	if not twinIgnores then panic("no seed up to {joinsTestSeeds} writes a twin that ignores the refusal")
+end 'a closure that gives nothing returns every value, one of no type among them, or ignores the refusal'
+
+test 'the handler of a closure that gives nothing returns or runs off its end, as the call says'
+	let c = typedPair()
+	let placements = joinPlacements(c, containers: twinned(c))
+	let program = joinProgram(c, library: joinsTestLibrary(), placements: placements, probes: false)
+	let lines = program.text.split("\n")
+	var handlers = 0 as Count
+	for (number, span) in program.spans.enumerated() 'spans'
+		var at = try span.first - 1 otherwise panic("a span before the program")
+		while at < span.built 'head'
+			if (try lines.get(at) otherwise panic("a span past the program")) == "{nothingClosureStart}'h'" then break 'head'
+			at = table.successor(at)
+		end 'head'
+		if at == span.built then continue 'spans'
+		var last = ""
+		while (try lines.get(table.successor(at)) otherwise panic("a handler with no end")) != "\tend 'h'" 'handler'
+			at = table.successor(at)
+			last = (try lines.get(at) otherwise panic("a handler past the program")).clone()
+		end 'handler'
+		if last.endsWith("return") then panic("the handler of a closure that gives nothing ends in '{last}', and never runs off its end")
+		// Neither the function that is tried nor the handler's `return` takes the argument 2.
+		if not program.text.contains("\tp{number}(2)\n") then panic("no call of placement {number} runs off the end of its handler")
+		handlers = table.successor(handlers)
+	end 'spans'
+	if handlers == 0 then panic("no closure that gives nothing has a handler")
+end 'the handler of a closure that gives nothing returns or runs off its end, as the call says'

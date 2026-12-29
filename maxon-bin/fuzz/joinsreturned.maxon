@@ -1,6 +1,7 @@
-// The closures of the joins lane that return from inside what they give (joins.maxon). Such a closure states no result, and each
-// placement of one stands beside its twin: the named functions that write the result and hold the same. The judges hold the two to
-// one another, so a twin's text differs from its closure's in nothing but that.
+// The closures of the joins lane that state no result (joins.maxon): those that return from inside what they give, and one that
+// ignores the refusal where it gives nothing. Each placement of one stands beside its twin: the named functions that write the
+// result and hold the same. The judges hold the two to one another, so a twin's text differs from its closure's in nothing but
+// that.
 //
 // The first value of a placement's order is what the closure gives, by a `try` of a function that writes that value's type. The
 // second is what it returns instead where that function refuses, when the closure takes the value rather than the case's stray
@@ -19,7 +20,8 @@ type JoinClosureText
 end 'JoinClosureText'
 
 // placedOrders are the orders of the case that the container is placed in. A closure's fallback takes every pair of values, the
-// longer forms one for each value given, and those that return no value of the multiset the drawn order alone.
+// longer forms and the value returned where nothing is given one for each value, and those that return no value of the multiset
+// the drawn order alone.
 function placedOrders(c JoinCase, container JoinContainer, orders JoinOrders) returns JoinOrders
 	let size = c.size()
 	return match container 'place'
@@ -43,19 +45,11 @@ function placedOrders(c JoinCase, container JoinContainer, orders JoinOrders) re
 		returnedStray or
 		returnedBare or
 		returnedNothing or
-		returnedNothingHandled gives [(try orders.get(0) otherwise panic("fuzz: a case of no order")).clone()]
-		returnedToNothing gives [typedOrder(c, orders: orders)]
+		returnedNothingHandled or
+		ignoredNothing gives [(try orders.get(0) otherwise panic("fuzz: a case of no order")).clone()]
+		returnedToNothing gives ledOrders(orders, size: size, step: 1)
 	end 'place'
 end 'placedOrders'
-
-// typedOrder is the first order led by a value that has a type of its own: a closure that gives nothing reads the value it
-// returns before it refuses it, so one of no type is refused for that instead, which its twin is not.
-function typedOrder(c JoinCase, orders JoinOrders) returns project.CountList
-	for order in orders 'orders'
-		if c.value(valueIn(order, place: 0)).core.typed then return order.clone()
-	end 'orders'
-	panic("fuzz: a multiset of no typed value")
-end 'typedOrder'
 
 // everyPair is the first of the orders for each pair of values that an order starts with.
 function everyPair(orders JoinOrders) returns JoinOrders
@@ -113,7 +107,7 @@ function returnedDeclarations(c JoinCase, placements JoinPlacements) returns Str
 	let bare = c.unbound()
 	var declared = ""
 	for at in 0 upto c.size() 'values'
-		if not placements.containsWhere(function(each JoinPlacement) gives each.container.returning() and valueIn(each.order, place: 0) == at) then continue 'values'
+		if not placements.containsWhere(function(each JoinPlacement) gives each.container.twinned() and valueIn(each.order, place: 0) == at) then continue 'values'
 		let w = bare.written(at)
 		declared = "{declared}{resultAliases(c, at: at)}{kwFunction} tried{at}(q Arm) {kwReturns} {resultName(c, at: at)} {kwThrows} Refusal\n\t{kwIf} q > 0 {kwThen} {kwThrow} Refusal.gone\n{w.lets}\t{kwReturn} {w.expression}\n{kwEnd} 'tried{at}'\n\n"
 	end 'values'
@@ -158,7 +152,8 @@ function closureText(c JoinCase, placement JoinPlacement, number Count) returns 
 		returnedStray gives JoinClosureText.make("{kwTry} {tried} {kwOtherwise} {kwReturn} {c.stray}", lets: "")
 		returnedBare gives JoinClosureText.make(handlerText(tried, statements: "{ifOne("{kwReturn} {returned.expression}")}\t\t{kwReturn}\n"), lets: returned.lets.clone())
 		returnedNothing gives JoinClosureText.make("{kwTry} saved(q) {kwOtherwise} {kwReturn}", lets: "")
-		returnedNothingHandled gives JoinClosureText.make(handlerText("saved(q)", statements: "{ifOne(kwReturn)}\t\t{kwReturn}\n"), lets: "")
+		returnedNothingHandled gives JoinClosureText.make(handlerText("saved(q)", statements: "{ifOne(kwReturn)}{printingStatement(2, text: "@past ")}"), lets: "")
+		ignoredNothing gives JoinClosureText.make("{kwTry} saved(q) {kwOtherwise} {kwIgnore}", lets: "")
 		returnedToNothing gives JoinClosureText.make("{kwTry} saved(q) {kwOtherwise} {kwReturn} {given.expression}", lets: given.lets.clone())
 		array or
 		mapValues or
@@ -188,9 +183,10 @@ function nestedClosureText(twin bool, number Count, tried String, result String,
 	return text
 end 'nestedClosureText'
 
-// returnedCallCount is how many arguments a placement is called with, from 0 up: a nested closure returns at either of two.
+// returnedCallCount is how many arguments a placement is called with, from 0 up: a nested closure returns at either of two, and
+// the handler that gives nothing and returns under an `if` runs off its end at the last.
 function returnedCallCount(container JoinContainer) returns Count
-	return 3 if container == JoinContainer.returnedNested else 2
+	return 3 if container == JoinContainer.returnedNested or container == JoinContainer.returnedNothingHandled else 2
 end 'returnedCallCount'
 
 // returnedFunction is the closure or the twin of the placement numbered number, which calls it and probes or prints what it

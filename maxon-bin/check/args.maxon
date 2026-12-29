@@ -304,11 +304,14 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'literal'
 		// What the parameter takes whatever the arguments are, for a value that may have no type but its place's.
 		let wanted = ast.noType if hint != ast.noType or literal or hasOneType(kind) else atKnown(p, ms: ms, declared: argumentWant(table.itemAt(specs, at: i)), params: params, args: placed)
+		let closes = writesClosure(p, ms: ms, e: e, want: wanted) and not (params.contains(result) and isFixedAlone(c, p: p, ms: ms, param: result, specs: specs, ordered: ordered, isRead: false))
 		// A closure that names no type for its parameters is refused for that only where the other arguments join.
 		let awaitsJoin = kind == ast.NodeKind.closureExpr and wanted == ast.noType and hint == ast.noType and ordered.count() > 1 and namesAny(p, ms: ms, t: table.itemAt(specs, at: i).ty, params: params)
 		let marks = marksBefore(c, ms: ms, node: e, joins: joins or (called and places))
 		var t = ast.noType
-		if wanted == ast.noType and not awaitsJoin 'standing'
+		if closes 'closure'
+			t = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: wanted, errs: errs)
+		end 'closure' else if wanted == ast.noType and not awaitsJoin 'standing'
 			t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: errs, isHint: true)
 		end 'standing' else 'placeable'
 			t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint, keeps: AloneKeeps.placeIndependent, parts: parts, slot: i, told: errs) otherwise 'waits'
@@ -328,6 +331,19 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'each'
 	return not untyped and not failedSince(errs, mark: mark)
 end 'checkedArgs'
+
+// writesClosure is whether e, an argument whose place says that its parameter takes want, a function type, is read for that at
+// once: a closure that names its parameters' types, or a conditional or a match that gives one, whose result only want says
+// (checkClosure).
+function writesClosure(p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID) returns bool
+	if want == ast.noType or not isFunction(p, ms: ms, t: want) then return false
+	var isWritten = false
+	for value in ast.leafValues(ms.tree(), e: e) 'values'
+		if leavesParamTypes(ms.tree(), e: value) then return false
+		isWritten = isWritten or ms.tree().kindOf(value) == ast.NodeKind.closureExpr
+	end 'values'
+	return isWritten
+end 'writesClosure'
 
 // noteRead adds the argument e at slot, whose first reading, from from on, gave it the type t, to parts where the types of the
 // others may have it read again: one that holds messages (notePart), and one that is read for its place, a literal or a call that
@@ -1021,11 +1037,12 @@ function openArgs(count Count) returns ast.TypeIDList
 end 'openArgs'
 
 // infer chooses the type arguments of a call, in an order that the order of its arguments never changes: from the arguments of
-// declared types (fixDeclared); from what the declarations the module sees bind the associated types of the bounds to; for a
-// parameter that only literals name, from where the call's result goes, result being the type it gives before its type
-// arguments are known (fixPlaced), and then from the literals (fixWritten); from the bounds, where the result goes and the
-// bounds again; and last from bare numbers (bareSpans). Where the bounds leave a parameter to two bindings, only an argument
-// or where the result goes chooses. A literal that is no value of what it goes to then is read again for it (closeArguments).
+// declared types (fixDeclared), of which a type that no alias names gives way to what the place of the call's result says
+// (fixUnnamed); from what the declarations the module sees bind the associated types of the bounds to; for a parameter that
+// only literals name, from where the call's result goes, result being the type it gives before its type arguments are known
+// (fixPlaced), and then from the literals (fixWritten); from the bounds, where the result goes and the bounds again; and last
+// from bare numbers (bareSpans). Where the bounds leave a parameter to two bindings, only an argument or where the result goes
+// chooses. A literal that is no value of what it goes to then is read again for it (closeArguments).
 // Arguments that give a parameter types of which no one type holds all refuse the call before any of that (refusesUnjoined).
 // code is the refusal of a call that fixes some of them by none. erasable are the parameters that may stay open (inferRest).
 // parts are the arguments' (checkedArgs), which it marks where they join (markJoined): a literal among them that has no type
@@ -1036,13 +1053,15 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 	var given = argumentsGiven(c, p: p, ms: ms, ordered: ordered, parts: parts)
 	var refused = RefusedParams.create(0)
 	fixDeclared(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args, refused: refused)
+	let placed = placedTypes(c, p: p, ms: ms, params: params, result: result)
+	if not params.contains(result) then fixUnnamed(p, ms: ms, params: params, specs: specs, given: given, placed: placed, args: args, targetReads: c.reads)
 	var written = false
 	for each in given 'given'
 		written = written or each.written
 	end 'given'
 	if written 'written'
 		_ = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
-		fixPlaced(c, p: p, ms: ms, params: params, specs: specs, given: given, result: result, args: args)
+		fixPlaced(c, p: p, ms: ms, params: params, specs: specs, given: given, ordered: ordered, result: result, placed: placed, args: args)
 		takeForms(c, p: p, ms: ms, params: params, specs: specs, given: given, ordered: ordered, args: args)
 		fixWritten(c, p: p, ms: ms, params: params, specs: specs, given: given, parts: parts, args: args, refused: refused)
 	end 'written'

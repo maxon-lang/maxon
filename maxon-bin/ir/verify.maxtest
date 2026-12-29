@@ -280,31 +280,58 @@ test 'the chunk of a loop in a function that lends its result lends nothing'
 	expectVerified("a number", p: p, f: number, optimized: true)
 end 'the chunk of a loop in a function that lends its result lends nothing'
 
-// numberOfDatum is main with %0 a datum and %1 a number that comes of it, as what a call lends of a constant's array of
-// numbers is: a slot takes the number and main returns it, or it is written through as an address where written.
-function numberOfDatum(mutates p ast.Project, written bool) returns IrFunction
+// lentOfDatum starts main with a datum in %0 and, in %1, what a call lends of it: the number at a place in it, or the address
+// of that place where byAddress.
+function lentOfDatum(mutates p ast.Project, byAddress bool) returns FnBuilder
+	var entry = interpEntry(p, name: "lent", convs: convs0())
+	let array = arrayType(p, element: p.builtins.countTy)
+	entry.addParam(ast.ParamSpec.make("of", ty: array, conv: ast.Convention.convLet))
+	entry.paramTypes.push(array)
+	entry.retTy = p.builtins.countTy
+	entry.result = ast.ResultConv.resultBorrowed
+	entry.lendsPlace = byAddress
+	let lender = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 	var fb = datumMain(p)
-	let number = fb.regOf(IrKind.kindScalar)
-	fb.emit(newFieldAddr(number, obj: 0 as Reg, offset: 0))
-	if written 'written'
-		fb.emit(newStoreRaw(number, src: number, width: RawWidth.width64))
-		fb.finish(newRet(number))
-		return fb.f
-	end 'written'
-	let slot = fb.slot(IrKind.kindScalar)
-	fb.emit(newStoreSlot(slot, src: number, borrow: false))
-	fb.finish(newRet(number))
-	return fb.f
-end 'numberOfDatum'
+	_ = fb.call(lender, args: regs1(0 as Reg), errReg: noReg)
+	return fb
+end 'lentOfDatum'
 
-test 'a number that comes of a datum is stored and returned, and is not written through'
+test 'a number that a call lends of a datum is stored and returned'
 	var p = irProject()
-	let kept = numberOfDatum(p, written: false)
-	let problems = bpProblems(p, f: kept)
+	var fb = lentOfDatum(p, byAddress: false)
+	let slot = fb.slot(IrKind.kindScalar)
+	fb.emit(newStoreSlot(slot, src: 1 as Reg, borrow: false))
+	fb.finish(newRet(1 as Reg))
+	let problems = bpProblems(p, f: fb.f)
 	if problems.count() != 0 then panic("a number is refused as the datum: {problems.get(0)}")
-	let written = numberOfDatum(p, written: true)
-	bpRefused("written", p: p, f: written, fragment: "writes %1, a datum, which is frozen")
-end 'a number that comes of a datum is stored and returned, and is not written through'
+end 'a number that a call lends of a datum is stored and returned'
+
+test 'an address inside a datum that a call lends is not stored'
+	var p = irProject()
+	let fb = lentOfDatum(p, byAddress: true)
+	takenDatumRefused(p, fb: fb, v: 1 as Reg)
+end 'an address inside a datum that a call lends is not stored'
+
+// placeInDatum starts main with a datum in %0 and the address of a field of it in %1.
+function placeInDatum(mutates p ast.Project) returns FnBuilder
+	var fb = datumMain(p)
+	let place = fb.regOf(IrKind.kindScalar)
+	fb.emit(newFieldAddr(place, obj: 0 as Reg, offset: 0))
+	return fb
+end 'placeInDatum'
+
+test 'an address inside a datum is not stored, returned or written through'
+	var p = irProject()
+	let storing = placeInDatum(p)
+	takenDatumRefused(p, fb: storing, v: 1 as Reg)
+	var returning = placeInDatum(p)
+	returning.finish(newRet(1 as Reg))
+	bpRefused("returned", p: p, f: returning.f, fragment: "b0 returns %1, a datum, from a function that lends nothing")
+	var writing = placeInDatum(p)
+	writing.emit(newStoreRaw(1 as Reg, src: 1 as Reg, width: RawWidth.width64))
+	writing.finish(newRet(1 as Reg))
+	bpRefused("written", p: p, f: writing.f, fragment: "writes %1, a datum, which is frozen")
+end 'an address inside a datum is not stored, returned or written through'
 
 // datumMain starts main with a datum in %0.
 function datumMain(mutates p ast.Project) returns FnBuilder

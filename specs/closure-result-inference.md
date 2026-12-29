@@ -1093,3 +1093,37 @@ error E3059: specs/closure-result-inference/error.a-closure-whose-value-is-wante
 error E3059: specs/closure-result-inference/error.a-closure-whose-value-is-wanted-gives-one-on-a-failure.maxon:28:35: type mismatch: 'a `try` used for its value needs a value on the error path too, but this `otherwise` handler catches the error without producing one (`otherwise ignore`, or a handler block that runs off its end) — give it a fallback value with `otherwise <expr>`, or make every path of the handler terminate (`return`/`throw`/`break`/`continue`)'
 error E3059: specs/closure-result-inference/error.a-closure-whose-value-is-wanted-gives-one-on-a-failure.maxon:33:42: type mismatch: 'a `try` used for its value needs a value on the error path too, but this `otherwise` handler catches the error without producing one (`otherwise ignore`, or a handler block that runs off its end) — give it a fallback value with `otherwise <expr>`, or make every path of the handler terminate (`return`/`throw`/`break`/`continue`)'
 ```
+
+<!-- test: error.a-return-that-ignores-its-failure-gives-no-value-where-the-closure-gives-one -->
+A `try` that ignores its failure has no value to return, in a closure that names no result as in one that writes it.
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function inferred() returns Percent
+	let f = function() gives try num(false) otherwise return try num(true) otherwise ignore
+	return f()
+end 'inferred'
+
+function written() returns Percent
+	let f = function() returns Percent gives try num(false) otherwise return try num(true) otherwise ignore
+	return f()
+end 'written'
+
+function main() returns ExitCode
+	print("{inferred()} {written()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3059: <fragment>:14:59: type mismatch: 'a `try` used for its value needs a value on the error path too, but this `otherwise` handler catches the error without producing one (`otherwise ignore`, or a handler block that runs off its end) — give it a fallback value with `otherwise <expr>`, or make every path of the handler terminate (`return`/`throw`/`break`/`continue`)'
+error E3059: <fragment>:19:75: type mismatch: 'a `try` used for its value needs a value on the error path too, but this `otherwise` handler catches the error without producing one (`otherwise ignore`, or a handler block that runs off its end) — give it a fallback value with `otherwise <expr>`, or make every path of the handler terminate (`return`/`throw`/`break`/`continue`)'
+```

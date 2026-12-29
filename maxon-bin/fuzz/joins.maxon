@@ -82,10 +82,12 @@ export enum JoinContainer
 	// returnedStray returns a literal of the case that no value of its own need be, and returnedBare also returns nothing.
 	returnedStray
 	returnedBare
-	// The closures that give nothing, which return it bare or, in returnedToNothing, with a value.
+	// The closures that give nothing. They return it bare or, in returnedToNothing, with a value, and ignoredNothing returns
+	// nowhere. The handler of returnedNothingHandled also runs off its end.
 	returnedNothing
 	returnedNothingHandled
 	returnedToNothing
+	ignoredNothing
 
 	// branches is whether the place takes one of the values, as the program's run chooses.
 	function branches() returns bool
@@ -101,7 +103,8 @@ export enum JoinContainer
 			returnedBare or
 			returnedNothing or
 			returnedNothingHandled or
-			returnedToNothing gives true
+			returnedToNothing or
+			ignoredNothing gives true
 			array or
 			mapValues or
 			mapKeys or
@@ -115,9 +118,8 @@ export enum JoinContainer
 		end 'place'
 	end 'branches'
 
-	// returning is whether the place is a closure that returns from inside what it gives, which is held to its twin and not to
-	// its other orders.
-	function returning() returns bool
+	// twinned is whether the place is a closure that states no result, which is held to its twin and not to its other orders.
+	function twinned() returns bool
 		return match self 'place'
 			returnedFallback or
 			returnedHandler or
@@ -126,7 +128,8 @@ export enum JoinContainer
 			returnedBare or
 			returnedNothing or
 			returnedNothingHandled or
-			returnedToNothing gives true
+			returnedToNothing or
+			ignoredNothing gives true
 			array or
 			mapValues or
 			mapKeys or
@@ -142,14 +145,15 @@ export enum JoinContainer
 			matched or
 			call gives false
 		end 'place'
-	end 'returning'
+	end 'twinned'
 
 	// givesNothing is whether the place is a closure with no result.
 	function givesNothing() returns bool
 		return match self 'place'
 			returnedNothing or
 			returnedNothingHandled or
-			returnedToNothing gives true
+			returnedToNothing or
+			ignoredNothing gives true
 			array or
 			mapValues or
 			mapKeys or
@@ -236,20 +240,18 @@ type JoinLeaf
 	var variable as bool
 	// letBound is whether the value is only ever read from a `let`.
 	var letBound as bool
-	// unwritable is whether the type that `Option.some` or a generic call gives the value has no name.
-	var unwritable as bool
 
 	static function make(consumes text String, consumes typeName String, shape JoinShape, consumes atoms JoinAtoms) returns JoinLeaf
-		return JoinLeaf{text: text, typeName: typeName, shape: shape, atoms: atoms, trace: "", typed: true, variable: false, letBound: false, unwritable: false}
+		return JoinLeaf{text: text, typeName: typeName, shape: shape, atoms: atoms, trace: "", typed: true, variable: false, letBound: false}
 	end 'make'
 
 	// computed is a value that prints trace as it is evaluated.
 	static function computed(consumes text String, consumes typeName String, shape JoinShape, consumes atoms JoinAtoms, consumes trace String) returns JoinLeaf
-		return JoinLeaf{text: text, typeName: typeName, shape: shape, atoms: atoms, trace: trace, typed: true, variable: true, letBound: false, unwritable: false}
+		return JoinLeaf{text: text, typeName: typeName, shape: shape, atoms: atoms, trace: trace, typed: true, variable: true, letBound: false}
 	end 'computed'
 
 	static function untyped(consumes text String, consumes typeName String, shape JoinShape, consumes atoms JoinAtoms) returns JoinLeaf
-		return JoinLeaf{text: text, typeName: typeName, shape: shape, atoms: atoms, trace: "", typed: false, variable: false, letBound: false, unwritable: false}
+		return JoinLeaf{text: text, typeName: typeName, shape: shape, atoms: atoms, trace: "", typed: false, variable: false, letBound: false}
 	end 'untyped'
 end 'JoinLeaf'
 
@@ -283,13 +285,6 @@ function chosenLeaf(taken String, other String, typeName String, atom JoinAtom) 
 	return variableLeaf("({taken} {kwIf} on() {kwElse} {other})", typeName: typeName, atom: atom, letBound: false)
 end 'chosenLeaf'
 
-// chosenFraction is a conditional of two floats, whose own type is an unnamed range.
-function chosenFraction(taken String, other String, atom JoinAtom) returns JoinLeaf
-	var leaf = chosenLeaf(taken, other: other, typeName: "FullRangeFloat", atom: atom)
-	leaf.unwritable = true
-	return leaf
-end 'chosenFraction'
-
 function amtLeaf() returns JoinLeaf
 	return calledLeaf("amt", typeName: "Amount", atom: JoinAtom.integer("40"))
 end 'amtLeaf'
@@ -301,7 +296,7 @@ function integerLeaves() returns JoinLeaves
 end 'integerLeaves'
 
 function fractionLeaves() returns JoinLeaves
-	return [fractionLeaf("1.5", typeName: "Price"), fractionLeaf("500.5", typeName: "Fee"), fractionLeaf("70.5", typeName: "Price"), calledLeaf("pr", typeName: "Price", atom: JoinAtom.fraction("50.5")), calledLeaf("ch", typeName: "Cheap", atom: JoinAtom.fraction("5.5")), calledLeaf("full", typeName: "FullRangeFloat", atom: JoinAtom.fraction("3.25")), calledLeaf("fee", typeName: "Fee", atom: JoinAtom.fraction("12.5")), variableLeaf("2.5", typeName: "Cheap", atom: JoinAtom.fraction("2.5"), letBound: true), chosenFraction("3.5", other: "0.5", atom: JoinAtom.fraction("3.5"))]
+	return [fractionLeaf("1.5", typeName: "Price"), fractionLeaf("500.5", typeName: "Fee"), fractionLeaf("70.5", typeName: "Price"), calledLeaf("pr", typeName: "Price", atom: JoinAtom.fraction("50.5")), calledLeaf("ch", typeName: "Cheap", atom: JoinAtom.fraction("5.5")), calledLeaf("full", typeName: "FullRangeFloat", atom: JoinAtom.fraction("3.25")), calledLeaf("fee", typeName: "Fee", atom: JoinAtom.fraction("12.5")), variableLeaf("2.5", typeName: "Cheap", atom: JoinAtom.fraction("2.5"), letBound: true), chosenLeaf("3.5", other: "0.5", typeName: "FullRangeFloat", atom: JoinAtom.fraction("3.5"))]
 end 'fractionLeaves'
 
 function numberLeaves(mutates rng Rand) returns JoinLeaves
@@ -382,9 +377,7 @@ end 'messagePool'
 
 // functionLeaf is a function value, which gives result when it is given 7.
 function functionLeaf(text String, typeName String, result String) returns JoinLeaf
-	var leaf = JoinLeaf.make(text.clone(), typeName: typeName.clone(), shape: JoinShape.callable, atoms: [JoinAtom.word(result.clone())])
-	leaf.unwritable = true
-	return leaf
+	return JoinLeaf.make(text.clone(), typeName: typeName.clone(), shape: JoinShape.callable, atoms: [JoinAtom.word(result.clone())])
 end 'functionLeaf'
 
 // functionPool's anchor takes a range that goes into every other's.
@@ -538,12 +531,6 @@ export type JoinCase
 	function size() returns Count
 		return values.count()
 	end 'size'
-
-	// nameable is whether the type of each value, as it is wrapped, has a name that a result can write.
-	function nameable() returns bool
-		if not wraps.containsWhere(function(each JoinWrap) gives each == JoinWrap.some or each == JoinWrap.generic) then return true
-		return not values.containsWhere(function(each JoinValue) gives each.core.unwritable)
-	end 'nameable'
 
 	// typedAlone is whether every value has a type where nothing else says one.
 	function typedAlone() returns bool
@@ -795,7 +782,7 @@ export function joinContainers(c JoinCase) returns JoinContainers
 			keptFrom or
 			tupleArray or
 			matched or
-			call gives true
+			call or
 			returnedFallback or
 			returnedHandler or
 			returnedNested or
@@ -803,7 +790,8 @@ export function joinContainers(c JoinCase) returns JoinContainers
 			returnedBare or
 			returnedNothing or
 			returnedNothingHandled or
-			returnedToNothing gives c.nameable()
+			returnedToNothing or
+			ignoredNothing gives true
 		end 'place'
 		if takes then containers.push(container)
 	end 'places'
@@ -865,7 +853,7 @@ export function joinPlacements(c JoinCase, containers JoinContainers) returns Jo
 	for container in containers 'places'
 		for order in placedOrders(c, container: container, orders: orders) 'orders'
 			placements.push(JoinPlacement.make(container, order: order.clone(), twin: false))
-			if container.returning() then placements.push(JoinPlacement.make(container, order: order.clone(), twin: true))
+			if container.twinned() then placements.push(JoinPlacement.make(container, order: order.clone(), twin: true))
 		end 'orders'
 	end 'places'
 	return placements
@@ -896,7 +884,8 @@ function construction(container JoinContainer, values StringList) returns String
 		returnedBare or
 		returnedNothing or
 		returnedNothingHandled or
-		returnedToNothing gives panic("fuzz: a closure that returns is written by its own function")
+		returnedToNothing or
+		ignoredNothing gives panic("fuzz: a closure is written by its own function")
 	end 'place'
 end 'construction'
 
@@ -1079,7 +1068,8 @@ function readPrint(c JoinCase, placement JoinPlacement, value Count) returns Str
 		returnedBare or
 		returnedNothing or
 		returnedNothingHandled or
-		returnedToNothing gives panic("fuzz: a branch is read where it is made")
+		returnedToNothing or
+		ignoredNothing gives panic("fuzz: a branch is read where it is made")
 	end 'place'
 end 'readPrint'
 
@@ -1144,14 +1134,14 @@ export function joinProgram(c JoinCase, library String, placements JoinPlacement
 	for (at, placement) in placements.enumerated() 'placements'
 		let number = at as Count
 		var built = 0 as Count
-		let returning = placement.container.returning()
-		let function_ = returnedFunction(c, placement: placement, number: number, probes: probes, built: built) if returning else placementFunction(c, placement: placement, number: number, probes: probes, built: built)
+		let twinned = placement.container.twinned()
+		let function_ = returnedFunction(c, placement: placement, number: number, probes: probes, built: built) if twinned else placementFunction(c, placement: placement, number: number, probes: probes, built: built)
 		let lines = lineBreaks(function_)
 		spans.push(JoinSpan.make(table.successor(line), built: wrapAdd(line, b: built), last: wrapAdd(line, b: lines)))
 		line = wrapAdd(line, b: lines)
 		text = "{text}{function_}"
 		main = "{main}{printingStatement(1, text: "== p{number}\\n")}"
-		if returning 'closure'
+		if twinned 'closure'
 			for argument in 0 upto returnedCallCount(placement.container) 'calls'
 				main = "{main}{printingStatement(1, text: "{argument} ")}\tp{number}({argument})\n"
 			end 'calls'
@@ -1171,7 +1161,7 @@ end 'joinProgram'
 
 // joinExpected is what the function of the placement prints where its values are as they were drawn.
 function joinExpected(c JoinCase, placement JoinPlacement) returns String
-	if placement.container.returning() then panic("fuzz: a closure that returns is held to its twin, not to what was drawn")
+	if placement.container.twinned() then panic("fuzz: a closure is held to its twin, not to what was drawn")
 	var letTrace = ""
 	var traces = StringList.create(0)
 	for i in 0 upto c.size() 'values'

@@ -1708,3 +1708,852 @@ end 'main'
 ```maxoncstderr
 error E3011: <fragment>:4:33: Unknown type 'Missing'
 ```
+
+<!-- test: a-function-value-in-a-generic-call-takes-the-alias-of-where-the-result-goes -->
+A declared function and a closure carry no brand, so an argument that is one chooses no other type than the alias that the
+place of the call's result names, wherever that place is and however the argument is written.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Wide = int(0 to 5000)
+
+typealias Step = function(Amount) returns Amount
+
+typealias WideStep = function(Amount) returns Wide
+
+typealias Named = (Step, Amount)
+
+typealias Taken = (Option with Step, Amount)
+
+function double(a Amount) returns Amount
+	return try a * 2 otherwise 1000
+end 'double'
+
+function triple(a Amount) returns Amount
+	return try a * 3 otherwise 1000
+end 'triple'
+
+function fromWide(a Wide) returns Amount
+	return try a as Amount otherwise 7
+end 'fromWide'
+
+type Box uses T
+	export var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Box'
+
+type Holder
+	export var step as Option with Step
+
+	static function make() returns Self
+		return Self{step: Option.some(double)}
+	end 'make'
+end 'Holder'
+
+function same(consumes a T) uses T returns T
+	return a
+end 'same'
+
+function firstOf(consumes xs Array with T) uses T returns Option with T where T implements Droppable
+	var held = xs
+	return Option.some(try held.pop() otherwise panic("no value"))
+end 'firstOf'
+
+function boxed(consumes a T) uses T returns Option with T
+	return Option.some(a)
+end 'boxed'
+
+function run(o Option with Step, on Amount) returns Amount
+	return match o 'given'
+		some(step) gives step(on)
+		none gives 0
+	end 'given'
+end 'run'
+
+function returned() returns Option with Step
+	return Option.some(double)
+end 'returned'
+
+function chosen(on bool) returns Option with Step
+	return Option.some(double if on else (triple if not on else fromWide))
+end 'chosen'
+
+function matched(n Amount) returns Option with Step
+	return Option.some(match n 'which'
+		1 gives double
+		default gives function(a Amount) gives try a + n otherwise 0
+	end 'which')
+end 'matched'
+
+function branches(on bool) returns Option with Step
+	return Option.some(double) if on else Option.some((triple))
+end 'branches'
+
+function local() returns Option with Step
+	let step = triple
+	return Option.some(step)
+end 'local'
+
+function wider() returns Option with Step
+	return Option.some(fromWide)
+end 'wider'
+
+function narrower() returns Option with WideStep
+	return Option.some(double)
+end 'narrower'
+
+function constant() returns Option with Step
+	return Option.some(function(_ Amount) gives 5)
+end 'constant'
+
+function choosing(on bool) returns Option with Step
+	return Option.some((function(_ Amount) gives 6) if on else double)
+end 'choosing'
+
+function whole() returns Step
+	return same(function(_ Amount) gives 8)
+end 'whole'
+
+function nested() returns Option with (Option with Step)
+	return Option.some(Option.some(same(double)))
+end 'nested'
+
+function tupled() returns Option with Named
+	return Option.some((double, 4))
+end 'tupled'
+
+function taken() returns Option with Taken
+	return Option.some((Option.some(triple), 4))
+end 'taken'
+
+function filled() returns Array with Step
+	return Array.filled(2, value: double)
+end 'filled'
+
+function made() returns Box with Step
+	return Box.make(triple)
+end 'made'
+
+function listed() returns Option with Step
+	return firstOf([triple, double])
+end 'listed'
+
+function awaited() returns Option with Step
+	return await async boxed(double)
+end 'awaited'
+
+function byName() returns Option with Step
+	return Option.fromName("some", value: triple)
+end 'byName'
+
+function main() returns ExitCode
+	print("{run(returned(), on: 10)} {run(Option.some(triple), on: 10)} {run(Holder.make().step, on: 10)}\n")
+	print("{run(chosen(true), on: 10)} {run(chosen(false), on: 10)} {run(matched(1), on: 10)} {run(matched(2), on: 10)}\n")
+	print("{run(branches(true), on: 10)} {run(branches(false), on: 10)} {run(local(), on: 10)} {run(wider(), on: 10)}\n")
+	print("{run(constant(), on: 10)} {run(choosing(true), on: 10)} {run(choosing(false), on: 10)} {whole()(10)}\n")
+	let cast = Option.some(double) as Option with Step
+	var stored = Option.none as Option with Step
+	stored = Option.some(triple)
+	let several = [Option.some(double), Option.some(whole()), Option.some(function(a) gives a)] as Array with (Option with Step)
+	print("{run(cast, on: 10)} {run(stored, on: 10)}")
+	for each in several 'several'
+		print(" {run(each, on: 10)}")
+	end 'several'
+	print("\n")
+	match nested() 'nested'
+		some(inner) then print("{run(inner, on: 10)}")
+		none then print("none")
+	end 'nested'
+	match tupled() 'tupled'
+		some(pair) then print(" {pair.0(pair.1)}")
+		none then print(" none")
+	end 'tupled'
+	match taken() 'taken'
+		some(pair) then print(" {run(pair.0, on: pair.1)}")
+		none then print(" none")
+	end 'taken'
+	match narrower() 'narrower'
+		some(step) then print(" {step(10)}\n")
+		none then print(" none\n")
+	end 'narrower'
+	for step in filled() 'filled'
+		print("{step(10)} ")
+	end 'filled'
+	let box = made()
+	print("{box.item(10)} {run(listed(), on: 10)} {run(awaited(), on: 10)} {run(byName(), on: 10)}\n")
+	return 0
+end 'main'
+```
+```stdout
+20 30 20
+20 30 20 12
+20 30 30 10
+5 6 20 8
+20 30 20 8 10
+20 8 12 20
+20 20 30 20 20 30
+```
+
+<!-- test: a-call-whose-result-is-its-argument-keeps-the-type-that-its-arguments-give -->
+A result that is the type parameter itself goes to its place whatever the arguments give, so the place holds none of them to
+its own alias.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Step = function(Amount) returns Amount
+
+typealias Other = function(Amount) returns Amount
+
+typealias Real = float(f64.min to f64.max)
+
+typealias Small = float(0.0 to 10.0)
+
+function double(a Amount) returns Amount
+	return try a * 2 otherwise 1000
+end 'double'
+
+function other() returns Other
+	return double
+end 'other'
+
+function small() returns Small
+	return 2.5
+end 'small'
+
+function real() returns Real
+	return 20.5
+end 'real'
+
+function last(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	_ = same(a)
+	return b
+end 'last'
+
+function same(consumes a T) uses T returns bool where T implements Droppable
+	return true
+end 'same'
+
+function step() returns Step
+	return last(double, b: other())
+end 'step'
+
+function closure() returns Step
+	return last(function(a Amount) gives a, b: other())
+end 'closure'
+
+function number() returns Real
+	return last(small(), b: real() * 2.0)
+end 'number'
+
+function main() returns ExitCode
+	print("{step()(10)} {closure()(20)} {number()}\n")
+	return 0
+end 'main'
+```
+```stdout
+20 40 41.0
+```
+
+<!-- test: a-float-that-no-alias-names-in-a-generic-call-takes-the-alias-of-where-the-result-goes -->
+A float that a conditional or a match chooses, or that is computed, has no alias, so it takes the one that the place of the
+call's result names, as a literal and an integer do, where that holds it.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Real = float(f64.min to f64.max)
+
+typealias Single = float(f32.min to f32.max)
+
+typealias Small = float(0.0 to 10.0)
+
+typealias Named = (Real, Amount)
+
+function real() returns Real
+	return 2.5
+end 'real'
+
+type Holder
+	export var number as Option with Real
+
+	static function make(on bool) returns Self
+		return Self{number: Option.some(3.5 if on else 0.5)}
+	end 'make'
+end 'Holder'
+
+function pick(consumes a T, b T) uses T returns Option with T where T implements Equatable and Droppable
+	if a == b then return Option.none
+	return Option.some(a)
+end 'pick'
+
+function of(o Option with Real) returns Real
+	return match o 'given'
+		some(number) gives number
+		none gives -1.0
+	end 'given'
+end 'of'
+
+function filled(on bool) returns Array with Real
+	return Array.filled(2, value: (3.5 if on else 0.5))
+end 'filled'
+
+function singles(on bool) returns Array with Single
+	return Array.filled(2, value: 3.5 if on else 0.5)
+end 'singles'
+
+function matched(n Amount) returns Option with Small
+	return Option.some(match n 'which'
+		1 gives 3.5
+		2 gives (1.5 if n > 1 else 4)
+		default gives 0.5
+	end 'which')
+end 'matched'
+
+function local(on bool) returns Option with Small
+	let number = 3.5 if on else 0.5
+	return Option.some(number)
+end 'local'
+
+function nested(on bool) returns Option with (Option with Real)
+	return Option.some(Option.some(3.5 if on else 0.5))
+end 'nested'
+
+function tupled(on bool) returns Option with Named
+	return Option.some((3.5 if on else 0.5, 2))
+end 'tupled'
+
+function both(on bool) returns Option with Small
+	return pick(3.5 if on else 0.5, b: 7.5 if on else 0.5)
+end 'both'
+
+function computed() returns Option with Real
+	return Option.some(real() * 2.0)
+end 'computed'
+
+function whole() returns Option with FullRangeFloat
+	return Option.some(real() * 2.0)
+end 'whole'
+
+function converted(a Amount) returns Option with Real
+	return Option.some(a if a > 3 else 1.5)
+end 'converted'
+
+function smallText(o Option with Small) returns String
+	return match o 'given'
+		some(number) gives "{number}"
+		none gives "none"
+	end 'given'
+end 'smallText'
+
+function main() returns ExitCode
+	let on = real() > 1.0
+	for each in filled(on) 'filled'
+		print("{each} ")
+	end 'filled'
+	for each in singles(not on) 'singles'
+		print("{each} ")
+	end 'singles'
+	print("{of(Holder.make(on).number)} {of(Option.some(3.5 if not on else 0.5))}\n")
+	print("{smallText(matched(1))} {smallText(matched(2))} {smallText(matched(3))} {smallText(local(on))}\n")
+	print("{smallText(both(on))} {smallText(both(not on))} {of(computed())} {of(converted(9))} {of(converted(2))}\n")
+	let cast = Option.some(3.5 if on else 0.5) as Option with Real
+	var stored = Option.none as Option with Real
+	stored = Option.some(1.5 if on else 0.5)
+	let several = [Option.some(3.5 if on else 0.5), Option.some(real()), Option.none] as Array with (Option with Real)
+	print("{of(cast)} {of(stored)}")
+	for each in several 'several'
+		print(" {of(each)}")
+	end 'several'
+	print("\n")
+	match nested(on) 'nested'
+		some(inner) then print("{of(inner)}")
+		none then print("none")
+	end 'nested'
+	match tupled(on) 'tupled'
+		some(pair) then print(" {pair.0} {pair.1}")
+		none then print(" none")
+	end 'tupled'
+	match whole() 'whole'
+		some(number) then print(" {number}\n")
+		none then print(" none\n")
+	end 'whole'
+	return 0
+end 'main'
+```
+```stdout
+3.5 3.5 0.5 0.5 3.5 0.5
+3.5 1.5 0.5 3.5
+3.5 none 5.0 9.0 1.5
+3.5 1.5 3.5 2.5 -1.0
+3.5 3.5 2 5.0
+```
+
+<!-- test: error.a-function-value-that-the-place-of-the-result-does-not-take-keeps-its-own-type -->
+A function value of another shape or of another alias chooses the type argument itself, and the call's result is no value of
+its place, and so is one that an instance already holds. A closure is held to what the place says of it.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Wide = int(0 to 5000)
+
+typealias Step = function(Amount) returns Amount
+
+typealias Other = function(Amount) returns Amount
+
+typealias FromWide = function(Wide) returns Amount
+
+typealias Make = function() returns Amount
+
+function double(a Amount) returns Amount
+	return a
+end 'double'
+
+function other() returns Other
+	return double
+end 'other'
+
+function firstOf(consumes xs Array with T) uses T returns Option with T where T implements Droppable
+	var held = xs
+	return Option.some(try held.pop() otherwise panic("no value"))
+end 'firstOf'
+
+function arity() returns Option with Make
+	return Option.some(double)
+end 'arity'
+
+function parameter() returns Option with FromWide
+	return Option.some(double)
+end 'parameter'
+
+function alias() returns Option with Step
+	return Option.some(other())
+end 'alias'
+
+function joined(on bool) returns Option with Step
+	return Option.some(double if on else other())
+end 'joined'
+
+function held() returns Option with Step
+	let one = Option.some(double)
+	return one
+end 'held'
+
+function listed() returns Option with Step
+	let steps = [double]
+	return firstOf(steps)
+end 'listed'
+
+function closureArity() returns Option with Step
+	return Option.some(function() gives 5)
+end 'closureArity'
+
+function closureRange() returns Option with Step
+	return Option.some(function(_ Amount) gives 5000)
+end 'closureRange'
+
+function closureText() returns Option with Step
+	return Option.some(function(_ Amount) gives "five")
+end 'closureText'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:28:2: Cannot return 'Option with fn(Amount) returns Amount' from function declared to return 'Option with Make'
+error E3005: <fragment>:32:2: Cannot return 'Option with fn(Amount) returns Amount' from function declared to return 'Option with FromWide'
+error E3005: <fragment>:36:2: Cannot return 'Option with Other' from function declared to return 'Option with Step'
+error E3005: <fragment>:40:2: Cannot return 'Option with Other' from function declared to return 'Option with Step'
+error E3005: <fragment>:45:2: Cannot return 'Option with fn(Amount) returns Amount' from function declared to return 'Option with Step'
+error E3005: <fragment>:50:2: Cannot return 'Option with fn(Amount) returns Amount' from function declared to return 'Option with Step'
+error E3005: <fragment>:54:16: the closure takes 0 parameter(s), and 'Step' takes 1; give it one for each
+error E3005: <fragment>:58:46: Value 5000 is outside the range of 'Amount' (int(0 to 1000))
+error E3005: <fragment>:62:46: Cannot return 'String' from closure whose result is 'Amount'
+```
+
+<!-- test: error.a-float-that-the-place-of-the-result-does-not-hold-is-refused -->
+A float outside the alias of the place, one of another alias and one that an instance already holds are refused.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Real = float(f64.min to f64.max)
+
+typealias Small = float(0.0 to 10.0)
+
+typealias Tiny = float(0.0 to 1.0)
+
+function real() returns Real
+	return 2.5
+end 'real'
+
+function small() returns Small
+	return 2.5
+end 'small'
+
+function outside(on bool) returns Option with Tiny
+	return Option.some(3.5 if on else 0.5)
+end 'outside'
+
+function computed() returns Option with Small
+	return Option.some(real() * 2.0)
+end 'computed'
+
+function alias() returns Option with Real
+	return Option.some(small())
+end 'alias'
+
+function integer(on bool) returns Option with Amount
+	return Option.some(3.5 if on else 0.5)
+end 'integer'
+
+function held(on bool) returns Option with Real
+	let one = Option.some(3.5 if on else 0.5)
+	return one
+end 'held'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:19:39: type mismatch: 'expected Tiny, got float(0.5 to 3.5)' — 'Tiny' does not hold every value of 'float(0.5 to 3.5)': cast it with 'as Tiny', which fails or converts a value outside 'Tiny', or give it a type that 'Tiny' holds
+error E3005: <fragment>:23:2: Cannot return 'Option with FullRangeFloat' from function declared to return 'Option with Small'
+error E3005: <fragment>:27:2: Cannot return 'Option with Small' from function declared to return 'Option with Real'
+error E3009: <fragment>:31:39: cannot implicitly convert 'float' to 'Amount': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
+error E3005: <fragment>:36:2: Cannot return 'Option with FullRangeFloat' from function declared to return 'Option with Real'
+```
+
+<!-- test: a-closure-beside-an-argument-that-fixes-the-type-argument-leaves-it-that-type -->
+What another argument fixes comes before the place of the result, so a call whose result is the type parameter itself has the
+type of the variable that it changes, of the array or of the box, wherever that stands beside a closure, and its place, of an
+alias whose function gives more, converts what it returns.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Wide = int(0 to 5000)
+
+typealias Step = function(Amount) returns Amount
+
+typealias WideStep = function(Amount) returns Wide
+
+typealias Counter = function() returns Amount mutates captures
+
+function double(a Amount) returns Amount
+	return try a * 2 otherwise 1000
+end 'double'
+
+function triple(a Amount) returns Amount
+	return try a * 3 otherwise 1000
+end 'triple'
+
+function one() returns Amount
+	return 1
+end 'one'
+
+type Row
+	export var step as Step
+
+	static function make() returns Self
+		return Self{step: double}
+	end 'make'
+end 'Row'
+
+type Slot uses T where T implements Droppable
+	export var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	static function swap(mutates s Slot with T, consumes v T) returns T
+		return exchange(s.held, value: v)
+	end 'swap'
+end 'Slot'
+
+function put(mutates place T, consumes value T) uses T returns T where T implements Droppable
+	return exchange(place, value: value)
+end 'put'
+
+function store(consumes value T, mutates into T) uses T returns T where T implements Droppable
+	return exchange(into, value: value)
+end 'store'
+
+function lastOf(consumes xs Array with T, consumes fallback T) uses T returns T where T implements Droppable
+	var held = xs
+	return try held.pop() otherwise fallback
+end 'lastOf'
+
+function same(consumes a T) uses T returns T
+	return a
+end 'same'
+
+function variable() returns WideStep
+	var held = double
+	let old = exchange(held, value: function(a Amount) gives a) as WideStep
+	print("{held(4)} ")
+	return old
+end 'variable'
+
+function field(mutates row Row) returns WideStep
+	return exchange(row.step, value: function(a Amount) gives a)
+end 'field'
+
+function chosen(on bool) returns WideStep
+	var held = double
+	return put(held, value: (function(a Amount) gives a) if on else (function(a Amount) gives triple(a)))
+end 'chosen'
+
+function closureFirst() returns WideStep
+	var held = triple
+	return store(function(a Amount) gives a, into: held)
+end 'closureFirst'
+
+function nested() returns WideStep
+	var held = double
+	var other = triple
+	return put(held, value: put(other, value: same(function(a Amount) gives a)))
+end 'nested'
+
+function array() returns WideStep
+	let steps = [double, triple]
+	return lastOf(steps, fallback: function(a Amount) gives a)
+end 'array'
+
+function box() returns WideStep
+	var slot = Slot.make(double)
+	return Slot.swap(slot, v: function(a Amount) gives a)
+end 'box'
+
+function counter() returns Counter
+	var held = one
+	return exchange(held, value: function() returns Amount gives 2)
+end 'counter'
+
+function count(mutates c Counter) returns Amount
+	return c()
+end 'count'
+
+function main() returns ExitCode
+	var row = Row.make()
+	print("{variable()(3)}\n")
+	print("{field(row)(3)} {row.step(3)}\n")
+	print("{chosen(true)(3)} {closureFirst()(3)} {nested()(3)}\n")
+	print("{array()(3)} {box()(3)}\n")
+	var c = counter()
+	print("{count(c)}\n")
+	return 0
+end 'main'
+```
+```stdout
+4 6
+6 3
+6 9 6
+9 6
+1
+```
+
+<!-- test: a-literal-that-holds-an-array-fixes-the-type-argument-before-the-place-of-the-result -->
+An array or a box that a variable holds is of the type it has, also inside a literal, so a call whose result is the type
+parameter itself has that type, whatever stands beside it: a closure, a declared function or a float without an alias.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Wide = int(0 to 5000)
+
+typealias Real = float(f64.min to f64.max)
+
+typealias WideStep = function(Amount) returns Wide
+
+function double(a Amount) returns Amount
+	return try a * 2 otherwise 1000
+end 'double'
+
+function triple(a Amount) returns Amount
+	return try a * 3 otherwise 1000
+end 'triple'
+
+function real() returns Real
+	return 2.5
+end 'real'
+
+function lastOf(consumes xs Array with (Array with T)) uses T returns T where T implements Droppable
+	var outer = xs
+	var inner = try outer.pop() otherwise panic("no array")
+	return try inner.pop() otherwise panic("no value")
+end 'lastOf'
+
+function lastBeside(consumes d T, consumes xs (Array with T, Amount)) uses T returns T where T implements Droppable
+	var (inner, _) = xs
+	return try inner.pop() otherwise d
+end 'lastBeside'
+
+function held(consumes o (Option with T, T)) uses T returns T where T implements Droppable
+	let (first, second) = o
+	return match consumes first 'first'
+		some(value) gives value
+		none gives second
+	end 'first'
+end 'held'
+
+function steps() returns WideStep
+	let listed = [double, triple]
+	return lastOf([listed])
+end 'steps'
+
+function closureBeside() returns WideStep
+	let listed = [double, triple]
+	return lastBeside(function(a Amount) gives a, xs: (listed, 1))
+end 'closureBeside'
+
+function box() returns WideStep
+	let one = Option.some(double)
+	return held((one, function(a Amount) gives a))
+end 'box'
+
+function numbers() returns Real
+	let listed = [real() * 2.0, 1.5]
+	return lastOf([listed])
+end 'numbers'
+
+function numberBeside(on bool) returns Real
+	let listed = [real() * 2.0, 4.5]
+	return lastBeside(3.5 if on else 0.5, xs: (listed, 1))
+end 'numberBeside'
+
+function main() returns ExitCode
+	let on = real() > 1.0
+	print("{steps()(3)} {closureBeside()(4)} {box()(3)}\n")
+	print("{numbers()} {numberBeside(on)}\n")
+	return 0
+end 'main'
+```
+```stdout
+9 12 6
+1.5 4.5
+```
+
+<!-- test: what-a-variable-that-a-call-changes-is-fixes-the-type-argument-before-the-place-of-the-result -->
+What a closure gives, a float without an alias and a declared function go into the variable that the call changes, or into the
+array that it is given, and the place converts what the call returns: a number to the alias above its own, a function to one
+that gives more.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Few = int(0 to 10) implements Amount
+
+typealias Wide = int(0 to 5000)
+
+typealias Real = float(f64.min to f64.max)
+
+typealias WideStep = function(Amount) returns Wide
+
+function double(a Amount) returns Amount
+	return try a * 2 otherwise 1000
+end 'double'
+
+function triple(a Amount) returns Amount
+	return try a * 3 otherwise 1000
+end 'triple'
+
+function few() returns Few
+	return 4
+end 'few'
+
+function real() returns Real
+	return 2.5
+end 'real'
+
+type Maker uses T where T implements Droppable
+	typealias Make = function() returns T
+
+	export var make as Make
+
+	static function into(make Make, mutates place T) returns T
+		return exchange(place, value: make())
+	end 'into'
+end 'Maker'
+
+function put(mutates xs Array with T, consumes value T) uses T returns T where T implements Droppable
+	let last = try xs.pop() otherwise panic("no value")
+	xs.push(value)
+	return last
+end 'put'
+
+function given() returns Amount
+	var place = few()
+	return Maker.into(function() gives few(), place: place)
+end 'given'
+
+function computed(on bool) returns Real
+	var place = real() * 2.0
+	let old = exchange(place, value: 3.5 if on else 0.5) as Real
+	return old + place
+end 'computed'
+
+function pushed(on bool) returns Real
+	var places = [real() * 2.0, 1.5]
+	return put(places, value: 3.5 if on else 0.5)
+end 'pushed'
+
+function declared() returns WideStep
+	var place = double
+	let old = exchange(place, value: triple) as WideStep
+	print("{place(3)} ")
+	return old
+end 'declared'
+
+function main() returns ExitCode
+	let on = real() > 1.0
+	print("{given()} {computed(on)} {pushed(on)}\n")
+	print("{declared()(3)}\n")
+	return 0
+end 'main'
+```
+```stdout
+4 8.5 1.5
+9 6
+```
+
+<!-- test: closures-alone-take-the-alias-of-where-the-result-goes -->
+A closure fixes nothing before the place of the result does, and neither do two of them, a closure in a literal or one that
+names no type for its parameter, so each is read for the function type that the place says.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Step = function(Amount) returns Amount
+
+function same(consumes a T) uses T returns T
+	return a
+end 'same'
+
+function first(consumes a T, consumes b T) uses T returns T where T implements Droppable
+	return a
+end 'first'
+
+function lastOf(consumes xs Array with T, consumes fallback T) uses T returns T where T implements Droppable
+	var held = xs
+	return try held.pop() otherwise fallback
+end 'lastOf'
+
+function one() returns Step
+	return same(function(_ Amount) gives 8)
+end 'one'
+
+function two(on bool) returns Step
+	return first((function(_ Amount) gives 8) if on else (function(_ Amount) gives 9), b: function(a) gives a)
+end 'two'
+
+function literal() returns Step
+	return lastOf([function(a Amount) gives a], fallback: function(_ Amount) gives 8)
+end 'literal'
+
+function main() returns ExitCode
+	print("{one()(3)} {two(true)(3)} {two(false)(3)} {literal()(3)}\n")
+	return 0
+end 'main'
+```
+```stdout
+8 8 9 3
+```

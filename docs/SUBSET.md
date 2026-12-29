@@ -195,7 +195,8 @@ does not: where one is a float, the join is a float range that holds what each m
 and integers among them, and a computed integer is converted as it is stored (`amt() if c else 1.5` over an `amt()` of
 `int(0 to 100)` is a `float(0 to 100)`). Such a value goes to any float alias that holds it with no cast
 (`3.5 if c else 1.0` is a `float(1.0 to 3.5)`, and a `try` around a cast of it to an alias that holds it is `E3944`); a
-`var`, a collection or a type argument that starts from it takes any float. Arithmetic joins as the range it computes. A
+`var`, a collection or a type argument that starts from it takes any float, but for a type argument that the place of the
+call's result names ("Calls infer"). Arithmetic joins as the range it computes. A
 character does not join a number, but one written in a tuple, an array or a map beside integers is its code point, as in a
 literal, and `frozen with T` does not join `T`. Where the type is stated (an argument, a return, a
 typed head, a field), each branch is read for it and made a value of it, and the result is their join where the type takes
@@ -1779,13 +1780,28 @@ end 'wrap'
      that names no type for its parameters is refused for that only where the others join or one of them is a bare number. A literal beside an argument of
      a declared type is no part of this join: it is built as `T` (4) and refused where it is written. An argument whose
      parameter no other shares the type parameter of is told what was expected of it.
+
+     A type that no alias names, a function type (of a declared function, a closure, or a function value of an unnamed type)
+     or a float that is computed or chosen, gives way to the alias that the place of the result names for the type parameter,
+     where each of these arguments goes there as it is: `Option.some(double)` returned as an `Option with Step`, over a
+     `typealias Step = function(Count) returns Count`, is one, as is `Array.filled(3, value: price() * 2.0)` returned as an
+     `Array with Real` over all of the floats. Where one of them does not go there the arguments keep the type that they give.
+     A closure is typed for its parameter's function type as soon as the place of the result says it, one that names its
+     parameters' types too: in `Option.some(function(n Count) gives 5)` as an `Option with Step`, 5 is a `Count`.
+
+     A call whose result is the type parameter itself keeps the type that its arguments give, and its place converts what it
+     returns: `exchange(held, value: function(n Count) gives n)`, returned as an alias whose function gives more, is of the
+     type of `held`. The place says the parameter there only where nothing else does: where every argument that names it is a
+     closure, a written number, or a literal, a conditional or a `match` of nothing else
+     (`same(function(n Count) gives 5)`). An array that a variable holds says it inside a literal too (`lastOf([steps])`).
   2. **From the bounds.** A type parameter that a bound binds an associated type to (`where T implements Base with X`) is fixed
      by the conformances the call's module sees of the argument's type, when they give one binding that agrees with the
      arguments already fixed; where two modules give it two, the bound leaves `X` open, and where the result goes, or an
      argument whose type names it, fixes it, and a bare number never chooses between the two.
   3. **From where the result goes**, for a parameter that only literals name: `take(later(("food", 12), b: ("coal", 3)))` over a
-     `take(s Stock)` gives `T` = `Stock`, and each literal is built as one, as in `take(("food", 12))`. A literal that the place
-     converts, into the box of an interface, keeps its own type, and the result is converted.
+     `take(s Stock)` gives `T` = `Stock`, and each literal is built as one, as in `take(("food", 12))`. So is
+     a conditional or a match of numbers: `Array.filled(1, value: 3.5 if on else 0.5)` returned as an `Array with Real` is one.
+     A literal that the place converts, into the box of an interface, keeps its own type, and the result is converted.
   4. **From the literals**: a tuple, an array, a map or a byte string, a conditional or a match each of whose values is one
      of these, a number or a `let` of a literal of bare numbers, and such a `let` itself. So are the payload of a message and of a case made by its name
      (`Either.fromName("both", first: ("a", 1), second: stock())`). They join part by part, all that stand at one part at

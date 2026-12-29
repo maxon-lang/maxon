@@ -160,8 +160,14 @@ function isBareNumber(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns b
 	return ast.isNumberConstant(ms.types, reads: p.types, t: t) or typeIsAnonInt(ms.types, reads: p.types, t: t) or typeIsAnonFloat(ms.types, reads: p.types, t: t)
 end 'isBareNumber'
 
+// isUnnamed is whether t is a type that no alias names, a value of which goes to the place of any alias that holds it: that of a
+// bare number, or a function type that is no brand.
+function isUnnamed(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return isBareNumber(p, ms: ms, t: t) or (isFunction(p, ms: ms, t: t) and not ast.funcIsBrand(ms.types, reads: p.types, t: t))
+end 'isUnnamed'
+
 // isOpenPart is whether a part of a form is open: the erased type, or a range of numbers that no alias names. A float that the
-// program computes or chooses is of the whole float, which no place makes another of.
+// program computes or chooses is of the whole float, which is a type without its place.
 function isOpenPart(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	return t == p.builtins.erasedTy or typeIsAnonInt(ms.types, reads: p.types, t: t) or ast.isSpannedFloat(ms.types, reads: p.types, t: t)
 end 'isOpenPart'
@@ -1094,6 +1100,35 @@ function fixDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'params'
 end 'fixDeclared'
 
+// fixUnnamed fixes each of params, at args, that arguments of declared types gave a type which no alias names, a function type or
+// a float, at what placed says of it, what the place of the call's result takes (placedTypes), where each of those arguments
+// goes there as it is: an instance over the one is no value of an instance over the other. A result that is the parameter itself
+// goes to its place whichever of the two it is, so such a call keeps what its arguments give.
+function fixUnnamed(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, placed ast.TypeIDList, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads)
+	for (pi, param) in params.enumerated() 'params'
+		let want = table.itemAt(placed, at: pi as Count)
+		let at = table.itemAt(args, at: pi as Count)
+		if want == ast.noType or at == ast.noType or at == want then continue 'params'
+		if isUnnamed(p, ms: ms, t: at) and allGo(p, ms: ms, param: param, specs: specs, given: given, want: want, targetReads: targetReads) then table.setItemAt(args, at: pi as Count, value: want)
+	end 'params'
+end 'fixUnnamed'
+
+// allGo is whether each of given that has a declared type and gives the type parameter param a type goes to its parameter where
+// param is want. One that names param inside its type is a value of no other instance.
+function allGo(p ast.Project, ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, given GivenArguments, want ast.TypeID, mutates targetReads ast.TargetReads) returns bool
+	for each in given 'given'
+		if each.written then continue 'given'
+		let spec = table.itemAt(specs, at: each.slot)
+		for part in partsGiven(p, ms: ms, param: param, declared: spec.ty, arg: each.own) 'parts'
+			if part == want then continue 'parts'
+			if spec.ty != param then return false
+			let goes = writableAs(p, ms: ms, t: part, want: want, targetReads: targetReads) if ast.isByAddress(spec.conv) else assignable(p, ms: ms, src: part, dst: want, targetReads: targetReads)
+			if not goes then return false
+		end 'parts'
+	end 'given'
+	return true
+end 'allGo'
+
 // clashingPair is which two of parts, two or more that no one type holds and that stand in the order of their names, a
 // refusal names: the first that joins one after it at nothing, and the first that it does so, so that it says the same
 // whichever is written first, or the first two where each two of them join. over and outer are as in joinWritten.
@@ -1233,10 +1268,11 @@ function argumentNamed(ms ast.ModuleState, call ast.NodeID, node ast.NodeID) ret
 end 'argumentNamed'
 
 // fixPlaced fixes each of params, at args, that no declared argument named and an argument written for its place does, at what
-// the place of the call's result says of it, where the argument by itself is no value of that and can be read as one. A value
-// that the place converts, in an interface's box say, keeps its own type, and the result is converted there.
-function fixPlaced(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, result ast.TypeID, mutates args ast.TypeIDList)
-	let placed = placedTypes(c, p: p, ms: ms, params: params, result: result)
+// placed says of it, what the place of the call's result takes (placedTypes), where the argument is read as that (readsAs) or
+// is of a type that no alias names, which gives way where it goes there as it is. A value that the place converts, in an
+// interface's box say, keeps its own type, and result is converted there, as it is where it is a parameter that an argument
+// fixes alone (isFixedAlone).
+function fixPlaced(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, ordered ast.NodeIDList, result ast.TypeID, placed ast.TypeIDList, mutates args ast.TypeIDList)
 	for (pi, param) in params.enumerated() 'params'
 		var want = table.itemAt(placed, at: pi as Count)
 		if want == ast.noType or table.itemAt(args, at: pi as Count) != ast.noType then continue 'params'
@@ -1245,11 +1281,71 @@ function fixPlaced(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		for each in given 'given'
 			if not each.written then continue 'given'
 			for own in partsGiven(p, ms: ms, param: param, declared: table.itemAt(specs, at: each.slot).ty, arg: each.own) 'parts'
-				if own == want or readsAs(p, ms: ms, own: own, want: want, targetReads: c.reads) then table.setItemAt(args, at: pi as Count, value: want)
+				var goes = own == want or readsAs(p, ms: ms, own: own, want: want, targetReads: c.reads)
+				if not goes and isUnnamed(p, ms: ms, t: own) and assignable(p, ms: ms, src: own, dst: want, targetReads: c.reads) 'unnamed'
+					goes = param != result or not isFixedAlone(c, p: p, ms: ms, param: param, specs: specs, ordered: ordered, isRead: true)
+				end 'unnamed'
+				if goes then table.setItemAt(args, at: pi as Count, value: want)
 			end 'parts'
 		end 'given'
 	end 'params'
 end 'fixPlaced'
+
+// isFixedAlone is whether one of the arguments ordered of a call for the parameters specs fixes the type parameter param before
+// the place of the result is asked (fixesAlone). A result that is param itself then keeps the type that the arguments give, and
+// its place converts it: the variable that an argument changes, or the array that one gives, is of no other type.
+function isFixedAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, ordered ast.NodeIDList, isRead bool) returns bool
+	for (i, e) in ordered.enumerated() 'arguments'
+		if e == 0 then continue 'arguments'
+		if fixesAlone(c, p: p, ms: ms, e: e, declared: table.itemAt(specs, at: i as Count).ty, param: param, isRead: isRead) then return true
+	end 'arguments'
+	return false
+end 'isFixedAlone'
+
+// fixesAlone is whether the value e, of a place of the type declared, gives the type parameter param a type that no place of a
+// result says better: any but a closure, a written number and a literal of nothing else does. isRead is whether e is read,
+// which alone tells the let of a literal of bare numbers, and the call whose type arguments literals fixed, that give way too.
+function fixesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, declared ast.TypeID, param ast.TypeID, isRead bool) returns bool
+	if not ast.mentionsType(ms.types, reads: p.types, t: declared, target: param) then return false
+	for value in ast.leafValues(ms.tree(), e: e) 'values'
+		let k = ms.tree().kindOf(value)
+		if k == ast.NodeKind.closureExpr or isWrittenNumber(ms.tree(), e: value) then continue 'values'
+		if isRead 'read'
+			let own = ast.nodeType(c.typing, node: value)
+			if own == ast.noType or constantLiteral(c, p: p, ms: ms, node: value) != 0 or isUnfixedCall(c, p: p, ms: ms, e: value, t: own) then continue 'values'
+		end 'read'
+		if (k != ast.NodeKind.tupleExpr and k != ast.NodeKind.collectionLitExpr) or not isNumberCollection(p, ms: ms, t: declared) then return true
+		let columns = writtenColumns(ms.tree(), e: value)
+		// A literal of another shape is refused where it goes.
+		if columns.count() > ast.typeEntry(ms.types, reads: p.types, t: declared).typeArgs.count() then return true
+		for (i, column) in columns.enumerated() 'columns'
+			let part = ast.typeArgAt(ms.types, reads: p.types, t: declared, index: i as Count)
+			for element in column 'elements'
+				if fixesAlone(c, p: p, ms: ms, e: element, declared: part, param: param, isRead: isRead) then return true
+			end 'elements'
+		end 'columns'
+	end 'values'
+	return false
+end 'fixesAlone'
+
+typealias WrittenColumns = Array with ast.NodeIDList
+
+// writtenColumns are the values that the tuple or the literal of an array or a map e writes at each type argument of its type:
+// each element of a tuple, and the elements or the keys and then a map's values.
+function writtenColumns(t ast.Tree, e ast.NodeID) returns WrittenColumns
+	var columns = WrittenColumns.create(0)
+	if t.kindOf(e) == ast.NodeKind.tupleExpr 'tuple'
+		for element in listedNodes(t, ref: ast.tupleExprElemsRef(t, id: e)) 'elements'
+			columns.push(ast.NodeIDList from [element])
+		end 'elements'
+		return columns
+	end 'tuple'
+	for ref in [ast.collectionLitExprElemsRef(t, id: e), ast.collectionLitExprValuesRef(t, id: e)] 'columns'
+		let values = listedNodes(t, ref: ref)
+		if not values.isEmpty() then columns.push(values)
+	end 'columns'
+	return columns
+end 'writtenColumns'
 
 // readsAs is whether a literal's part that has the type own by itself is no value of want and is one once it is read for that.
 function readsAs(p ast.Project, ms ast.ModuleState, own ast.TypeID, want ast.TypeID, mutates targetReads ast.TargetReads) returns bool

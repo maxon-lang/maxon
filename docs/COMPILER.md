@@ -9156,7 +9156,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   The program also returns the values from inside closures that write no result (`maxon-bin/fuzz/joinsreturned.maxon`). A closure
   gives the first value of an order by a `try` of a function that writes that value's type, and returns another value, or a literal
   of the case, in the `try`'s fallback or its handler block (under an `if`, a loop or a `match`), or from a closure inside it; others
-  return bare, where the closure gives a value and where it gives nothing, and one returns a value where it gives nothing. Each
+  return bare, where the closure gives a value and where it gives nothing. Where it gives nothing, one returns each value of the case
+  in turn, one has a handler that returns under an `if` and else runs off its end, and one ignores the refusal. Each
   stands beside its twin, the named functions that write the result and hold the same text. The lane judges that the two are accepted
   alike or refused with one code, and that the accepted ones print the same; the orders of these places are not held to one another.
 - **`fuzz --mutants`** gives the compiler programs that are nearly right (`maxon-bin/driver/fuzzmutants.maxon`). Seed 0 and

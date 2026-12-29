@@ -335,18 +335,20 @@ typealias GivenList = Array with Given
 // of a declaration is read before any is asked: the access of each IR parameter word that a call passes, who owns its
 // result and what it throws.
 export type CallUses
-	// By declaration: where its accesses start, how many words are read of it, whether it lends its result, whether it gives
-	// one that its caller owns, and what it throws.
+	// By declaration: where its accesses start, how many words are read of it, whether it lends its result, whether that is
+	// known to be the value at the place it lends (learnLentValues), whether it gives one that its caller owns, and what it
+	// throws.
 	var callees as table.IntMap with Count
 	var starts as Array with Count
 	var words as Array with Count
 	var lending as Array with bool
+	var lendsValue as Array with bool
 	var giving as Array with bool
 	var throwing as GivenList
 	var accesses as Array with ParamAccess
 
 	export static function new() returns CallUses
-		return CallUses{callees: table.IntMap.new(), starts: Array.create(0), words: Array.create(0), lending: Array.create(0), giving: Array.create(0), throwing: GivenList.create(0), accesses: Array.create(0)}
+		return CallUses{callees: table.IntMap.new(), starts: Array.create(0), words: Array.create(0), lending: Array.create(0), lendsValue: Array.create(0), giving: Array.create(0), throwing: GivenList.create(0), accesses: Array.create(0)}
 	end 'new'
 
 	// prepare forgets what was read, then reads the calls of f alone.
@@ -355,6 +357,7 @@ export type CallUses
 		starts.clear()
 		words.clear()
 		lending.clear()
+		lendsValue.clear()
 		giving.clear()
 		throwing.clear()
 		accesses.clear()
@@ -387,12 +390,30 @@ export type CallUses
 		words.push(count)
 		let entry = ast.funcEntry(ft, funcReads: funcReads, f: decl)
 		lending.push(entry.result == ast.ResultConv.resultBorrowed)
+		lendsValue.push(false)
 		giving.push(givesOwnedWord(tt, reads: reads, b: b, entry: entry))
 		throwing.push(thrownBy(tt, reads: reads, entry: entry))
 		for w in 0 upto count 'words'
 			accesses.push(paramWordAccess(tt, reads: reads, ft: ft, funcReads: funcReads, f: decl, word: w))
 		end 'words'
 	end 'learn'
+
+	// learnLentValues reads, of each function that f calls and that was read before, whether a call of it gives the value at
+	// the place it lends, and not the address of that place.
+	export function learnLentValues(mutates self, p ast.Project, f IrFunction, ft ast.FuncSlot, funcReads ast.FuncTable)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op != Opcode.opCall then continue 'instrs'
+			let callee = callCallee(f, x: x)
+			if self.lendsOwnResult(callee) and not lendsByAddressOf(p, ft: ft, funcReads: funcReads, f: callee) then table.setItemAt(lendsValue, at: self.entryOf(callee), value: true)
+		end 'instrs'
+	end 'learnLentValues'
+
+	// givesLentNumber is whether the call x of f gives the number at a place that it lends: a copy, which reaches nothing.
+	export function givesLentNumber(f IrFunction, x Instr) returns bool
+		if x.op != Opcode.opCall or x.dst == noReg or owning(f.kindAt(x.dst)) then return false
+		return table.itemAt(lendsValue, at: self.entryOf(callCallee(f, x: x)))
+	end 'givesLentNumber'
 
 	// argument is what the call x of f does to its argument word `word`.
 	export function argument(f IrFunction, x Instr, word Count) returns OperandUse
