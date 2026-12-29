@@ -1,0 +1,68 @@
+// Each async call whose coroutine would own a temporary that is bound to its green thread is refused (E3217) by itself, whatever
+// else the module is refused for. A call that is refused for another reason says that one alone.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-error: E3217 at 54:22
+// expect-error: E3217 at 55:24
+// expect-error: E2015 at 60:13
+// expect-error: E3217 at 65:19
+type Station
+	export var process as SampledProcess
+	export var name as String
+
+	static function make() returns Self
+		return Self{process: try SampledProcess.open(Process.id()) otherwise panic("no process"), name: "a station"}
+	end 'make'
+
+	function label() returns borrowed String
+		return name
+	end 'label'
+end 'Station'
+
+type Row uses T where T implements Droppable
+	typealias Items = Array with T
+	export var text as String
+
+	static function of(k Count = Items.create(0).count()) returns Self
+		return Self{text: "k{k}"}
+	end 'of'
+end 'Row'
+
+typealias StationRow = Row with Station
+
+type Resp
+	export var n as Count
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	function release(destructs self)
+		print("{n}")
+	end 'release'
+end 'Resp'
+
+function show(text String) returns Count
+	return text.byteLength()
+end 'show'
+
+function keep(consumes r Resp, text String) returns Count
+	r.release()
+	return text.byteLength()
+end 'keep'
+
+function twice() returns Count
+	let written = async show(Station.make().label())
+	let defaulted = async show(StationRow.of().text)
+	return try (await written) + (await defaulted) otherwise 0
+end 'twice'
+
+function refused() returns Count
+	let kept = async keep(Resp.make(), text: Station.make().label())
+	return await kept
+end 'refused'
+
+function main() returns ExitCode
+	let last = async show(Station.make().label())
+	print("{await last} {twice()} {refused()}\n")
+	return 0
+end 'main'

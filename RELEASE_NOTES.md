@@ -1564,6 +1564,13 @@ release's version as its heading when the release is cut.
   not a float (a method's receiver is one of them, a `String` is two) or past the sixth float. The call had to be on a path
   that runs straight into a `panic`, or into a call of a function that never returns, with no branch between, and its
   caller had to hold values over it. 0.7.0 has the fault; arm64 does not.
+- A function value bound from the fallback of a lent `try` could be freed while its name still stood for it, where a cast or a
+  conditional gave it on, as in `let r = try same(m) otherwise lend((function() gives count(a)) as Reader)`, or where a call
+  left out a default so written: calling `r` read freed memory, and could crash or give a wrong result. It now lives as long
+  as `r` does. 0.7.0 has the fault.
+- A coroutine could read freed memory, and give a wrong text or crash, where the function value whose call had given it a view
+  was called again before the `await` and replaced what the view reads. Such a call is now refused ("Breaking changes",
+  `E3943`). 0.7.0 has the fault.
 
 ## 0.7.0 — 2026-12-23
 

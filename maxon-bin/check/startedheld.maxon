@@ -34,6 +34,10 @@ end 'requireHeldLeave'
 
 function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
 	let call = ast.asyncExprCall(ms.tree(), id: e)
+	let callSite = offsetOfOwn(o, p: p, ms: ms, node: call)
+	// The pass over the body has refused the start itself, for another reason: one error says it.
+	let startSite = diag.Site.make(o.c.modID, offset: offsetOfOwn(o, p: p, ms: ms, node: e))
+	if not o.c.reportsAll and (saidOfSite(o, site: startSite) or saidOfSite(o, site: diag.Site.make(o.c.modID, offset: callSite))) then return
 	let info = sharedCall(o, node: call)
 	let callee = calleeText(ms.tree(), call: call)
 	let subject = ast.callSubject(ms.tree(), e: call, kind: info.kind)
@@ -73,7 +77,7 @@ function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.M
 			for made in walk.types 'types'
 				let t = ast.substituteType(ms.types, reads: p.types, t: made, params: value.params, args: value.args)
 				match consumes ast.startRefusal(ms.types, reads: p.types, callee: callee, part: ast.StartPart.temporary, t: t) 'refusal'
-					some(refusal) then fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: call), code: refusal.code.clone(), msg: refusal.message.clone())
+					some(refusal) then failAfterBodies(o, p: p, site: callSite, code: refusal.code.clone(), msg: refusal.message.clone())
 					none then continue 'types'
 				end 'refusal'
 				return
