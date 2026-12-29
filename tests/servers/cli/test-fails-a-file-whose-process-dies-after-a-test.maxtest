@@ -18,11 +18,18 @@ let DiedLead = "  the test had ended when its process died (the process "
 
 let ServicePanic = "the service panics after its test"
 
-// lateModule is the module of a service that ends the process once every other processor has been idle for a while, which none is while the
-// test that started it runs: so it does once main has returned, which waits for it, since a `Drain` service has a program finish a
-// behaviour that is running. A Late that exits writes LateWordFile first, so that a run shows that it did.
+let MainStateVariable = "MAXON_TEST_MAIN_STATE"
+
+let MainRunning = "running"
+
+let MainReturned = "returned"
+
+let MainPublication = "__Raw.storeRelease(scheduler, offset: schedMainEndedOffset, value: set)"
+
+// The dispatcher writes the test's end record before returning to main. Late must stay running until main returns
+// and the staged runtime signals it, since shutdown can leave a parked service asleep.
 function lateModule() returns harness.TreeFile
-	return harness.TreeFile.make(LateFile, content: "enum Abandoned implements Error\n\tlate\nend 'Abandoned'\n\nenum LateEnd\n\tpanics\n\texits\nend 'LateEnd'\n\nservice Late has stopPolicy Drain\n\tvar ends as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{ends: 0\}\n\tend 'create'\n\n\texport function endOnceTheTestsEnded(how LateEnd) returns Count throws ReplyStopped\n\t\tlet started = reply.later()\n\t\tstarted.answer(0)\n\t\tuntilTheTestsEnded()\n\t\tmatch how 'how'\n\t\t\tpanics then panic(\"the service panics after its test\")\n\t\t\texits then exitHavingSaidSo()\n\t\tend 'how'\n\t\treturn\n\tend 'endOnceTheTestsEnded'\nend 'Late'\n\nfunction untilTheTestsEnded()\n\tvar idleSince = Clock.nowNanos()\n\twhile Clock.elapsedNanos(idleSince) < 50000000 'busy'\n\t\tif (try Scheduler.counters().idleProcessors + 1 otherwise 0) < Scheduler.processorCount() then idleSince = Clock.nowNanos()\n\tend 'busy'\nend 'untilTheTestsEnded'\n\nfunction exitHavingSaidSo()\n\tlet word = try FilePath.from(\"{LateWordFile}\") otherwise panic(\"the word of an exit has no path\")\n\ttry File.writeText(word, content: \"{LateWord}\") otherwise panic(\"the service cannot write its word\")\n\tProcess.exit(7)\nend 'exitHavingSaidSo'\n")
+	return harness.TreeFile.make(LateFile, content: "enum Abandoned implements Error\n\tlate\nend 'Abandoned'\n\nenum LateEnd\n\tpanics\n\texits\nend 'LateEnd'\n\nservice Late has stopPolicy Drain\n\tvar ends as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{ends: 0\}\n\tend 'create'\n\n\texport function endOnceTheTestsEnded(how LateEnd) returns Count throws ReplyStopped\n\t\tlet started = reply.later()\n\t\tstarted.answer(0)\n\t\tuntilTheTestsEnded()\n\t\tmatch how 'how'\n\t\t\tpanics then panic(\"{ServicePanic}\")\n\t\t\texits then exitHavingSaidSo()\n\t\tend 'how'\n\t\treturn\n\tend 'endOnceTheTestsEnded'\nend 'Late'\n\nfunction untilTheTestsEnded()\n\twhile true 'waiting'\n\t\tlet state = try Process.environmentVariable(\"{MainStateVariable}\") otherwise panic(\"missing main state\")\n\t\tif state == \"{MainReturned}\" then return\n\t\tif state != \"{MainRunning}\" then panic(\"unknown main state: \{state\}\")\n\tend 'waiting'\nend 'untilTheTestsEnded'\n\nfunction exitHavingSaidSo()\n\tlet word = try FilePath.from(\"{LateWordFile}\") otherwise panic(\"the word of an exit has no path\")\n\ttry File.writeText(word, content: \"{LateWord}\") otherwise panic(\"the service cannot write its word\")\n\tProcess.exit(7)\nend 'exitHavingSaidSo'\n")
 end 'lateModule'
 
 // failsLeavingALate is a test that has a Late end the process as how names, then fails and so leaves it running, which only a
@@ -33,11 +40,22 @@ end 'failsLeavingALate'
 
 let QuietTest = "test 'a balance'\n\tExpect.equal(1 + 1, expected: 2)\nend 'a balance'\n"
 
-// ranOnTwo is a run of the staged tests in which each process has two processors, so that a service runs beside main.
-function ranOnTwo(staged harness.CommandCase, words StringArray) returns MxCollectedOutput
+function lateInstall(caseDirName String, files harness.TreeFileArray) returns harness.InstalledCompiler throws TestFailure
+	let installed = harness.installedWithLibrary(caseDirName, layout: harness.InstallLayout.scriptInstall, files: files)
+	let strand = harness.runtimeTierIn(installed.root).join("strand.maxon")
+	let source = harness.fileText(strand)
+	try expectOnce(source, needle: MainPublication, what: "{strand.path} in mainBody")
+	let signal = "if not osSetEnvironmentVariable(\"{MainStateVariable}\", value: \"{MainReturned}\") then panic(\"could not signal main's return\")"
+	harness.writeStagedFile(strand, content: source.replace(MainPublication, with: "{MainPublication}\n\t\t{signal}"))
+	return installed
+end 'lateInstall'
+
+// The service must run beside main while it waits for the end record.
+function ranOnTwo(installed harness.InstalledCompiler) returns MxCollectedOutput
 	var overrides = harness.pinnedHashOverrides()
 	overrides.upsert(harness.MaxProcsVariable, value: "2")
-	return staged.runWithEnvironment(testRunArguments(words), overrides: overrides)
+	overrides.upsert(MainStateVariable, value: MainRunning)
+	return installed.run(testRunArguments(StringArray.create(0)), overrides: overrides)
 end 'ranOnTwo'
 
 // expectReport holds the standard output of a run that exits 1 to each of parts.
@@ -51,22 +69,22 @@ end 'expectReport'
 
 test 'test keeps the failure of a test whose process then panics, adds the panic, and runs the tests after it'
 	let ledger = "{failsLeavingALate("fails and leaves a panic", how: "panics")}\n{QuietTest}"
-	let staged = harness.CommandCase.stagedIn(DiedAfterCaseDirName, files: [lateModule(), harness.TreeFile.make(LedgerFile, content: ledger)])
-	expectReport(ranOnTwo(staged, words: StringArray.create(0)), parts: ["  ✗ fails and leaves a panic\n  ✓ a balance\n", "FAIL  {LedgerFile} > fails and leaves a panic\n  threw Abandoned.late\n  at {LedgerFile}:4\n{DiedLead}exited with 2);", ServicePanic, " 1 pass\n 1 fail\n"])
-	staged.discard()
+	let installed = lateInstall(DiedAfterCaseDirName, files: [lateModule(), harness.TreeFile.make(LedgerFile, content: ledger)])
+	expectReport(ranOnTwo(installed), parts: ["  ✗ fails and leaves a panic\n  ✓ a balance\n", "FAIL  {LedgerFile} > fails and leaves a panic\n  threw Abandoned.late\n  at {LedgerFile}:4\n{DiedLead}exited with 2);", ServicePanic, " 1 pass\n 1 fail\n"])
+	installed.discard()
 end 'test keeps the failure of a test whose process then panics, adds the panic, and runs the tests after it'
 
 test 'test fails nothing for an exit code that a test set, or gave to an exit after the tests'
 	let setsACode = "test 'sets a code'\n\tProcess.setExitCode(7)\nend 'sets a code'\n"
 	let files = [lateModule(), harness.TreeFile.make("a.maxtest", content: setsACode), harness.TreeFile.make("b.maxtest", content: failsLeavingALate("leaves an exit behind", how: "exits"))]
-	let staged = harness.CommandCase.stagedIn(ChoseExitCaseDirName, files: files)
-	let ran = ranOnTwo(staged, words: StringArray.create(0))
+	let installed = lateInstall(ChoseExitCaseDirName, files: files)
+	let ran = ranOnTwo(installed)
 	// Only a failed test leaves a Late running, so its failure is all that the report may say of the process that exits after it.
 	let report = "a.maxtest:\n  ✓ sets a code\nb.maxtest:\n  ✗ leaves an exit behind\n\nFAIL  b.maxtest > leaves an exit behind\n  threw Abandoned.late\n  at b.maxtest:4\n{ThrewTrailer}\n 1 pass\n 1 fail\n\n 2 tests across 2 files.\n{rerunLine(StringArray.create(0))}"
-	var left = treeAfterTestRun(staged.files, root: "")
+	var left = treeAfterTestRun(files, root: "")
 	left.push(harness.TreeFile.make(LateWordFile, content: LateWord))
-	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: left, what: "`maxon test`")
-	staged.discard()
+	harness.expectRun(ran, staged: installed.commands.tree, exitCode: 1, stdout: report, stderr: "", tree: left, what: "`maxon test`")
+	installed.discard()
 end 'test fails nothing for an exit code that a test set, or gave to an exit after the tests'
 
 test 'test reads the end of a test that wrote a line of standard error with no break'
