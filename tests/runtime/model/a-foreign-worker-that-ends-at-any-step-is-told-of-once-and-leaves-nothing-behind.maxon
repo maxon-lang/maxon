@@ -1,0 +1,127 @@
+// A foreign library's worker ends by its close, by the kill of one of two enders, by one beside its close, and last with its program, which another
+// green thread ends. The search has each kill and the program's end come at any step of the worker's life: as it loads its library, as C runs, as either
+// side sleeps, as the program closes it. Each request before a worker's end is done and each after it is told of the end, one ender alone sends the kill,
+// and the next worker answers. The program counts what it holds before and after. What its own end leaves, the model looks at (leftBehind).
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3, steps 1594593
+//> each end told of once, and nothing left behind
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+
+let functionIndex = 0 as Count
+
+let callsOfOne = 2 as Count
+
+let endersAtClose = 3 as Count
+
+typealias Counts = Array with Count
+
+function main() returns ExitCode
+	// What the first worker of a program makes for good is in both counts.
+	endsByItsClose()
+	let before = Held.now()
+	eachEnd()
+	let left = Held.now().since(before)
+	if not streq(left, right: "0 descriptors, 0 sections, 0 children") then panic("the ends of the workers left {left}")
+	print("each end told of once, and nothing left behind\n")
+	endsWithItsProgram()
+	return 0
+end 'main'
+
+function eachEnd()
+	endsByItsClose()
+	endsByOneOfTwoEnders()
+	endsBesideItsClose()
+	endsAsItIsClosed()
+end 'eachEnd'
+
+function endsByItsClose()
+	let worker = foreignOpen()
+	if used(worker) then panic("a worker that nobody ended has ended")
+	foreignClose(worker)
+end 'endsByItsClose'
+
+function endsByOneOfTwoEnders()
+	let worker = foreignOpen()
+	let number = foreignEnderOf(worker)
+	let first = started(__Raw.codeAddress("endsNumber"), argument: number)
+	let second = started(__Raw.codeAddress("endsNumber"), argument: number)
+	let ended = used(worker)
+	let sent = __Raw.wrappingAdd(greenAwait(first), right: greenAwait(second))
+	if sent != 1 then panic("the enders sent a worker {sent} kills")
+	if not foreignEndAwaited(worker, millis: memberWithinMs) then panic("a worker that was sent its kill did not end")
+	if not askedOnce(worker, given: 1, ended: ended) then panic("a worker that has ended answered a call")
+	foreignClose(worker)
+	if foreignEnderEnds(number) then panic("a worker that was closed is still on the list")
+end 'endsByOneOfTwoEnders'
+
+function endsBesideItsClose()
+	let worker = foreignOpen()
+	let ender = started(__Raw.codeAddress("endsNumber"), argument: foreignEnderOf(worker))
+	_ = used(worker)
+	foreignClose(worker)
+	_ = greenAwait(ender)
+end 'endsBesideItsClose'
+
+// endsAsItIsClosed has a few enders that are started once the worker has nothing more to do, so that they meet each other and the close.
+function endsAsItIsClosed()
+	let worker = foreignOpen()
+	let number = foreignEnderOf(worker)
+	var enders = Counts.create(0)
+	for _ in 0 upto endersAtClose 'enders'
+		enders.push(started(__Raw.codeAddress("endsNumber"), argument: number))
+	end 'enders'
+	foreignClose(worker)
+	var sent = 0 as Count
+	for ender in enders 'sent'
+		sent = __Raw.wrappingAdd(sent, right: greenAwait(ender))
+	end 'sent'
+	if sent > 1 then panic("the enders sent a worker {sent} kills")
+end 'endsAsItIsClosed'
+
+// endsWithItsProgram does not return.
+function endsWithItsProgram()
+	let ender = started(__Raw.codeAddress("endsProgram"), argument: 0)
+	if used(foreignOpen()) then panic("a worker ended before its program")
+	_ = greenAwait(ender)
+	panic("the program went on past its end")
+end 'endsWithItsProgram'
+
+function endsProgram(_ Count) returns Count
+	osExitAtOnce(0)
+	return 0
+end 'endsProgram'
+
+// used loads the C library in a worker, has it call C, and says whether the worker ended meanwhile.
+function used(worker Count) returns bool
+	var ended = toldOfEnd(foreignLoad(worker, library: "libc.so.6"), before: false)
+	ended = toldOfEnd(lookUpNamed(worker, index: functionIndex, name: "abs", stub: __Raw.codeAddress("twice")), before: ended)
+	for number in 1 to callsOfOne 'calls'
+		ended = askedOnce(worker, given: number, ended: ended)
+	end 'calls'
+	return ended
+end 'used'
+
+// askedOnce calls C with a word, and says whether the worker has ended.
+function askedOnce(worker Count, given Count, ended bool) returns bool
+	let told = toldOfEnd(callOfWords(worker, index: functionIndex, words: 1, first: given), before: ended)
+	if not told and foreignResult(worker) != __Raw.wrappingAdd(given, right: given) then panic("C gave {foreignResult(worker)} for {given}")
+	return told
+end 'askedOnce'
+
+// toldOfEnd is whether a request's status tells of the worker's end, which each request after one that did has to.
+function toldOfEnd(status Count, before bool) returns bool
+	if status == foreignEnded then return true
+	if status != foreignOk then panic("a request gave the status {status}")
+	if before then panic("a request was done after one that was told of the worker's end")
+	return false
+end 'toldOfEnd'
+
+// twice is the function that stands for C.
+function twice(call Count) returns Count
+	__Raw.standsForC()
+	return __Raw.wrappingAdd(handArgument(call, index: 0), right: handArgument(call, index: 0))
+end 'twice'

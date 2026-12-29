@@ -9404,7 +9404,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     search, so that the search of a seed is the same whichever harness it is given. A harness with a `share` has that percent of the
     seeds, and the others split the rest equally. `scheduler.maxon`, whose run makes millions of behaviours and takes about a
     thousand times that of another harness, has a share of 1. The meetings of a program and its foreign library's worker have a share of 4,
-    since a few hundred seeds find some of their plants once: a side that looks by a load whether the other sleeps. The lane refuses (exit 2) where there is no harness,
+    since a few hundred seeds find some of their plants once: a side that looks by a load whether the other sleeps. The harness of the ends of such a worker has
+    none: an equal part finds the rarest of its plants, a reaper that ends without the worker, about ten times. The lane refuses (exit 2) where there is no harness,
     where the shares pass 100, where they fall short of it and every harness has one, where they come to 100 and a harness has
     none, or where a program below `tests/runtime` has a refused directive. With `--harness=NAME` every seed runs the one harness
     of that name, whatever its share; the lane refuses a name that no harness has (exit 2).
@@ -10195,8 +10196,24 @@ same routines and the same image.
   nonblocking checks can receive `ECHILD` without a finding.
   `leftBehind` checks a program that started a child. On return from main it reports a live or unreaped child or a retained
   pidfd or relay. A detached child must have left the program's session and group. A signal that ended a group from outside
-  also accounts for that group's end. Even on abrupt termination the search lets the reaper observe its parent's death and
+  also accounts for that group's end. Where the program ends by itself it reports a child that has executed nothing yet, which has the program's name, arguments
+  and file: on Linux main's return and `Process.exit` wait for a start on its way, for a second at most, and one that waits for its turn is made no more (`startsHeldAtExit`). Even on abrupt termination the search lets the reaper observe its parent's death and
   checks that the attached run ended. It checks closed descriptors and shared page references after collection.
+- **Foreign libraries.** On x64 Linux a program's foreign library runs on the model with its worker (`foreignworker.maxon`): the reaper executes the
+  system's loader with the program's own image, and the model maps that image, binds the words of its imports, gives the thread an area of C's and
+  enters at the image's entry, which comes to the worker's role. The process has no runtime of its own, and a read of the thread's context there is a finding.
+  - **C** is one table, `maxon-bin/model/cfunctions.tsv`: what each function answers that the worker itself imports or that a test calls by its name in
+    `libc.so.6` and `libm.so.6`, with the system calls that it makes and the case that holds the answer natively too. A stub runs by the steps of the
+    `StubPlan` that the backend emits it from. A name that the table has as absent is one that the loader does not find, and any other library or name is a `processes`
+    gap that names it. A function of C lies at an address that nothing can be mapped at.
+  - **What C leaves** is drawn from the seed: the registers that the convention does not keep, the stack below the caller, the upper half of a register that holds an
+    `int`, an `errno` other than 0 after a function that did what it was asked (POSIX lets it), and other bytes in place of the text of `dlerror` once the loader is called again.
+  - **A test's own function** stands for C in the place of a stub where it says so (`__Raw.standsForC()`), and the link holds it to what a worker has.
+  - **The thread that watches the worker** (`rt.threadEndWatch`) runs by its own steps, and learns of the end by its lock alone.
+  - **A second thread of the library's** is one that waits for a lock (`rt.threadEndWatch`): a function that stands for C may start that one alone, since it needs no stack.
+  - **What the model does not show.** That the watch waits for the worker's `execve` (`foreignExecuted`), which only saves a second watch, and that its word is
+    clear before it starts. A static library, whose constructors C runs, another program through the loader, a
+    variable of the loader's in the environment (`LD_PRELOAD`), an `execve` by the worker and C's threads (`pthread_key_create` and its like) are gaps.
 - **The oracle of fds.** `badDescriptor` (`numbers.maxon`) finds a call that names an fd by a number that may be another file's by then. To the
   race oracle's clocks the number is a word: the open that gives it and the close that frees it write it, and each call that names it reads it.
 

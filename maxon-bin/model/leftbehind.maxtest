@@ -30,10 +30,30 @@ test 'a release cannot excuse a child in the program s group or a retained handl
 	let held = callOn(m, number: linuxSysPidfdOpen, args: [id, 0] as Words)
 	Expect.isTrue(m.parentLeak().unwrap().contains("pidfd {held}"))
 	try closeFd(m, fd: held)
+	hasExecuted(m, id: id)
 	m.returnedFromMain = true
 	m.exited(0)
 	Expect.equal(m.takeEnding().exitCode().unwrap(), expected: 0)
 end 'a release cannot excuse a child in the program s group or a retained handle'
+
+// hasExecuted marks a child as one that has executed a program.
+function hasExecuted(mutates m Machine, id Count)
+	(try m.system.children.get(m.childById(id).unwrap() as ElementIndex) otherwise panic("missing child")).execed = true
+end 'hasExecuted'
+
+test 'a program that ends by itself leaves no child that has not executed yet, and one that a signal ends may'
+	for (byItself, executes, finds) in [(true, false, true), (true, true, false), (false, false, false)] 'ends'
+		var m = newRig()
+		let id = signalChild(m)
+		if executes then hasExecuted(m, id: id)
+		m.thread.running = Running.intrinsicRunning("main")
+		if byItself then m.exited(0)
+		if not byItself then m.signalled(target.linuxSignalNumber("SIGKILL"))
+		let finding = m.takeEnding().finding()
+		Expect.equal(finding.isSome(), expected: finds)
+		if finds then Expect.isTrue(finding.unwrap().found.contains("process {id} has not executed yet"))
+	end 'ends'
+end 'a program that ends by itself leaves no child that has not executed yet, and one that a signal ends may'
 
 // Subprocess promises the attached tree ends even on a hard kill. A raw clone has no such promise.
 test 'an abrupt exit owes only the attached tree'

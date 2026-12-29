@@ -1,16 +1,17 @@
 // The program and the worker of a foreign library wake each other only where the other sleeps, and neither ever waits for a wake that was
-// not sent or takes one that was sent for an earlier message: 100,000 calls of C's abs end, each with its own result. The program pauses for
+// not sent or takes one that was sent for an earlier message: 100,000 calls of C's abs end, each with its own result, and fewer on the machine
+// model, where a call takes tens of thousands of steps. The program pauses for
 // a random time after it has asked, so that the reply comes before it says that it sleeps, while it does and after it has. In every
 // other call it then looks for the reply without a sleep, and asks again a random time after it is there, so that the request comes to a
 // worker that is about to sleep. The pauses are drawn from a fixed seed in steps of about a nanosecond, since what they are to hit is as
 // short. A wake that is lost leaves both sides asleep, which ends the test by its deadline; one too many ends the worker or makes
 // the reply a malformed one.
 // with: runtime/foreigners
+// with: runtime/machinemodel
 // with: runtime/members
 // unsupported-targets: wasm32-wasi
-// model-gap: processes foreign
 // deadline-ms: 30000
-//> 100000 calls each gave their own result: true
+//> each call gave its own result: true
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// How many steps a pause may have.
@@ -18,7 +19,9 @@
 
 	typealias PauseLengths = Array with PauseLength
 
-	let calls = 100000 as Count
+	let nativeCalls = 100000 as Count
+
+	let modelCalls = 1000 as Count
 
 	let seed = 0xA0761D6478BD642F as RandomBits
 
@@ -56,6 +59,7 @@
 	end 'openedC'
 
 	function harness() returns ExitCode
+		let calls = modelCalls if onMachineModel() else nativeCalls
 		let worker = openedC()
 		let view = wordAt(worker, offset: foreignView)
 		known(worker, index: absIndex, name: "abs", words: 1)
@@ -76,7 +80,7 @@
 			state = paused(state)
 		end 'calls'
 		foreignClose(worker)
-		print("{calls} calls each gave their own result: {right}\n")
+		print("each call gave its own result: {right}\n")
 		return 0
 	end 'harness'
 #else
