@@ -2163,6 +2163,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 05:56:26 | e7f4e78d | The tests of lint's collisions hold where a program and the working directory are on two drives | 567858 | 10285 | 10257 | 9963 | 27832704 | 2119.2 | 2235.8 | eric-pc x64-windows | Lint +3.9% since 1860e96c, Instructions +3.96% since f885fe9b | 5464 | 123868 | 6.4 | 1.0 | 0.3 | 34092 | — | 280195952897 (index 97.925195, f885fe9b) |
 | 2026-12-29 06:15:59 | 03b2115b | Check group identities and the paths that can still wake a child | 568267 | 10619 | 10030 | 9896 | 27844160 | 2124.8 | 2237.4 | eric-pc x64-windows | Lint +3.5% since 1860e96c, Instructions +3.99% since f885fe9b | 5391 | 123906 | 6.9 | 2.1 | 0.2 | 33990 | — | 280719096469 (index 97.954554, f885fe9b) |
 | 2026-12-29 06:24:30 | 3d8e9273 | The count of ordered stores in timerRemove is four | 568267 | 10215 | 10244 | 9926 | 27844160 | 2125.2 | 2236.2 | eric-pc x64-windows | Lint +2.9% since 1860e96c, Instructions +4.05% since f885fe9b | 5340 | 123906 | 1.9 | 1.9 | 1.5 | 33814 | — | 280548133656 (index 98.011349, f885fe9b) |
+| 2026-12-29 06:37:30 | bdbc20c5 | A macOS executable names the SDK of macOS 27.3, so its C libraries are given the system that runs, not an old one | 568271 | 10293 | 10694 | 9891 | 27844160 | 2121.2 | 2237.8 | eric-pc x64-windows | Lint +3.7% since 1860e96c, Instructions +3.93% since f885fe9b | 5357 | 123906 | 5.5 | 0.8 | 0.6 | 34078 | — | 280961797421 (index 97.896626, f885fe9b) |
 
 ## Accepted rises
 
@@ -3491,6 +3492,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 05:56:26 | e7f4e78d | eric-pc x64-windows | 6 | 51143798 | 11365.6 | 15953 | 1194.9 | 1.998 | 2.32 | 1.84 | — | 31683632 | 2.000 |
 | 2026-12-29 06:15:59 | 03b2115b | eric-pc x64-windows | 6 | 51145518 | 11365.7 | 15546 | 1194.4 | 1.998 | 1.97 | 1.79 | — | 31683628 | 2.000 |
 | 2026-12-29 06:24:30 | 3d8e9273 | eric-pc x64-windows | 6 | 51145518 | 11365.7 | 15593 | 1195.0 | 1.998 | 2.41 | 1.86 | — | 31683628 | 2.000 |
+| 2026-12-29 06:37:30 | bdbc20c5 | eric-pc x64-windows | 6 | 51145518 | 11365.7 | 15515 | 1202.3 | 1.998 | 2.31 | 1.85 | — | 31683628 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
