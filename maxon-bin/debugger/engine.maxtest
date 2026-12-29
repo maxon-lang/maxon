@@ -22,18 +22,20 @@ type CodeHost implements DebugHost
 	var ownEnd as Option with ProgramExit
 	// lists is whether the host still lists the program's threads.
 	var lists as bool
+	// waits counts the script's events as every host counts its program's: one ends a wait, and a look finds it or none.
+	var waits as SessionWaits
 
 	static function new() returns CodeHost
 		return CodeHost.over(WordMemory.of(0, words: project.CountList.create(0)))
 	end 'new'
 
 	static function over(consumes stack WordMemory) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true}
+		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true, waits: SessionWaits.new()}
 	end 'over'
 
 	// stepping is a scripted host whose code is its first codeEnd bytes, over a stack, whose threads show the registers given.
 	static function stepping(consumes events ScriptedEvents, consumes shown ShownThreads, consumes stack WordMemory, codeEnd Count) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true}
+		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true, waits: SessionWaits.new()}
 	end 'stepping'
 
 	function readSystem(address Count, count Count) returns Option with ByteArray
@@ -51,11 +53,13 @@ type CodeHost implements DebugHost
 	end 'writeMemory'
 
 	function waitCounts() returns WaitCounts
-		return WaitCounts.make(0, empty: 0)
+		return waits.counts.clone()
 	end 'waitCounts'
 
 	function wait(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
 		if not scripted then panic("the program was waited on")
+		if not ask.isLook() and events.count() > 0 then _ = waits.wokenBy(WakeSource.event)
+		waits.took(events.count() > 0)
 		if events.count() == 0 then return HostEvent.timedOut
 		var next = events.remove(0)
 		match consumes exchange(next.moves, value: Option.none as Option with WordMemory) 'moves'

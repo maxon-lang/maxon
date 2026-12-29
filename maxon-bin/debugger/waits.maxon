@@ -67,7 +67,8 @@ type HostWait
 	end 'isLook'
 end 'HostWait'
 
-// WaitCounts are how many times the wait for the program's next event ended for one, and how many of those times brought none.
+// WaitCounts are how many times a session came to an event of its program's, by a wait that ended for one or by a look that found one, and
+// how many of those times brought none.
 type WaitCounts
 	var kernel as Count
 	var empty as Count
@@ -151,11 +152,13 @@ type SessionWaits
 	var sources as WakeSources
 	var arrivals as Arrivals
 	var counts as WaitCounts
+	// eventOwed is whether the program's event ended a wait, and the host has yet to take it.
+	var eventOwed as bool
 	// refusal is what the system refused a source to wait for, which ends the session's hold of its program.
 	var refusal as Option with LossReason
 
 	static function new() returns SessionWaits
-		return SessionWaits{sources: WakeSources.create(0), arrivals: Arrivals.create(0), counts: WaitCounts.make(0, empty: 0), refusal: Option.none}
+		return SessionWaits{sources: WakeSources.create(0), arrivals: Arrivals.create(0), counts: WaitCounts.make(0, empty: 0), eventOwed: false, refusal: Option.none}
 	end 'new'
 
 	function isParked(source WakeSource) returns bool
@@ -232,16 +235,28 @@ type SessionWaits
 		if line.parked.count() > 0 then self.park(WakeSource.client, arrival: line.parked.remove(0))
 	end 'borrow'
 
+	// took counts what a host found as it asked the system for the program's event. A look that no wait had sent, as a detach's last one is,
+	// finds none where the program did nothing, and no wait has ended for nothing then.
+	function took(mutates self, found bool)
+		let owed = exchange(self.eventOwed, value: false)
+		if found or owed then counts.add(found)
+	end 'took'
+
 	// heard is the source that an arrival says came. A wait that the system refused loses the program as its helper's end does.
 	function heard(mutates self, consumes arrival Arrival, mutates line ClientLine) returns WakeSource
 		match consumes arrival 'arrival'
-			woke(source) then return source
+			woke(source) then return self.wokenBy(source)
 			line(text) then line.read = Option.some(text)
 			refused(what, error) then return self.refusedBy(LossReason.refused(what, error: error))
 			givenUp(reason) then panic("debugger: {reason}")
 		end 'arrival'
 		return WakeSource.client
 	end 'heard'
+
+	function wokenBy(mutates self, source WakeSource) returns WakeSource
+		if source == WakeSource.event then eventOwed = true
+		return source
+	end 'wokenBy'
 
 	function refusedBy(mutates self, consumes reason LossReason) returns WakeSource
 		refusal = Option.some(reason)

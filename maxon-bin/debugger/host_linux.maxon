@@ -525,8 +525,10 @@ type PtraceHost implements DebugHost
 	end 'looked'
 
 	// reportNow is a report of the program that has come, if one has.
-	function reportNow() returns TraceReport
-		return trace.wait(0, target: TraceWaitTarget.process(processId as DebuggeeProcessId))
+	function reportNow(mutates self) returns TraceReport
+		let report = trace.wait(0, target: TraceWaitTarget.process(processId as DebuggeeProcessId))
+		child.waits.took(report.arrived())
+		return report
 	end 'reportNow'
 
 	// awaited parks the wait for the trace's next report, or, once the trace has taken the first thread's end, for the program's own, which
@@ -537,9 +539,7 @@ type PtraceHost implements DebugHost
 			self.parkOwn()
 			let came = child.next(line, ask: ask, started: started, capped: true)
 			if came.contains(WakeSource.event) 'reported'
-				let report = self.reportNow()
-				child.waits.counts.add(report.arrived())
-				let heard = self.heard(report, collecting: false)
+				let heard = self.heard(self.reportNow(), collecting: false)
 				if heard.isSome() then return heard.unwrap()
 			end 'reported'
 			if came.contains(WakeSource.untraced) then leaderGone = true
@@ -586,7 +586,6 @@ type PtraceHost implements DebugHost
 		#endif
 	end 'parkReports'
 
-	// waitCounts counts the wakes of the wait for the trace's next report.
 	function waitCounts() returns WaitCounts
 		return child.waits.counts.clone()
 	end 'waitCounts'
