@@ -1,0 +1,79 @@
+// The turn of a compile of services that runs one task at a time (Options.oneTaskAtATime). Every arrival of such a compile, which is what
+// starts a task, goes by one service, which sends on the next only once the service of the one before has returned from it.
+
+typealias HeldTurns = Option with Turns.handle
+
+// WaitingArrival is an arrival that waits for its turn, and what it is sent on with.
+type WaitingArrival
+	var ctx as frozen with Context
+	var task as Count
+	var arrival as Arrival
+
+	static function make(consumes ctx frozen with Context, task Count, consumes arrival Arrival) returns WaitingArrival
+		return WaitingArrival{ctx: ctx, task: task, arrival: arrival}
+	end 'make'
+end 'WaitingArrival'
+
+// Turns sends on one arrival at a time. It awaits nothing, and neither does what it sends to (arriveInTurn), which tells it with over as
+// its last act, whether or not a task ran.
+service Turns has stopPolicy Drain
+	var waiting as Array with WaitingArrival
+	// isOut is whether an arrival was sent on that is not over.
+	var isOut as bool
+
+	static function create() returns Self
+		var waiting as Array with WaitingArrival
+		waiting = Array.create(0)
+		return Self{waiting: waiting, isOut: false}
+	end 'create'
+
+	export function arrive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival)
+		waiting.push(WaitingArrival.make(share(ctx), task: task, arrival: arrival))
+		if not isOut then self.sendOn(self.handle)
+	end 'arrive'
+
+	export function over(mutates self)
+		if not isOut then panic("driver: an arrival is over that had no turn")
+		isOut = false
+		self.sendOn(self.handle)
+	end 'over'
+
+	// sendOn sends on the arrival that came last, so that a module's next stage follows its last while the caches hold its data.
+	function sendOn(mutates self, own Turns.handle)
+		let next = try waiting.pop() otherwise return
+		isOut = true
+		let ctx = share(next.ctx)
+		if ctx.graph.taskAt(next.task).onStation 'ofModule'
+			try stationOf(ctx, task: next.task).arriveInTurn(share(ctx), task: next.task, arrival: next.arrival, turns: own.clone()) otherwise panic("driver: a module's service ended before the compile")
+		end 'ofModule' else 'ofProject'
+			try ctx.project.arriveInTurn(share(ctx), task: next.task, arrival: next.arrival, turns: own.clone()) otherwise panic("driver: the project's service ended before the compile")
+		end 'ofProject'
+	end 'sendOn'
+end 'Turns'
+
+// turnOver tells turns that an arrival it sent on is over.
+function turnOver(turns Turns.handle)
+	try turns.over() otherwise panic("driver: the turns of the compile ended before it")
+end 'turnOver'
+
+typealias OwnedTurns = Option with Turns.owner
+
+// turnsFor starts the turns of a compile of options that runs one task at a time, and nothing for any other.
+function turnsFor(options Options) returns OwnedTurns
+	if not options.oneTaskAtATime then return OwnedTurns.none
+	return OwnedTurns.some(spawn Turns.create())
+end 'turnsFor'
+
+function turnsHandle(turns OwnedTurns) returns HeldTurns
+	return match turns 'turns'
+		some(owner) gives HeldTurns.some(owner.handle)
+		none gives HeldTurns.none
+	end 'turns'
+end 'turnsHandle'
+
+function endTurns(consumes turns OwnedTurns)
+	match consumes turns 'turns'
+		some(owner) then owner.stop()
+		none then return
+	end 'turns'
+end 'endTurns'

@@ -108,6 +108,12 @@ service Station has stopPolicy Drain
 		if receive(ctx, task: task, arrival: arrival) then runModule(ctx, task: task)
 	end 'arrive'
 
+	// arriveInTurn is arrive of a compile that runs one task at a time (Turns).
+	export function arriveInTurn(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival, turns Turns.handle)
+		self.arrive(ctx, task: task, arrival: arrival)
+		turnOver(turns)
+	end 'arriveInTurn'
+
 	// skipRest records that the compile was asked to stop: every task of the module not yet started is skipped.
 	export function skipRest(mutates self) has backlogPolicy Keep
 		stopped = true
@@ -255,6 +261,12 @@ service ProjectStation has stopPolicy Drain
 	export function arrive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival)
 		if receive(ctx, task: task, arrival: arrival) then runProject(ctx, task: task)
 	end 'arrive'
+
+	// arriveInTurn is arrive of a compile that runs one task at a time (Turns).
+	export function arriveInTurn(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival, turns Turns.handle)
+		self.arrive(ctx, task: task, arrival: arrival)
+		turnOver(turns)
+	end 'arriveInTurn'
 
 	// stopAsked is what the runtime posts once the compile's stop request has ended (PreparedCompile.start): the project records it
 	// and tells each module's service, which skips every task not yet started. A compile that has answered has nothing left to stop,
@@ -640,22 +652,24 @@ type Context
 	var memory as frozen with project.SourceFiles
 	var stations as Array with Option with Station.handle
 	var project as ProjectStation.handle
+	// turns is where the arrivals of a compile that runs one task at a time go, and none in any other.
+	var turns as HeldTurns
 
-	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations Array with Option with Station.handle, consumes project ProjectStation.handle) returns Context
+	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations Array with Option with Station.handle, consumes project ProjectStation.handle, turns HeldTurns) returns Context
 		var dependents as Array with TaskIDs
 		var seats as Array with TaskIDs
 		graph.dependents(dependents, seats: seats)
-		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, memory: memory, stations: stations, project: project}
+		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, memory: memory, stations: stations, project: project, turns: turns.clone()}
 	end 'make'
 
 	// extended is the context of the same compile with the graph longer, which extends this one's.
 	function extended(consumes longer TaskGraph) returns Context
-		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: stations.clone(), project: project.clone())
+		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: stations.clone(), project: project.clone(), turns: turns)
 	end 'extended'
 
 	// extendedWithStations is extended with additional Station handles installed for newly reached library modules.
 	function extendedWithStations(consumes longer TaskGraph, consumes nextStations Array with Option with Station.handle) returns Context
-		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: nextStations, project: project.clone())
+		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: nextStations, project: project.clone(), turns: turns)
 	end 'extendedWithStations'
 
 	function dependentCount(task Count) returns Count
@@ -831,7 +845,8 @@ type PreparedCompile
 			some(request) then request.notifyStopped(project.handle.post(ProjectStation.Message.stopAsked))
 			none then break 'stop'
 		end 'stop'
-		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: project.handle))
+		let turns = turnsFor(c.options)
+		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: project.handle, turns: turnsHandle(turns)))
 		for t in 0 upto ctx.graph.tasks.count() 'tasks'
 			if ctx.graph.tasks.get(t).inputCount == 0 'first'
 				sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none, seat: 0))
@@ -846,6 +861,8 @@ type PreparedCompile
 			station.stop()
 		end 'stopping'
 		project.stop()
+		// Every arrival that the services end after tells the turns of its end.
+		endTurns(turns)
 		return answer
 	end 'startWithPause'
 end 'PreparedCompile'
@@ -938,19 +955,30 @@ function stopOf(taker EndTaker) returns Option with projectfile.StopRequest.hand
 end 'stopOf'
 
 // sendArrival sends what task does when one of the tasks it waits on ended and gave it arrival to the service of the task's
-// module, or of the project, which holds the task's gate, and where the task runs once its last input arrived.
+// module, or of the project, which holds the task's gate, and where the task runs once its last input arrived. No task starts any other
+// way, so a compile that runs one at a time holds each start back here (Turns).
 function sendArrival(ctx frozen with Context, task Count, consumes arrival Arrival)
-	if ctx.graph.taskAt(task).onStation 'ofModule'
-		let slot = ctx.compile.compiled.slotOf(ctx.graph.taskAt(task).module)
-		match try ctx.stations.get(slot) otherwise panic("stations: index out of range") 'held'
-			some(station) then try station.clone().arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: a module's service ended before the compile")
-			none then panic("driver: a task was sent to an unstationed module")
-		end 'held'
-	end 'ofModule' else 'ofProject'
-		let project = ctx.project.clone()
-		try project.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: the project's service ended before the compile")
-	end 'ofProject'
+	match ctx.turns 'turns'
+		some(turns) then try turns.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: the turns of the compile ended before it")
+		none then sendAtOnce(ctx, task: task, arrival: arrival)
+	end 'turns'
 end 'sendArrival'
+
+function sendAtOnce(ctx frozen with Context, task Count, consumes arrival Arrival)
+	if ctx.graph.taskAt(task).onStation 'ofModule'
+		try stationOf(ctx, task: task).arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: a module's service ended before the compile")
+	end 'ofModule' else 'ofProject'
+		try ctx.project.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: the project's service ended before the compile")
+	end 'ofProject'
+end 'sendAtOnce'
+
+// stationOf is the service of the module of task, which has one.
+function stationOf(ctx frozen with Context, task Count) returns Station.handle
+	return match try ctx.stations.get(ctx.compile.compiled.slotOf(ctx.graph.taskAt(task).module)) otherwise panic("stations: index out of range") 'held'
+		some(station) gives station.clone()
+		none gives panic("driver: a task was sent to an unstationed module")
+	end 'held'
+end 'stationOf'
 
 function passOn(ctx frozen with Context, task Count, i Count, outcome Outcome, consumes payload Payload)
 	sendArrival(ctx, task: ctx.dependentAt(task, i: i), arrival: Arrival.make(outcome.copy(), payload: payload, seat: ctx.seatAt(task, i: i)))

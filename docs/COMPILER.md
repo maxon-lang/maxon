@@ -3095,6 +3095,17 @@ tests to run, or, where a module's inline refuted what the order took from the c
 waits for each. Which tasks run depends only on their inputs, and every product only on the inputs of the task that made it, so
 `MAXON_MAX_PROCS=1` and every number of workers give the bytes and the diagnostics that `execute` gives.
 
+**One task at a time.** Where the options of a compile of services say so (`Options.oneTaskAtATime`, which only tests set), a task
+starts only once the one before it has returned, on whatever thread, so whatever runs in the compile belongs to the one task that is
+open. No task starts but by an arrival, and `sendArrival` is the one function that sends one: it gives the arrival to a service of the
+compile, `Turns` (`maxon-bin/driver/turns.maxon`), which sends one on, in `arriveInTurn`, and the next when the service that took it says
+that it is `over`, the last act of that message whether or not a task ran. `Turns` awaits nothing and neither does a message of the
+other services, so nothing waits for a task's end but the arrivals that `Turns` holds. A stop skips tasks and drops no arrival. The
+message with which the reach goes on after its pause (`resumeStations`) runs no task and sends as any other does. The tasks of such a
+compile split no work (`Options.sharing`); a parallel loop that no share decides, as the link has some, stands inside the one task.
+`execute` runs one task at a time as it is. Without the option no such service starts and no message goes by one: a compile pays one
+test of an absent handle for each arrival and one of a flag for each task. The bytes and the diagnostics are those of any other compile.
+
 ### The lint tier
 
 Each code of `maxon-bin/diag/codes.tsv` has a tier, `build` or `lint`, and a compile checks the tiers its `Options` name: `maxon lint`, the spec

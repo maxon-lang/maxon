@@ -1,0 +1,282 @@
+// A compile that runs one task at a time (Options.oneTaskAtATime) held to one of the same program that runs as many as it may: what it
+// makes and reports, which tasks its trace has open at once, and that it ends, whatever stops it. The count of processors is a process's
+// own, so each test runs its work in a child on each count of them, whose standard input stays open and is read throughout.
+
+// turnsChildVariable names, for a child, the one piece of work that it was started for, and the count of processors.
+let turnsChildVariable = "TURNS_CHILD"
+
+let turnsWorkDone = "done"
+
+let turnsChildEndMs = 60000
+
+let turnsModules = 12 as Count
+
+let turnsStops = 40 as Count
+
+typealias TurnsWork = function()
+
+// everyProcessor is the setting of MAXON_MAX_PROCS that asks for as many as the process may use.
+let everyProcessor = ""
+
+// onEachProcessors is onProcessors on one, on two and on every processor.
+function onEachProcessors(name String, work TurnsWork)
+	for processors in ["1", "2", everyProcessor] 'counts'
+		onProcessors(processors, name: name, work: work)
+	end 'counts'
+end 'onEachProcessors'
+
+// onProcessors runs work, called name, on that many processors, in a child that runs the tests of this process again, of whose work
+// only this does anything.
+function onProcessors(processors String, name String, work TurnsWork)
+	let asked = try Process.environmentVariable(turnsChildVariable) otherwise ""
+	if asked == "{name} {processors}" then inTurnsChild(work)
+	if asked == "" then runTurnsChild(name, processors: processors)
+end 'onProcessors'
+
+// inTurnsChild does work while a green thread is in a read of standard input, which ends once the parent was told of the work's end.
+function inTurnsChild(work TurnsWork)
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	let read = jsonrpc.askNext(input.handle)
+	Scheduler.yield()
+	work()
+	print("{turnsWorkDone}\n")
+	match consumes await read 'read'
+		ended then break
+		message or
+		broken panic("turns: the parent wrote to the child")
+	end 'read'
+	jsonrpc.endInput(input)
+end 'inTurnsChild'
+
+function runTurnsChild(name String, processors String)
+	let image = try Process.executablePath() otherwise panic("turns: the running test has no path")
+	let words = CommandLine.args()
+	let given = (try words.slice(1, endIndex: words.count()) otherwise panic("turns: the running test has no name")).toArray()
+	var environment = EnvMap.create()
+	environment.upsert(turnsChildVariable.clone(), value: "{name} {processors}")
+	environment.upsert(ir.maxProcsVariable.clone(), value: processors.clone())
+	var child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(image), arguments: given, workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(environment)) otherwise panic("turns: the child of {name} did not start")
+	var output = try child.takeStdout() otherwise panic("turns: the child's output cannot be taken")
+	let errors = async readWhole(try child.takeStderr() otherwise panic("turns: the child's errors cannot be taken"))
+	let said = match consumes try output.readLineWithin(turnsWorkDone.byteLength() as LineCap) otherwise panic("turns: the child's output cannot be read") 'line'
+		line(text) gives text
+		ended gives "nothing"
+		pastTheCap gives "more"
+	end 'line'
+	child.closeStdin()
+	let status = try child.wait(WaitDeadline.within(turnsChildEndMs as WaitDeadlineMs)) otherwise panic("turns: the child of {name} on '{processors}' processors does not end")
+	let told = await errors
+	child.release()
+	if said != turnsWorkDone or target.shellExitCodeOf(status) != 0 then panic("turns: {name} on '{processors}' processors said {said} and ended with {target.endWords(status)}: {told.replace("\n", with: " | ")}")
+end 'runTurnsChild'
+
+// TurnsProgram is a program of many modules, each of which names the one before it.
+type TurnsProgram
+	var made as TestDirectory
+	var root as String
+
+	static function make(of String) returns TurnsProgram
+		var made = TestDirectory.make("turns", of: of)
+		let root = made.madeBelow("program")
+		var program = TurnsProgram{made: made, root: root.clone()}
+		var calls = ""
+		for i in 0 upto turnsModules 'modules'
+			let before = "0" if i == 0 else "m{table.predecessor(i)}.total(n as m{table.predecessor(i)}.Num) as Num"
+			program.writes(i, text: "export typealias Num = int(0 to 1000000)\n\ntype Held\n\tvar at as Num\n\n\tstatic function of(at Num) returns Held\n\t\treturn Held\{at: at mod 1000\}\n\tend 'of'\nend 'Held'\n\nexport function total(n Num) returns Num\n\tvar sum = 0 as Num\n\tvar seen = Array.create(0) as Array with Held\n\tfor k in 0 upto n mod 10 'turns'\n\t\tseen.push(Held.of((k as Num + {i}) mod 1000))\n\tend 'turns'\n\tfor held in seen 'seen'\n\t\tsum = (sum + held.at) mod 1000\n\tend 'seen'\n\tprint(\"\{sum\} {i}\\n\")\n\tlet before = {before}\n\treturn (sum + before) mod 1000\nend 'total'\n")
+			calls = "{calls}\tprint(\"\{m{i}.total({i})\}\\n\")\n"
+		end 'modules'
+		writeTestFile(FilePath.joinedSpelling(root, name: "main.maxon"), text: "function main() returns ExitCode\n{calls}\treturn 0\nend 'main'\n")
+		return program
+	end 'make'
+
+	function writes(mutates self, module Count, text String)
+		let directory = FilePath.joinedSpelling(root, name: "m{module}")
+		makeTestDirectory(directory)
+		writeTestFile(FilePath.joinedSpelling(directory, name: "Part.maxon"), text: text)
+	end 'writes'
+
+	// options are those of a build of it that answers its errors.
+	function options(inTurn bool) returns Options
+		var given = testBuildOptions(made.process.options(checkoutHome()))
+		given.answersErrors = true
+		given.debugInfo = true
+		given.oneTaskAtATime = inTurn
+		return given
+	end 'options'
+
+	function ended(destructs self)
+		made.ended()
+	end 'ended'
+end 'TurnsProgram'
+
+// OpenSpan is from when to when a task was open, in nanoseconds of its compile's trace.
+type OpenSpan implements Comparable
+	var task as Count
+	var name as String
+	var from as Count
+	var until as Count
+
+	static function of(task Count, name String, from Count, until Count) returns OpenSpan
+		return OpenSpan{task: task, name: name.clone(), from: from, until: until}
+	end 'of'
+
+	// opensIn is whether it was opened before other, which started first, ended.
+	function opensIn(other OpenSpan) returns bool
+		return self.from < other.until
+	end 'opensIn'
+
+	function compare(other Self) returns Ordering
+		return self.from.compare(other.from)
+	end 'compare'
+end 'OpenSpan'
+
+typealias OpenSpans = Array with OpenSpan
+
+function traceNanos(doc JsonDoc, event JsonNodeId, key String) returns Count
+	let node = try doc.getChild(event, key: key) otherwise panic("turns: an event of the trace has no {key}")
+	return try trunc(doc.get(node).numberValue * 1000.0 + 0.5) as Count otherwise panic("turns: a time of the trace is below zero")
+end 'traceNanos'
+
+// openSpans are the tasks of the trace at path, each from its first start to its last stop, in the order they started.
+function openSpans(path String) returns OpenSpans
+	let doc = try Json.parse(try File.readText(FilePath.init(path)) otherwise panic("turns: {path} cannot be read")) otherwise panic("turns: {path} is not JSON")
+	let events = try doc.getChild(doc.root, key: "traceEvents") otherwise panic("turns: {path} holds no events")
+	var spans = OpenSpans.create(0)
+	for event in doc.get(events).children 'events'
+		if not doc.hasChild(event, key: "args") or not doc.hasChild(event, key: "dur") then continue 'events'
+		let arguments = try doc.getChild(event, key: "args") otherwise panic("turns: the event has arguments")
+		let task = try (try doc.getInt(arguments, key: "task") otherwise continue 'events') as Count otherwise panic("turns: a task below zero")
+		let from = traceNanos(doc, event: event, key: "ts")
+		let until = target.sum(from, b: traceNanos(doc, event: event, key: "dur"))
+		noteSpan(spans, span: OpenSpan.of(task, name: try doc.getString(event, key: "name") otherwise panic("turns: a span has no name"), from: from, until: until))
+	end 'events'
+	spans.sort()
+	return spans
+end 'openSpans'
+
+// noteSpan adds span to spans, to that of its task where the scheduler ran the task in parts.
+function noteSpan(mutates spans OpenSpans, span OpenSpan)
+	for mutates held in spans 'spans'
+		if held.task != span.task then continue 'spans'
+		held.from = min(held.from, span.from)
+		held.until = max(held.until, span.until)
+		return
+	end 'spans'
+	spans.push(span.clone())
+end 'noteSpan'
+
+// openedAtOnce names two of spans that were open at once, none where there are none.
+function openedAtOnce(spans OpenSpans) returns Option with String
+	for at in 1 upto spans.count() 'spans'
+		let before = spans.get(at - 1)
+		if spans.get(at).opensIn(before) then return Option.some("{before.name} and {spans.get(at).name}")
+	end 'spans'
+	return Option.none
+end 'openedAtOnce'
+
+function requireBuiltAlike()
+	var program = TurnsProgram.make("built")
+	var atOnce as Option with String
+	var inTurn as Option with String
+	let whole = turnsBuild(program, inTurn: false, atOnce: atOnce)
+	let turned = turnsBuild(program, inTurn: true, atOnce: inTurn)
+	if inTurn.isSome() then panic("turns: a compile of one task at a time had two open: {inTurn.unwrap()}")
+	if Scheduler.processorCount() > 1 and not atOnce.isSome() then panic("turns: a compile on many processors never had two tasks open, so the trace tells nothing")
+	requireSameParts(whole, other: turned, what: "turns: the builds of one task at a time")
+	program.ended()
+end 'requireBuiltAlike'
+
+// turnsBuild is the executable of a build of program and its debug info, with two tasks of it that were open at once.
+function turnsBuild(program TurnsProgram, inTurn bool, sets atOnce Option with String) returns Array with ByteArray
+	var options = program.options(inTurn)
+	options.trace = "{program.made.path}/{inTurn}.trace"
+	let exe = stagedExecutable(program.made.path, name: "{inTurn}", target: options.target)
+	let built = settledBuild(program.root, output: exe, options: options)
+	requireClean(built.errors, what: "turns: the program ({inTurn})")
+	let spans = openSpans(options.trace)
+	if spans.count() <= turnsModules then panic("turns: a compile of {turnsModules} modules traced {spans.count()} tasks")
+	atOnce = openedAtOnce(spans)
+	var parts = Array.create(0) as Array with ByteArray
+	parts.push(fileBytes(exe))
+	parts.push(fileBytes(mxdbg.sidecarPathOf(exe)))
+	return parts
+end 'turnsBuild'
+
+test 'a compile of one task at a time on one processor makes the bytes of any other, and never has two tasks open'
+	onProcessors("1", name: "built", work: requireBuiltAlike)
+end 'a compile of one task at a time on one processor makes the bytes of any other, and never has two tasks open'
+
+test 'a compile of one task at a time on two processors makes the bytes of any other, and never has two tasks open'
+	onProcessors("2", name: "built", work: requireBuiltAlike)
+end 'a compile of one task at a time on two processors makes the bytes of any other, and never has two tasks open'
+
+test 'a compile of one task at a time on every processor makes the bytes of any other, and never has two tasks open'
+	onProcessors(everyProcessor, name: "built", work: requireBuiltAlike)
+end 'a compile of one task at a time on every processor makes the bytes of any other, and never has two tasks open'
+
+// requireRefusedAlike builds the program with each kind of error in two of its modules, which end the compile at one stage or another.
+function requireRefusedAlike()
+	let kinds = ["function broken(\n", "export function total(n Missing) returns Missing\n\treturn n\nend 'total'\n", "export function total(n int(0 to 9)) returns int(0 to 9)\n\treturn absent(n)\nend 'total'\n", "export function total(n int(0 to 9)) returns String\n\treturn n\nend 'total'\n", "export let One = Two\n\nexport let Two = One\n"]
+	for (at, text) in kinds.enumerated() 'kinds'
+		var program = TurnsProgram.make("refused-{at}")
+		program.writes(4, text: text)
+		program.writes(9, text: text)
+		table.assertEqStr(turnsRefusals(program, inTurn: true), expected: turnsRefusals(program, inTurn: false), label: "the errors of a compile of one task at a time")
+		program.ended()
+	end 'kinds'
+end 'requireRefusedAlike'
+
+// turnsRefusals are the errors of a build of program, which each of its two broken modules has one of at least.
+function turnsRefusals(program TurnsProgram, inTurn bool) returns String
+	let built = settledBuild(program.root, output: "", options: program.options(inTurn))
+	if built.errors.count() < 2 then panic("turns: a program with two broken modules is refused for {built.errors.count()}: {joinErrors(built.errors)}")
+	return joinErrors(built.errors)
+end 'turnsRefusals'
+
+test 'a compile of one task at a time whose modules have errors ends and tells them as any other does'
+	onEachProcessors("refused", work: requireRefusedAlike)
+end 'a compile of one task at a time whose modules have errors ends and tells them as any other does'
+
+// stoppedAfter asks request to stop once it has given the processor up turns times.
+function stoppedAfter(request projectfile.StopRequest.handle, turns Count) returns bool
+	for _ in 0 upto turns 'turns'
+		Scheduler.yield()
+	end 'turns'
+	request.requestStop()
+	return true
+end 'stoppedAfter'
+
+function requireEndsStopped()
+	var process = TestProcess.start()
+	let atPause = spawn projectfile.StopRequest.create()
+	if not reachWorkChecked(process, inTurn: true, request: atPause.handle, onReachPause: stopOnReachPause).wasStopped then panic("turns: a check stopped while its reach waited for its stations did not end as stopped")
+	atPause.stop()
+	var whole = 0 as Count
+	for turns in 0 upto turnsStops 'stops'
+		let request = spawn projectfile.StopRequest.create()
+		let stopping = async stoppedAfter(request.handle.clone(), turns: turns * turns)
+		let ended = reachWorkChecked(process, inTurn: true, request: request.handle, onReachPause: noReachPause)
+		if not ended.wasStopped 'whole'
+			whole = table.successor(whole)
+			if not ended.checked.isSome() then panic("turns: a check that no stop ended has no state")
+		end 'whole'
+		_ = await stopping
+		request.stop()
+	end 'stops'
+	if whole == turnsStops then panic("turns: no stop came before the end of its check")
+	process.ended()
+end 'requireEndsStopped'
+
+test 'a check of the store of one task at a time ends wherever it is stopped'
+	onEachProcessors("stopped", work: requireEndsStopped)
+end 'a check of the store of one task at a time ends wherever it is stopped'
+
+test 'two spans of a trace that overlap are open at once, and two that touch are not'
+	var spans = OpenSpans.create(0)
+	noteSpan(spans, span: OpenSpan.of(1, name: "a", from: 0, until: 10))
+	noteSpan(spans, span: OpenSpan.of(2, name: "b", from: 10, until: 20))
+	if openedAtOnce(spans).isSome() then panic("turns: a task that starts as another stops is not open with it")
+	// The scheduler took the processor from the first task and gave it back.
+	noteSpan(spans, span: OpenSpan.of(1, name: "a", from: 21, until: 30))
+	table.assertEqStr(openedAtOnce(spans).unwrap(), expected: "a and b", label: "the tasks open at once")
+end 'two spans of a trace that overlap are open at once, and two that touch are not'
