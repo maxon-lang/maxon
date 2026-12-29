@@ -86,11 +86,12 @@ type Views
 	end 'leaves'
 
 	// reaches has a page of the file be reached by a view, and loses has those from one up to another be so no more.
-	function reaches(mutates self, name Count, page Count)
+	function reaches(mutates self, name Count, page Count) returns bool
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
-		if list.get(at).reached.find(page).isSome() then return
+		if list.get(at).reached.find(page).isSome() then return false
 		list.get(at).reached.set(page, limit: table.successor(page), value: Option.some(0), extra: 0)
+		return true
 	end 'reaches'
 
 	function loses(mutates self, name Count, from Count, past Count)
@@ -224,7 +225,7 @@ extension Memory
 		if self.isPast(name, address: address) then throw Fault.of(access, address: address)
 		let its = views.view(name).contents
 		let page = views.view(name).pageAt(address)
-		views.reaches(name, page: page)
+		if views.reaches(name, page: page) then resident = table.successor(resident)
 		if not views.view(name).isPrivate 'shared'
 			let frame = self.frameOf(its, page: page)
 			self.entersPage(name, its: its, page: page, access: access, allowed: allowed)
@@ -319,6 +320,7 @@ extension Memory
 			self.discard(address, length: length)
 		end 'own' else 'shared'
 			self.drainsWithin(address, length: length)
+			self.drop(address, length: length)
 		end 'shared'
 		self.viewLeft(name, address: address, length: length)
 		let from = views.view(name).pageAt(address)

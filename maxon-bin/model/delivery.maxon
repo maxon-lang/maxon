@@ -58,15 +58,19 @@ extension Machine
 		let pid = argumentAt(args, at: 0) and intArgumentMask
 		let signal = argumentAt(args, at: 1) and intArgumentMask
 		if pid != process.id then return self.killByNumber(pid, signal: signal)
+		return self.signalSelf(signal)
+	end 'killCall'
+
+	function signalSelf(mutates self, signal Count) returns SyscallOutcome
 		if signal == noSignal then return SyscallOutcome.returned(0)
 		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
 		let to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
 		return self.sent(to, checked: process.main, signal: signal, code: linuxSiUser, ofProcess: true)
-	end 'killCall'
+	end 'signalSelf'
 
 	// sent is the outcome of the call that sends a signal (posted).
 	function sent(mutates self, consumes to Option with ThreadIndex, checked ThreadIndex, signal Count, code Count, ofProcess bool = false) returns SyscallOutcome
-		if self.posted(to, checked: checked, signal: signal, cause: SignalCause.sent(code, by: process.id), ofProcess: ofProcess) then return SyscallOutcome.signalled(signal)
+		if self.posted(to, checked: checked, signal: signal, cause: SignalCause.sent(code, by: process.id, outsideGroup: false), ofProcess: ofProcess) then return SyscallOutcome.signalled(signal)
 		return SyscallOutcome.returned(0)
 	end 'sent'
 
@@ -79,7 +83,7 @@ extension Machine
 	// the process.
 	function sentOwn(mutates self, index ThreadIndex, signal Count) returns bool
 		let acting = memory.races.actsAs(index, from: memory.races.place)
-		let ends = self.posted(Option.some(index), checked: index, signal: signal, cause: SignalCause.sent(linuxSiUser, by: process.id))
+		let ends = self.posted(Option.some(index), checked: index, signal: signal, cause: SignalCause.sent(linuxSiUser, by: process.id, outsideGroup: false))
 		memory.races.actsAgain(acting)
 		if ends 'ends'
 			self.signalled(signal)
@@ -97,12 +101,14 @@ extension Machine
 	// says and the caller does; and it is pending otherwise. A signal pending already is not queued a second time. One of the process
 	// (ofProcess) that goes to a thread is still the process's until the thread takes it (Machine.processSignals).
 	function posted(mutates self, consumes to Option with ThreadIndex, checked ThreadIndex, signal Count, consumes cause SignalCause, ofProcess bool = false) returns bool
+		if table.itemAt(system.children, at: processAt as Count).step != ExitStep.running then return false
+		self.prepareJobSignal(signal)
 		let bit = pendingBit(signal)
 		let rule = dispositionOf(signal, action: process.action(signal)).atSend()
 		let checkedBlocks = (threadAt(thread, slots: system.threads, current: current, index: checked).sigmask and bit) != 0
 		if rule == SendRule.drops and not checkedBlocks then return false
 		if rule == SendRule.ends and to.isSome() 'fatal'
-			let wanted = (threadAt(thread, slots: system.threads, current: current, index: to.clone().unwrap()).sigmask and bit) == 0
+			let wanted = threadAt(thread, slots: system.threads, current: current, index: to.clone().unwrap()).wantsSignal(signal, bit: bit)
 			if wanted then return true
 		end 'fatal'
 		// The private and shared queues coalesce independently. A second send under siglock still precedes delivery.
@@ -234,7 +240,7 @@ extension Machine
 		match consumes dispositionOf(signal, action: process.action(signal)) 'disposition'
 			handled(action) then self.enterHandler(signal, action: action, cause: cause)
 			dropped then return
-			ends then self.signalled(signal)
+			ends then self.signalled(signal, outsideGroup: cause.fromOutsideGroup())
 			stops then self.stopped(signal)
 		end 'disposition'
 	end 'actsOn'
@@ -266,10 +272,6 @@ extension Machine
 		self.signalAtStart()
 		return true
 	end 'signalOnGivenCode'
-
-	function stopped(mutates self, signal Count)
-		self.gap(GapKind.unmodelled, what: "the stop of the process by the signal {signal}")
-	end 'stopped'
 
 	// settleBroken decides the answer of the call that a signal broke off the wait of, where one did, before the signal's frame
 	// saves the registers: the call made again holds its number in the result's register, as Linux's restart leaves it. The mask

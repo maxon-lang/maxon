@@ -1,0 +1,68 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-scheduler: none
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+//> getpgid: the copy inherits its parent's group: true
+//> setpgid: the copy leads its own group and cannot start a session: 0, true, EPERM
+//> kill: the current group and the same group by number: 0, 0
+//> getsid: the copy inherits its parent's session: true
+//> setsid: the copy leads a new session and cannot change group: true, EPERM
+//> prctl: set the name, refuse an unmapped name, become a subreaper: 0, EFAULT, 0
+//> close_range: both ends, a closed number and a reversed interval: 0, EBADF, EBADF, 0, EINVAL
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	let group = __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+	let session = __Raw.syscall1(linuxSysGetsid, arg1: 0)
+	let member = forked()
+	if member == 0 'member'
+		let pid = osProcessId()
+		print("getpgid: the copy inherits its parent's group: {__Raw.syscall1(linuxSysGetpgid, arg1: pid) == group}\n")
+		let led = __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0)
+		let own = __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+		let refused = __Raw.syscall0(linuxSysSetsid)
+		print("setpgid: the copy leads its own group and cannot start a session: {answerName(led)}, {own == pid}, {answerName(refused)}\n")
+		let here = __Raw.syscall2(linuxSysKill, arg1: 0, arg2: 0)
+		let named = __Raw.syscall2(linuxSysKill, arg1: groupTarget(pid), arg2: 0)
+		print("kill: the current group and the same group by number: {answerName(here)}, {answerName(named)}\n")
+		return 0
+	end 'member'
+	if forkedOver(member) != 0 then panic("the group leader failed")
+	let leader = forked()
+	if leader == 0 'leader'
+		let pid = osProcessId()
+		print("getsid: the copy inherits its parent's session: {__Raw.syscall1(linuxSysGetsid, arg1: pid) == session}\n")
+		let made = __Raw.syscall0(linuxSysSetsid)
+		let own = __Raw.syscall1(linuxSysGetsid, arg1: 0)
+		let refused = __Raw.syscall2(linuxSysSetpgid, arg1: pid, arg2: pid)
+		print("setsid: the copy leads a new session and cannot change group: {made == pid and own == pid}, {answerName(refused)}\n")
+		return 0
+	end 'leader'
+	if forkedOver(leader) != 0 then panic("the session leader failed")
+	let name = cStringOf("group-test")
+	let named = __Raw.syscall2(linuxSysPrctl, arg1: linuxPrSetName, arg2: name)
+	freeUncounted(name)
+	let refused = __Raw.syscall2(linuxSysPrctl, arg1: linuxPrSetName, arg2: 0)
+	let reaper = __Raw.syscall2(linuxSysPrctl, arg1: prSetChildSubreaper, arg2: 1)
+	print("prctl: set the name, refuse an unmapped name, become a subreaper: {answerName(named)}, {answerName(refused)}, {answerName(reaper)}\n")
+	closeInterval()
+	return 0
+end 'main'
+
+function closeInterval()
+	let first = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: 0)
+	let last = __Raw.syscall3(linuxSysFcntl, arg1: first, arg2: linuxFcntlDupCloseOnExec, arg3: 0)
+	if failed(first) or failed(last) then panic("no pair of event descriptors")
+	let closed = __Raw.syscall3(linuxSysCloseRange, arg1: first, arg2: last, arg3: 0)
+	let low = __Raw.syscall3(linuxSysFcntl, arg1: first, arg2: linuxFcntlGetDescriptorFlags, arg3: 0)
+	let high = __Raw.syscall3(linuxSysFcntl, arg1: last, arg2: linuxFcntlGetDescriptorFlags, arg3: 0)
+	let again = __Raw.syscall3(linuxSysCloseRange, arg1: last, arg2: last, arg3: 0)
+	let reversed = __Raw.syscall3(linuxSysCloseRange, arg1: last, arg2: first, arg3: 0)
+	print("close_range: both ends, a closed number and a reversed interval: {answerName(closed)}, {answerName(low)}, {answerName(high)}, {answerName(again)}, {answerName(reversed)}\n")
+end 'closeInterval'

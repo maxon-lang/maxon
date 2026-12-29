@@ -1,0 +1,91 @@
+type WakeSources
+	var processes as ProcessIndexes
+	var objects as ObjectIndexes
+	var childSignal = false
+	var signalSenders = false
+	var sharedSpace = false
+	var accepts = false
+
+	static function none() returns WakeSources
+		return WakeSources{processes: ProcessIndexes.create(0), objects: ObjectIndexes.create(0)}
+	end 'none'
+end 'WakeSources'
+
+extension FdTable
+	function holdsAny(objects ObjectIndexes, files OpenFiles) returns bool
+		if objects.isEmpty() then return false
+		for slot in slots 'numbers'
+			let held = match slot 'slot'
+				free or
+				reserved gives false
+				open(descriptor) gives objects.contains(files.objectOf(descriptor.file))
+			end 'slot'
+			if held then return true
+		end 'numbers'
+		return false
+	end 'holdsAny'
+end 'FdTable'
+
+extension Machine
+	function followWaits(mutates self, mutates reached ProcessIndexes)
+		var sources = WakeSources.none()
+		let monitor = self.monitorContext()
+		for at in 0 upto system.threads.count() 'threads'
+			let index = placeOf(at)
+			let t = threadAt(thread, slots: system.threads, current: current, index: index)
+			if t.process != processAt or not t.sleepsOn() then continue 'threads'
+			if self.runsWith(index, context: monitor) then continue 'threads'
+			self.wakeSourcesOf(index, sources: sources)
+		end 'threads'
+		for at in 0 upto system.children.count() 'processes'
+			let index = processIndexOf(at)
+			let child = table.itemAt(system.children, at: at)
+			if child.state != ChildState.live or reached.contains(index) then continue 'processes'
+			// A sender needs no shared descriptor. Only a child can supply an exit notification.
+			let direct = sources.signalSenders or sources.processes.contains(index) or (sources.childSignal and child.parent == processAt)
+			let space = sources.sharedSpace and self.sharesSpace(index)
+			if sources.accepts or direct or space or self.taskProcess(index).fds.holdsAny(sources.objects, files: system.files) then reached.push(index)
+		end 'processes'
+	end 'followWaits'
+
+	function sharesSpace(index ProcessIndex) returns bool
+		return index == processAt or self.taskProcess(index).memory == process.memory
+	end 'sharesSpace'
+
+	function wakeSourcesOf(index ThreadIndex, mutates sources WakeSources)
+		let t = threadAt(thread, slots: system.threads, current: current, index: index)
+		match t.state 'state'
+			blocked(wait) then self.waitSources(wait.on, index: index, sources: sources)
+			runnable or
+			exited then panic("model: looking for the wake of a thread with no wait")
+		end 'state'
+	end 'wakeSourcesOf'
+
+	function waitSources(on WaitOn, index ThreadIndex, mutates sources WakeSources)
+		match on 'wait'
+			vfork(child) then sources.processes.push(child)
+			child(selection) then self.childSources(selection, index: index, sources: sources)
+			futex then sources.sharedSpace = true
+			remade(watched) then system.files.fileSources(watched, sources: sources)
+			sleep or
+			windows then return
+		end 'wait'
+	end 'waitSources'
+
+	function childSources(selection ChildWait, index ThreadIndex, mutates sources WakeSources)
+		for at in 0 upto system.children.count() 'children'
+			let child = table.itemAt(system.children, at: at)
+			let candidate = processIndexOf(at)
+			if selection.matches(candidate, child: child, parent: processAt, caller: index) then sources.processes.push(candidate)
+		end 'children'
+	end 'childSources'
+end 'Machine'
+
+extension OpenFiles
+	function fileSources(watched Watched, mutates sources WakeSources)
+		for observed in watched.files 'files'
+			let at = self.objectOf(observed.file)
+			self.object(at).wakeSources(at, files: self, sources: sources)
+		end 'files'
+	end 'fileSources'
+end 'OpenFiles'

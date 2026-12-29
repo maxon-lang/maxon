@@ -68,7 +68,28 @@ end 'a child notification reports the pid user and cause of death even after rea
 
 test 'kill takes its group selector from the low signed int'
 	var m = newRig()
-	let group = metGap(m, number: linuxSysKill, args: [intArgumentMask, usr1()] as Words)
-	Expect.isTrue(group.kind == GapKind.processes)
-	Expect.equal(group.what, expected: "kill of process group -1")
+	let all = metGap(m, number: linuxSysKill, args: [intArgumentMask, usr1()] as Words)
+	Expect.isTrue(all.kind == GapKind.processes)
+	Expect.equal(all.what, expected: "kill(-1) of every permitted process")
+	let id = signalChild(m)
+	expectDone(m, number: linuxSysSetpgid, args: [id, 0] as Words, expected: 0)
+	let group = ir.wrapSub(0, b: id) and intArgumentMask
+	expectDone(m, number: linuxSysKill, args: [group, noSignal] as Words, expected: 0)
+	Expect.isFalse(table.itemAt(m.system.children, at: 1).endedByOutsideGroupSignal)
+	expectDone(m, number: linuxSysKill, args: [group, target.linuxSignalNumber("SIGKILL")] as Words, expected: 0)
+	Expect.isTrue(table.itemAt(m.system.children, at: 1).endedByOutsideGroupSignal)
 end 'kill takes its group selector from the low signed int'
+
+test 'a numeric group signal checks the recipients even when it would end the whole group'
+	var m = newRig()
+	let pid = signalChild(m)
+	try expectDone(m, number: linuxSysSetpgid, args: [pid, 0] as Words, expected: 0)
+	let sibling = probeChild(m)
+	m.switchTo(sibling)
+	let group = ir.wrapSub(0, b: pid) and intArgumentMask
+	_ = m.killByNumber(group, signal: noSignal)
+	Expect.isFalse(m.ended())
+	_ = m.killByNumber(group, signal: target.linuxSignalNumber("SIGKILL"))
+	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.strayKill)
+	Expect.isFalse(table.itemAt(m.system.children, at: 1).endedByOutsideGroupSignal)
+end 'a numeric group signal checks the recipients even when it would end the whole group'

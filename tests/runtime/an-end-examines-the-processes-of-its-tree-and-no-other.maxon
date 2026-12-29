@@ -11,6 +11,7 @@
 // reaper waited for.
 // model-gap: processes
 // with: runtime/members
+// with: runtime/tracking
 // with: runtime/runs
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> children: the end of the descendants ended its tree: true, examined 6 of 6
@@ -42,7 +43,10 @@ function main() returns ExitCode
 	rendezvousClose(rendezvous)
 	let tracking = descendantTracking(scheduler)
 	awaitStarted(0)
-	print("started children still listed: {__Raw.loadWord(tracking, offset: trackHostCountOffset)}\n")
+	lock(tracking, offset: trackHostLockOffset)
+	let listed = __Raw.loadWord(tracking, offset: trackHostCountOffset)
+	unlock(tracking, offset: trackHostLockOffset)
+	print("started children still listed: {listed}\n")
 	return 0
 end 'main'
 
@@ -108,16 +112,6 @@ function membersLetGo(members Count)
 	end 'members'
 	freeUncounted(members)
 end 'membersLetGo'
-
-// awaitStarted waits until the tracking's list of the children this program started holds no more than a number of them: every start has
-// put its own in the list by the time it returns, so the list only shrinks, by the runtime's waits (descendantReaped).
-function awaitStarted(count Count)
-	watchUntil(__Raw.codeAddress("startedAreFew"), argument: count)
-end 'awaitStarted'
-
-function startedAreFew(count Count) returns Count
-	return set if __Raw.loadAcquire(descendantTracking(schedulerOfThread()), offset: trackHostCountOffset) <= count else unset
-end 'startedAreFew'
 
 // finish waits for the run of a handle, which an end has ended, and gives the handle back.
 function finish(handle Count)

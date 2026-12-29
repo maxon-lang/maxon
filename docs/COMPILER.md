@@ -9294,7 +9294,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     `maxon-bin/backend/abi.tsv`, so that a change of the layout moves the fault with it. `red` is a text that the first line of
     the report of a red seed holds, and one that the row's own fault alone gives; where the report of the fault names nothing
     that another fault would not, a comment of the row says so. `seeds` is how many seeds, from 1, may find the fault with that text,
-    at most 10000. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
+    at most 10000. An optional `steps <n>` before the old lines bounds the steps of the first seed that finds the fault.
+    The runner takes one seed per batch for such a row, reports the step count from that run's summary and fails if
+    it exceeds the bound. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
     compiler's tests, fails where a row's old text does not stand exactly once in its file, so a change of the code that leaves a
     fault behind is seen at once; where a plants file has no harness beside it; and where
     `modelplants.manual.maxtest` has no test of a row, or one of a row that is not there. That manual file has one test for each row, named
@@ -9718,7 +9720,7 @@ same routines and the same image.
   pop, return or push of rbp, for a routine its section's address and for the intrinsic code its symbol's.
   `rt_sigreturn` loads them back, and the IR function goes on where it stopped; flags that have the processor trap after the next
   instruction are a gap of `instructions`. `SA_SIGINFO`, `SA_RESTORER`, `SA_ONSTACK`,
-  `SA_NODEFER`, `SA_RESTART` and `SA_RESETHAND` are honoured; any other flag, an action that stops the process and a frame left at any other
+  `SA_NODEFER`, `SA_RESTART` and `SA_RESETHAND` are honoured. Any other flag and a frame left at any other
   place are gaps of `unmodelled`. A fault, a trap or a division by zero is the synchronous signal of its kind at the operation
   that raised it, which the thread takes at once, and the kernel's default action, where the thread blocks or ignores it. The
   runtime's handlers (`rt.preemptHandler`, `rt.interruptHandler`, `rt.dumpHandler`, `rt.profileHandler`, `rt.fault` with its fatal door,
@@ -9726,7 +9728,7 @@ same routines and the same image.
   the stubs are written from.
 - **How a run ends.** `ModelEnd` is `exited` with its code; `signal`, a signal whose default action ended the process; `gap`,
   where the program met what the model has no meaning for; or `found`, what an oracle found (`hang`, `readyOwed`, `timerOwed`, `runTwice`,
-  `livelock`, `probe`, `stopOwed`, `holdTrue`, `rawRace`, `badDescriptor`, `strayKill`, `reapedTwice`, `stackEnd`, `runtimeState`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
+  `livelock`, `probe`, `stopOwed`, `holdTrue`, `rawRace`, `badDescriptor`, `strayKill`, `reapedTwice`, `leftBehind`, `stackEnd`, `runtimeState`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
   are 4 times the `steps` for the selected image (see "The runs"), and `model.stepBound`, 4,000,000,000, for an image that states
   none; it names the function the run was in and where in it (the block of a function, the step of a routine, 0 in an
   intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end, the bytes the process
@@ -9780,7 +9782,7 @@ same routines and the same image.
   |---|---|
   | `readyOwed` | a green thread waits on the run queue or in the `runnext` of an idle processor; with a processor idle and no thread spinning, one waits on the global run queue, or in the `runnext` of a processor in a blocking call; or the processors that no thread holds (unmade, idle or with no thread) are not as many as the scheduler counts idle, so a thread was given a processor and never woken |
   | `timerOwed` | with no thread spinning, an idle processor's timer is armed and every processor is idle with nobody holding the event queue's claim, or the claim's holder waits past that timer, or for no timer, or its word says that it waits no later than the timer and no thread waits in the event queue until a deadline; or a wait for an event is pending with no timer armed, and either every processor is idle with nobody holding the claim, or the claim is held and no thread is in the event queue's wait |
-  | `hang` | every thread waits with no deadline anywhere, nothing on its way over the loopback and no signal a waiter could take; or `main` has not returned, every processor is idle and nothing is queued, armed, in a call or waiting for an event, so that nothing runs again. Where the scheduler still counts a thread that runs, which a thread with no processor is, the second is found only where no thread but the monitor waits until a deadline or for what is on its way; or `main` has not returned, a processor is held, nothing is queued, armed or waited for as an event that the monitor could find, and no thread but the monitor waits until a deadline or for what is on its way, so that its rounds alone go on: not where a test watches the runtime (`testWatch`), where the thread that holds a processor lets the monitor's signal through or where a timer of processor time is armed, any of which may end a wait, and such a run ends as a `livelock` |
+  | `hang` | an event queue in a search with children waits indefinitely with no work for the monitor, no other runnable thread, no deadline, arrival or deliverable signal and no wake source through the other processes' waits, even though a thread holds the claim. The oracle also fires when every thread waits with no deadline anywhere, nothing on its way over the loopback and no signal a waiter could take; or `main` has not returned, every processor is idle and nothing is queued, armed, in a call or waiting for an event, so that nothing runs again. Where the scheduler still counts a thread that runs, which a thread with no processor is, the second is found only where no thread but the monitor waits until a deadline or for what is on its way; or `main` has not returned, a processor is held, nothing is queued, armed or waited for as an event that the monitor could find, and no thread but the monitor waits until a deadline or for what is on its way, so that its rounds alone go on: not where a test watches the runtime (`testWatch`), where the thread that holds a processor lets the monitor's signal through or where a timer of processor time is armed, any of which may end a wait, and such a run ends as a `livelock` |
 
   **Skips.** An instant is not judged, and is counted by its reason, where the program has made no scheduler, `main` has returned,
   the exit is under way, a dump or a fatal listing has frozen the world, a test holds a party (any bit of the hold set but
@@ -9919,9 +9921,14 @@ same routines and the same image.
   and environment, closes descriptors marked close-on-exec and resets caught signals. A vfork parent can run after memory
   release while the child still holds those descriptors. The scheduler chooses among threads of all
   processes. Mappings of the same shared file pages carry the same race history across processes.
+  The runtime's reaper executes as a process in the same search. It can establish a session or process group, receive
+  signals for its group and collect a child's status and resource usage. A live task under `/proc` supplies its identity,
+  state and group in `stat` and `status`, its `children`, and the system call, stack pointer and program counter in `syscall`.
   The `maps`, `statm` and `fd` views under `/proc` describe the caller. Access to another process's views,
   including through a descriptor inherited from that process, is a `processes` gap.
-  A group exit stops each thread on its turn. The search can switch between releasing memory, closing files and notifying the
+  `SIGSTOP` suspends the process at delivery. Terminal stops are a `processes` gap because they depend on whether a group is orphaned.
+  Sending `SIGCONT` resumes the process even when the signal is blocked. Adoption by a live subreaper is a `processes` gap.
+  A parent can wait for the stop or continuation. A group exit stops each thread on its turn. The search can switch between releasing memory, closing files and notifying the
   parent. A leader that leaves alone waits for the last thread before the parent can collect its status. `wait4` and `waitid`
   can take a zombie once. `WNOWAIT` leaves it available. Seeds with bit 0 set use Linux 5.15's leader status on a peek,
   and the others use Linux 6.12's group status. Both versions send the leader's status with `SIGCHLD`.
@@ -9930,6 +9937,10 @@ same routines and the same image.
   `strayKill` reports a numeric signal outside the sender's ancestry or descendants, or unordered with the target's creation.
   `reapedTwice` reports a fresh consuming wait for a named child that the caller already reaped. Concurrent waiters and
   nonblocking checks can receive `ECHILD` without a finding.
+  `leftBehind` checks a program that started a child. On return from main it reports a live or unreaped child or a retained
+  pidfd or relay. A detached child must have left the program's session and group. A signal that ended a group from outside
+  also accounts for that group's end. Even on abrupt termination the search lets the reaper observe its parent's death and
+  checks that the attached run ended. It checks closed descriptors and shared page references after collection.
 - **The oracle of fds.** `badDescriptor` (`numbers.maxon`) finds a call that names an fd by a number that may be another file's by then. To the
   race oracle's clocks the number is a word: the open that gives it and the close that frees it write it, and each call that names it reads it.
 

@@ -5,8 +5,8 @@
 // deadline and is parked for it. A wait made as the exit's gate makes it, asleep on a thread of its own, answers at its deadline, and
 // another once the start lets go. Both ends then go on and end the child, and no wait is left listed. The child is a member
 // (runtime/members).
-// model-gap: processes
 // with: runtime/members
+// with: runtime/tracking
 // with: runtime/ends
 // with: runtime/wakes
 // with: runtime/watches
@@ -63,7 +63,7 @@ function main() returns ExitCode
 	let secondReport = reportNew()
 	let first = partyStarted(__Raw.codeAddress("endedComplete"), argument: firstReport, cancelled: false)
 	let second = partyStarted(__Raw.codeAddress("endedComplete"), argument: secondReport, cancelled: false)
-	awaitReading(__Raw.codeAddress("listed"), subject: tracking, value: 2)
+	awaitTracking(__Raw.codeAddress("listedLocked"), subject: tracking, value: 2)
 	say("two ends that wait for a start on its way wake no thread: {heldQuietly()}\n")
 	var begun = 0 as Count
 	let quiet = startsAwaited(tracking, deadline: __Raw.wrappingAdd(monotonicNanos(), right: shortNanos), workers: 0, greenThread: true, begunAddress: __Raw.addressOf(begun))
@@ -76,7 +76,7 @@ function main() returns ExitCode
 	_ = startTestThread(scheduler, code: __Raw.codeAddress("threadWaits"), argument: waits)
 	awaitCount(waits, offset: threadAnsweredOffset, count: 1)
 	say("a wait on a thread of its own answers at its deadline: {__Raw.loadWord(waits, offset: threadEarlyOffset) == unset}\n")
-	awaitReading(__Raw.codeAddress("listed"), subject: tracking, value: 3)
+	awaitTracking(__Raw.codeAddress("listedLocked"), subject: tracking, value: 3)
 	// The start's green thread clears every hold as it ends (startHeld), so the watch is set after it.
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	_ = greenAwait(starter)
@@ -127,10 +127,10 @@ function takenOffList(late Count) returns Count
 		__Raw.storeWord(late, offset: lateDeadlineOffset, value: __Raw.wrappingAdd(monotonicNanos(), right: nanos))
 		let party = partySpawned(__Raw.codeAddress("startsWaited"), argument: late, cancelled: false)
 		__Raw.storeWord(late, offset: latePartyOffset, value: party)
-		watchUntil(__Raw.codeAddress("listedOrAnswered"), argument: late)
+		awaitTracking(__Raw.codeAddress("listedOrAnswered"), subject: late, value: set)
 		// The two ends stay listed, so a third is this wait, which was listed last.
 		lock(tracking, offset: trackHostLockOffset)
-		let taken = listPop(tracking, head: trackStartsWaitersOffset, link: startsWaiterNextOffset) if listed(tracking) == 3 else 0
+		let taken = listPop(tracking, head: trackStartsWaitersOffset, link: startsWaiterNextOffset) if listedLocked(tracking) == 3 else 0
 		unlock(tracking, offset: trackHostLockOffset)
 		if taken != 0 then return taken
 		_ = partyAnswered(party, step: "the wait whose deadline came before it was taken off")
@@ -141,7 +141,7 @@ end 'takenOffList'
 
 // listedOrAnswered is a watch's condition: the wait of a record is listed beside the two ends', or has answered.
 function listedOrAnswered(late Count) returns Count
-	return set if listed(__Raw.loadWord(late, offset: lateTrackingOffset)) == 3 or hasAnswer(__Raw.loadWord(late, offset: latePartyOffset)) else unset
+	return set if listedLocked(__Raw.loadWord(late, offset: lateTrackingOffset)) == 3 or hasAnswer(__Raw.loadWord(late, offset: latePartyOffset)) else unset
 end 'listedOrAnswered'
 
 // parkedSeen is a party that watches until the wait of a record is parked past its deadline, and is set then, or has answered.
@@ -201,17 +201,22 @@ function threadWaited(waits Count, deadline Count, answer Count)
 	countTold(waits, offset: threadAnsweredOffset)
 end 'threadWaited'
 
-// listed is how many waits for the starts are listed on a tracking. It reads the list without its lock, where the test has every
-// listed wait parked.
 function listed(tracking Count) returns Count
-	var count = 0 as Count
-	var at = __Raw.loadAcquire(tracking, offset: trackStartsWaitersOffset)
-	while at != 0 'waits'
-		count = __Raw.wrappingAdd(count, right: 1)
-		at = __Raw.loadAcquire(at, offset: startsWaiterNextOffset)
-	end 'waits'
+	lock(tracking, offset: trackHostLockOffset)
+	let count = listedLocked(tracking)
+	unlock(tracking, offset: trackHostLockOffset)
 	return count
 end 'listed'
+
+function listedLocked(tracking Count) returns Count
+	var count = 0 as Count
+	var at = __Raw.loadWord(tracking, offset: trackStartsWaitersOffset)
+	while at != 0 'waits'
+		count = __Raw.wrappingAdd(count, right: 1)
+		at = __Raw.loadWord(at, offset: startsWaiterNextOffset)
+	end 'waits'
+	return count
+end 'listedLocked'
 
 function say(text String)
 	write(standardOutputStream, text: text)

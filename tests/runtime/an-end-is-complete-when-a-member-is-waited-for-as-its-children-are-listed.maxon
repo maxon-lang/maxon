@@ -5,8 +5,8 @@
 // (testHoldChildrenOpened); at the second, which is that of the member, stopped by then, it kills the member and waits until the
 // runtime has waited for it, which takes it off the list of the children the program started (descendantReaped), then lets the end go.
 // The end answers the member, which it had stopped.
-// model-gap: processes
 // with: runtime/members
+// with: runtime/tracking
 // with: runtime/ends
 // with: runtime/looks
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
@@ -21,7 +21,6 @@ let childOpenedHold = 2 as Count
 
 function main() returns ExitCode
 	if servedAsMember() then return 0
-	let scheduler = schedulerOfThread()
 	let rendezvous = rendezvousOpen()
 	_ = spawnMember(memberLine, rendezvous: rendezvous)
 	let child = heldMember(rendezvous, line: memberLine, step: "the detached member")
@@ -32,7 +31,7 @@ function main() returns ExitCode
 		holds = __Raw.wrappingAdd(holds, right: 1)
 		if holds == childOpenedHold 'childOpened'
 			_ = signalProcess(memberPid(child), signal: linuxSigkill)
-			watchUntil(__Raw.codeAddress("noneStarted"), argument: descendantTracking(scheduler))
+			awaitStarted(0)
 			reaped = hasLeftTable(memberPid(child))
 		end 'childOpened'
 		letHeldGo()
@@ -46,8 +45,3 @@ function main() returns ExitCode
 	rendezvousClose(rendezvous)
 	return 0
 end 'main'
-
-// noneStarted is whether the runtime has waited for every child that the program started.
-function noneStarted(tracking Count) returns Count
-	return set if __Raw.loadAcquire(tracking, offset: trackHostCountOffset) == 0 else unset
-end 'noneStarted'

@@ -1,10 +1,12 @@
 extension Machine
-	function startExit(mutates self, status Count)
+	function startExit(mutates self, status Count, outsideGroup bool = false)
 		let slot = processAt as ElementIndex
 		if slot >= system.children.count() then panic("model: exit of an unknown process")
 		if system.children.get(slot).step != ExitStep.running then return
 		system.children.get(slot).status = status
+		system.children.get(slot).endedByOutsideGroupSignal = outsideGroup
 		system.children.get(slot).step = ExitStep.stopping
+		system.children.get(slot).jobNotice = Option.none
 		if threadAt(thread, slots: system.threads, current: current, index: process.main).live() then system.children.get(slot).leaderStatus = status
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
@@ -12,6 +14,7 @@ extension Machine
 			if peer.process != processAt or not peer.live() then continue 'threads'
 			if peer.waits() then self.signalWakes(index)
 			var departing = self.takeThread(index)
+			departing.jobStopped = false
 			departing.resume = Resume.ask
 			self.putThread(index, given: departing)
 		end 'threads'
@@ -25,7 +28,7 @@ extension Machine
 	end 'exitsThread'
 
 	function exitStep(mutates self, step ExitStep)
-		if processAt == firstProcess 'fatal'
+		if processAt == firstProcess and not rootEnd.isSome() 'fatal'
 			self.signalled(table.itemAt(system.children, at: firstProcess as Count).status and waitSignalMask)
 			return
 		end 'fatal'
@@ -45,7 +48,10 @@ extension Machine
 			return
 		end 'peer'
 		process.execPending = Option.none
+		let cpu = self.processCpu(processAt)
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing exit process")).exitCpu = cpu
 		self.releaseAddressSpace()
+		system.tree.setsImage(process.id, entry: Option.none)
 		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing exit process")).step = ExitStep.memoryReleased
 	end 'exitMemory'
 
@@ -54,9 +60,45 @@ extension Machine
 		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing exit process")).step = ExitStep.filesClosed
 	end 'exitFiles'
 
+	// A run still owns its descendants through a dead intermediate, but only a live subreaper can adopt.
+	function ancestorReaper(index ProcessIndex, adopting bool) returns Option with Count
+		var cursor = index
+		while cursor != firstProcess 'parents'
+			cursor = table.itemAt(system.children, at: cursor as Count).parent
+			let ancestor = table.itemAt(system.children, at: cursor as Count)
+			if adopting 'orphan'
+				if ancestor.subreaper and ancestor.state == ChildState.live and ancestor.step == ExitStep.running then return Option.some(ancestor.id)
+			end 'orphan' else if ancestor.servesRun 'run'
+				return Option.some(ancestor.id)
+			end 'run'
+		end 'parents'
+		return Option.none
+	end 'ancestorReaper'
+
 	function notifyParent(mutates self)
 		let child = processAt
+		for at in 1 upto system.children.count() 'orphans'
+			let orphan = table.itemAt(system.children, at: at)
+			if orphan.parent != child or orphan.state == ChildState.reaped then continue 'orphans'
+			let adopter = self.ancestorReaper(child, adopting: true)
+			if adopter.isSome() 'adoption'
+				let id = orphan.id
+				let parent = table.itemAt(system.children, at: child as Count)
+				let kind = "subreaper" if parent.subreaper else "process"
+				let role = "subreaper" if orphan.subreaper else "process"
+				let detail = "{role} {id} by subreaper {adopter.unwrap()} on exit of {kind} {parent.id}"
+				self.gap(GapKind.processes, what: "adoption of {detail}")
+				return
+			end 'adoption'
+			if orphan.state == ChildState.zombie then self.reapOutside(processIndexOf(at))
+		end 'orphans'
 		let parent = table.itemAt(system.children, at: child as Count).parent
+		if child == firstProcess or table.itemAt(system.children, at: parent as Count).state != ChildState.live 'adopted'
+			self.reapOutside(child)
+			self.exitsThread()
+			self.checkShutdown()
+			return
+		end 'adopted'
 		let signal = target.linuxSignalNumber("SIGCHLD")
 		self.entersProcess(parent)
 		let action = process.action(signal)
@@ -66,15 +108,20 @@ extension Machine
 		self.wakeChildWaiters(child)
 		if reap then self.forgetProcessName(table.itemAt(system.children, at: child as Count).id)
 		if not ignored 'notify'
-			let to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
-			let ended = table.itemAt(system.children, at: child as Count)
 			// do_notify_parent reads the leader's exit_code even when wait_task_zombie reports the group's.
-			let cause = SignalCause.child(ended.id, status: ended.leaderStatus)
-			if self.posted(to, checked: process.main, signal: signal, cause: cause, ofProcess: true) then panic("model: SIGCHLD ends its recipient")
+			self.signalParent(child, status: table.itemAt(system.children, at: child as Count).leaderStatus)
 		end 'notify'
 		self.waitersMoved()
 		self.dueMoved()
 		self.entersProcess(child)
 		self.exitsThread()
+		self.checkShutdown()
 	end 'notifyParent'
+
+	function signalParent(mutates self, child ProcessIndex, status Count)
+		let signal = target.linuxSignalNumber("SIGCHLD")
+		let to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
+		let cause = SignalCause.child(table.itemAt(system.children, at: child as Count).id, status: status)
+		if self.posted(to, checked: process.main, signal: signal, cause: cause, ofProcess: true) then panic("model: SIGCHLD ends its recipient")
+	end 'signalParent'
 end 'Machine'

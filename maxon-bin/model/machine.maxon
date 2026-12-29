@@ -127,6 +127,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var switchPoints as Count
 	var schedule as ScheduleFold
 	var ending as Ending
+	var rootEnd = Ending.none
+	var returnedFromMain = false
 	var retired as Count
 	var limit as Count
 	var layouts as FrameLayouts
@@ -373,13 +375,13 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return thread.pc
 	end 'stoppedIr'
 
-	function signalled(mutates self, signal Count)
+	function signalled(mutates self, signal Count, outsideGroup bool = false)
 		if processAt != firstProcess 'child'
-			self.startExit(signal)
+			self.startExit(signal, outsideGroup: outsideGroup)
 			return
 		end 'child'
 		let symbol = self.placeName()
-		self.finish(ModelEnd.signal(signal, symbol: symbol))
+		self.endRoot(ModelEnd.signal(signal, symbol: symbol), status: signal)
 	end 'signalled'
 
 	function exited(mutates self, code Count)
@@ -387,7 +389,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			self.startExit((code and exitStatusMask) shl waitExitShift)
 			return
 		end 'child'
-		self.finish(ModelEnd.exited(code))
+		self.endRoot(ModelEnd.exited(code), status: (code and exitStatusMask) shl waitExitShift)
 	end 'exited'
 
 	// load and store are a load and a store of the program: a fault raises its signal, and a load that faults gives 0, which
@@ -552,6 +554,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'probe'
 		// The step that passed the limit makes no call: a wait begun in it would leave the thread at a place that nothing says (standStill).
 		if self.ended() then return Option.none
+		// An intrinsic can make several system calls in one step of the clock.
+		if thread.lastKernelStep != thread.steps 'kernel'
+			thread.kernelSteps = table.successor(thread.kernelSteps)
+			thread.lastKernelStep = thread.steps
+		end 'kernel'
 		memory.races.enters(callDoor(number))
 		let answer = self.kernelAnswer(number, args: args)
 		memory.races.enters(ownDoor)

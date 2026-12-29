@@ -13,7 +13,11 @@ extension Memory
 		copy.mapped = mapped.clone()
 		copy.owners = owners
 		copy.stackLow = stackLow
+		copy.resident = resident
 		copy.stackStart = stackStart
+		copy.argsStart = argsStart
+		copy.argsEnd = argsEnd
+		copy.envEnd = envEnd
 		copy.views.list = views.list.clone()
 		for name in self.viewsIn(0, length: userSpaceEnd) 'views'
 			let view = copy.views.view(name)
@@ -42,8 +46,14 @@ extension Memory
 		slots = table.IntMap.new()
 		mapped = Spans.new()
 		owners = 0
+		resident = 0
+		residentHigh = 0
+		virtualHigh = 0
 		stackLow = highestAddress
 		stackStart = 0
+		argsStart = 0
+		argsEnd = 0
+		envEnd = 0
 		views.list.clear()
 		cacheHolds = false
 		races.forgetDiscards(0, length: userSpaceEnd)
@@ -109,6 +119,7 @@ extension Machine
 		let space = self.childSpace(vfork)
 		let fds = process.fds.inherited(system.files)
 		system.tree.runs(process.image)
+		system.tree.setsImage(pid, entry: Option.some(process.image))
 		system.tree.holds(process.working)
 		var made = Process.make(pid, main: index, memory: space, fds: fds, image: process.image, working: process.working)
 		made.hasOwnRuntime = false
@@ -152,6 +163,9 @@ extension Machine
 	end 'releaseFrames'
 
 	function releaseAddressSpace(mutates self)
+		// Linux keeps the peak of the old image across exec as well as at the final exit.
+		let peak = memory.peakResidentPages()
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing process at release")).usage.saw(peak)
 		self.framesDropped(process.parked.heldBytes())
 		process.parked = ParkedTable.new()
 		process.stops = StopsOwed.none()
@@ -161,14 +175,7 @@ extension Machine
 	end 'releaseAddressSpace'
 
 	function closeProcessFiles(mutates self, onExec bool)
-		for fd in 0 upto process.fds.slots.count() 'numbers'
-			var entry as Descriptor
-			match consumes process.fds.at(fd) 'slot'
-				none then continue 'numbers'
-				some(descriptor) then entry = descriptor
-			end 'slot'
-			if not onExec or entry.closeOnExec then _ = self.closed(fd, file: entry.file)
-		end 'numbers'
+		self.closeDescriptors(0, past: process.fds.slots.count(), why: CloseReason.exec if onExec else CloseReason.processExit)
 		if not onExec 'exit'
 			self.leaves(system.tree.programEnded(process.image))
 			self.leaves(system.tree.letsGo(process.working))

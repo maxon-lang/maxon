@@ -1,0 +1,86 @@
+extension Machine
+	function endRoot(mutates self, consumes how ModelEnd, status Count)
+		if system.children.count() == 1 'alone'
+			self.finish(how)
+			return
+		end 'alone'
+		if returnedFromMain 'normal'
+			let leak = self.parentLeak()
+			if leak.isSome() 'left'
+				self.found(interp.Oracle.leftBehind, what: leak.unwrap())
+				return
+			end 'left'
+		end 'normal'
+		// The Linux reaper watches its program's pidfd even after the program has released the run.
+		rootEnd = Ending.some(how)
+		if self.shutdownPending() 'cleanup'
+			self.startExit(status)
+		end 'cleanup' else 'done'
+			self.checkShutdown()
+		end 'done'
+	end 'endRoot'
+
+	function parentLeak(mutates self) returns Option with String
+		for at in 1 upto system.children.count() 'children'
+			let index = processIndexOf(at)
+			let child = table.itemAt(system.children, at: at)
+			if child.parent != firstProcess then continue 'children'
+			let id = child.id
+			let state = child.state
+			let released = child.released
+			let session = child.sid == id and child.pgid == id
+			let external = child.endedByOutsideGroupSignal
+			let held = self.parentHoldsChild(index)
+			if held.isSome() then return Option.some("process {id} still held by its parent through {held.unwrap()}")
+			if state == ChildState.reaped or external then continue 'children'
+			if not released then return Option.some("process {id} is {state.name} at return from main")
+			if not session then return Option.some("released process {id} did not leave the program's group and session")
+		end 'children'
+		return Option.none
+	end 'parentLeak'
+
+	function shutdownPending() returns bool
+		let root = table.itemAt(system.children, at: firstProcess as Count)
+		if root.state == ChildState.live and root.step != ExitStep.running then return true
+		for child in system.children 'children'
+			if child.state != ChildState.live then continue 'children'
+			if child.servesRun or child.endedByOutsideGroupSignal then return true
+		end 'children'
+		return false
+	end 'shutdownPending'
+
+	function reapOutside(mutates self, index ProcessIndex)
+		let id = table.itemAt(system.children, at: index as Count).id
+		(try system.children.get(index as ElementIndex) otherwise panic("model: an unknown orphan")).state = ChildState.reaped
+		self.pidfdsChanged(index)
+		self.forgetProcessName(id)
+		self.waitersMoved()
+		self.dueMoved()
+	end 'reapOutside'
+
+	function checkShutdown(mutates self)
+		if not rootEnd.isSome() or self.shutdownPending() then return
+		let how = exchange(rootEnd, value: Ending.none).unwrap()
+		let leak = self.remainingChild()
+		if leak.isSome() 'left'
+			self.found(interp.Oracle.leftBehind, what: leak.unwrap())
+			return
+		end 'left'
+		self.finish(how)
+	end 'checkShutdown'
+
+	function remainingChild() returns Option with String
+		for at in 1 upto system.children.count() 'children'
+			let child = table.itemAt(system.children, at: at)
+			if child.state == ChildState.reaped 'collected'
+				let resource = self.childResourceLeft(processIndexOf(at))
+				if resource.isSome() then return Option.some("process {child.id} left {resource.unwrap()}")
+				continue 'children'
+			end 'collected'
+			if child.endedByOutsideGroupSignal then continue 'children'
+			let reaper = self.ancestorReaper(processIndexOf(at), adopting: false)
+			if reaper.isSome() then return Option.some("run of reaper {reaper.unwrap()} left process {child.id} {child.state.name}")
+		end 'children'
+		return self.sharedPageLeft()
+	end 'remainingChild'
+end 'Machine'

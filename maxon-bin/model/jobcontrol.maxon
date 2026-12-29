@@ -1,0 +1,79 @@
+let continuedStatus = 0xffff as Count
+
+extension ModelThread
+	function wantsSignal(signal Count, bit Count) returns bool
+		if not self.live() or (sigmask and bit) != 0 then return false
+		return not jobStopped or signal == target.linuxSignalNumber("SIGKILL") or signal == target.linuxSignalNumber("SIGCONT")
+	end 'wantsSignal'
+end 'ModelThread'
+
+extension Machine
+	// Linux prepare_signal resumes a group even when SIGCONT is blocked or ignored. A stop waits for delivery.
+	function prepareJobSignal(mutates self, signal Count)
+		let resume = signal == target.linuxSignalNumber("SIGCONT")
+		if not resume and kernelDefaultOf(signal) != target.SignalDefault.stops then return
+		let cancel = pendingBit(target.linuxSignalNumber("SIGCONT")) if not resume else pendingBit(target.linuxSignalNumber("SIGSTOP")) or pendingBit(target.linuxSignalNumber("SIGTSTP")) or pendingBit(target.linuxSignalNumber("SIGTTIN")) or pendingBit(target.linuxSignalNumber("SIGTTOU"))
+		process.sharedPending = process.sharedPending and not cancel
+		var resumed = false
+		for at in 0 upto system.threads.count() 'threads'
+			let index = placeOf(at)
+			let t = threadAt(thread, slots: system.threads, current: current, index: index)
+			if t.process != processAt or not t.live() then continue 'threads'
+			var peer = self.takeThread(index)
+			if resume and peer.jobStopped 'resume'
+				resumed = true
+				peer.jobStopped = false
+			end 'resume'
+			for number in 1 upto signalSlots 'numbers'
+				let bit = pendingBit(number)
+				if (bit and cancel) == 0 then continue 'numbers'
+				_ = process.causes.remove(number)
+				_ = peer.causes.remove(number)
+			end 'numbers'
+			peer.pending = peer.pending and not cancel
+			peer.forProcess = peer.forProcess and not cancel
+			peer.keeps = peer.keeps and not cancel
+			self.putThread(index, given: peer)
+		end 'threads'
+		for at in 0 upto process.timers.count() 'timers'
+			let timer = process.timers.timer(at)
+			if not timer.queued or (pendingBit(timer.signal) and cancel) == 0 then continue 'timers'
+			let id = timer.id
+			let to = timer.target
+			(try process.timers.list.get(at as ElementIndex) otherwise panic("model: a missing timer")).queued = false
+			self.unqueue(to, id: id)
+		end 'timers'
+		if resumed then self.jobChanged(continuedStatus)
+	end 'prepareJobSignal'
+
+	function stopped(mutates self, signal Count)
+		if signal != target.linuxSignalNumber("SIGSTOP") 'terminal'
+			self.gap(GapKind.processes, what: "a terminal stop of a possibly orphaned group by signal {signal}")
+			return
+		end 'terminal'
+		self.stopRunning()
+		for index in liveInProcess(thread, slots: system.threads, current: current) 'threads'
+			var peer = self.takeThread(index)
+			peer.jobStopped = true
+			let interrupt = peer.waits() and not peer.waitCopy().on.isVfork()
+			let files = peer.signalBreaks() if interrupt else NumberedFiles.create(0)
+			self.putThread(index, given: peer)
+			self.released(files, by: index)
+		end 'threads'
+		let code = try signal shl waitExitShift otherwise panic("model: stop signal outside wait status")
+		self.jobChanged(code or waitSignalMask)
+	end 'stopped'
+
+	function jobChanged(mutates self, status Count)
+		let child = processAt
+		let parent = table.itemAt(system.children, at: child as Count).parent
+		self.dueMoved()
+		if child == firstProcess or table.itemAt(system.children, at: parent as Count).state != ChildState.live then return
+		(try system.children.get(child as ElementIndex) otherwise panic("model: a missing job")).jobNotice = Option.some(status)
+		self.entersProcess(parent)
+		self.wakeChildWaiters(child)
+		let action = process.action(target.linuxSignalNumber("SIGCHLD"))
+		if action.handler != linuxSigIgnore and not action.has(linuxSaNocldstop) then self.signalParent(child, status: status)
+		self.entersProcess(child)
+	end 'jobChanged'
+end 'Machine'

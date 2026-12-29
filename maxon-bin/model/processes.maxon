@@ -1,6 +1,11 @@
 let legacyWaitBit = 1 as Count
 
+let detachedSymbol = "runtime::noteDetached"
+
 let reusePidBit = 2 as Count
+
+// The program starts in its own group under an external session leader.
+let initialSession = firstProcessId - 1
 
 enum ChildState
 	live
@@ -26,6 +31,14 @@ end 'processIndexOf'
 // A pid can be assigned again while a pidfd or a wait still names this entry.
 type Child
 	var id as Count
+	var pgid as Count
+	var sid as Count
+	var subreaper as bool
+	var execed as bool
+	var endedByOutsideGroupSignal = false
+	var released = false
+	var servesRun = false
+	var resources = ChildResources.none()
 	var main as ThreadIndex
 	var parent as ProcessIndex
 	var creator as ThreadIndex
@@ -34,15 +47,64 @@ type Child
 	var step as ExitStep
 	var status as Count
 	var leaderStatus as Count
+	var jobNotice = Option.none as Option with Count
+	// A zombie's stat still reports just its waited children. RUSAGE_BOTH adds the process itself at wait.
+	var exitCpu = ProcessCpu.of(0, kernel: 0)
+	var usage = ResourceUsage.empty()
 	var pidfds as ObjectIndexes
 	var assigned as Option with Count
 
 	static function make(id Count, parent ProcessIndex, main ThreadIndex, creator ThreadIndex, vfork bool) returns Child
-		return Child{id: id, main: main, parent: parent, creator: creator, vfork: vfork, state: ChildState.live, step: ExitStep.running, status: 0, leaderStatus: 0, pidfds: ObjectIndexes.create(0), assigned: Option.none}
+		return Child{id: id, pgid: firstProcessId, sid: initialSession, subreaper: false, execed: false, main: main, parent: parent, creator: creator, vfork: vfork, state: ChildState.live, step: ExitStep.running, status: 0, leaderStatus: 0, pidfds: ObjectIndexes.create(0), assigned: Option.none}
 	end 'make'
 end 'Child'
 
+extension System
+	function addChild(mutates self, consumes child Child)
+		childOrder.push(processIndexOf(children.count()))
+		children.push(child)
+	end 'addChild'
+
+	// Linux kernel/exit.c forget_original_parent splices the departing thread's list onto the survivor's tail.
+	function passChildren(mutates self, parent ProcessIndex, from ThreadIndex, toThread ThreadIndex)
+		var kept = ProcessIndexes.create(0)
+		var moved = ProcessIndexes.create(0)
+		for index in childOrder 'siblings'
+			let child = table.itemAt(children, at: index as Count)
+			if child.parent != parent or child.creator != from or child.state == ChildState.reaped 'stays'
+				kept.push(index)
+				continue 'siblings'
+			end 'stays'
+			moved.push(index)
+			let at = index as ElementIndex
+			if at >= children.count() then panic("model: missing adopted child")
+			children.get(at).creator = toThread
+			// A vfork completion can resume only the original caller.
+			children.get(at).vfork = false
+		end 'siblings'
+		if moved.isEmpty() then return
+		kept.append(moved)
+		childOrder = kept
+	end 'passChildren'
+end 'System'
+
 extension Machine
+	function noteRelease(mutates self, pid Count)
+		let found = self.childById(pid)
+		if not found.isSome() then return
+		let slot = found.unwrap() as ElementIndex
+		if slot >= system.children.count() then panic("model: release of an unknown child")
+		if system.children.get(slot).parent == processAt then system.children.get(slot).released = true
+	end 'noteRelease'
+
+	function noteImage(mutates self, args Texts)
+		if args.count() < 2 then return
+		let marker = table.itemAt(args, at: 1)
+		if marker.isEmpty() or marker.byteAt(0) != 1 or marker.sliceBytes(1, endPos: marker.byteLength()) != "maxon-reaper" then return
+		self.noteRelay(args)
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: a missing caller of execve")).servesRun = true
+	end 'noteImage'
+
 	function childById(id Count) returns Option with ProcessIndex
 		for (at, child) in system.children.enumerated() 'children'
 			if child.id == id and child.state != ChildState.reaped then return Option.some(processIndexOf(at as Count))
@@ -50,10 +112,30 @@ extension Machine
 		return Option.none
 	end 'childById'
 
+	function taskById(id Count) returns Option with ThreadIndex
+		for at in 0 upto system.threads.count() 'threads'
+			let index = placeOf(at)
+			let t = threadAt(thread, slots: system.threads, current: current, index: index)
+			if t.tid != id then continue 'threads'
+			let child = table.itemAt(system.children, at: t.process as Count)
+			if child.state != ChildState.reaped and (t.live() or index == child.main) then return Option.some(index)
+		end 'threads'
+		return Option.none
+	end 'taskById'
+
+	// A reaped leader's number remains allocated while a member still names the group or session.
+	function pidHeld(id Count) returns bool
+		for child in system.children 'children'
+			if child.state == ChildState.reaped then continue 'children'
+			if child.id == id or child.pgid == id or child.sid == id then return true
+		end 'children'
+		return false
+	end 'pidHeld'
+
 	function childId(main ThreadIndex) returns Count
 		if system.reusePids 'reuse'
 			for child in system.children 'children'
-				if child.state == ChildState.reaped and not self.childById(child.id).isSome() then return child.id
+				if child.state == ChildState.reaped and not self.pidHeld(child.id) then return child.id
 			end 'children'
 		end 'reuse'
 		return idOfThread(main)
@@ -63,8 +145,11 @@ extension Machine
 		let id = self.childId(main)
 		system.tree.namesProcess(id)
 		var child = Child.make(id, parent: processAt, main: main, creator: current, vfork: vfork)
+		let parent = table.itemAt(system.children, at: processAt as Count)
+		child.pgid = parent.pgid
+		child.sid = parent.sid
 		if memory.races.watching then child.assigned = Option.some(memory.races.stamp)
-		system.children.push(child)
+		system.addChild(child)
 		return id
 	end 'registerChild'
 

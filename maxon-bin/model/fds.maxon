@@ -9,6 +9,12 @@ let intArgumentMask = 0xffffffff as Count
 
 let intSignBit = 0x80000000 as Count
 
+enum CloseReason
+	exec
+	processExit
+	range
+end 'CloseReason'
+
 let nanosPerMilli = 1000000 as Count
 
 // accessModeMask are the bits of an open's flags that hold its access mode (O_ACCMODE).
@@ -345,6 +351,36 @@ extension Machine
 			file(at) gives self.closed(fd, file: at)
 		end 'fd'
 	end 'closeCall'
+
+	function closeRangeCall(mutates self, args Words) returns SyscallOutcome
+		let first = argumentAt(args, at: 0) and intArgumentMask
+		let last = argumentAt(args, at: 1) and intArgumentMask
+		let flags = argumentAt(args, at: 2) and intArgumentMask
+		if first > last then return failure(linuxEinval)
+		if flags != 0 then return gapOf(GapKind.files, what: "close_range flags {flags}")
+		self.looksAtFiles()
+		let past = smaller(process.fds.slots.count(), b: table.successor(last))
+		if first < past then self.closeDescriptors(first, past: past, why: CloseReason.range)
+		return SyscallOutcome.returned(0)
+	end 'closeRangeCall'
+
+	function closeDescriptors(mutates self, first Count, past Count, why CloseReason)
+		for fd in first upto past 'numbers'
+			var entry as Descriptor
+			match consumes process.fds.at(fd) 'slot'
+				none then continue 'numbers'
+				some(descriptor) then entry = descriptor
+			end 'slot'
+			let closes = match why 'reason'
+				exec gives entry.closeOnExec
+				processExit or
+				range gives true
+			end 'reason'
+			if not closes then continue 'numbers'
+			if why == CloseReason.range then memory.races.numberUsed(processAt, number: fd, closes: true)
+			_ = self.closed(fd, file: entry.file)
+		end 'numbers'
+	end 'closeDescriptors'
 
 	function closed(mutates self, fd Count, file OpenFileIndex) returns SyscallOutcome
 		process.fds.free(fd)

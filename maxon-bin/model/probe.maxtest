@@ -115,30 +115,179 @@ test 'each code below the first judgement is a skip with a reason of its own'
 	Expect.equal(reasons.count(), expected: Skip.allCases.count())
 end 'each code below the first judgement is a skip with a reason of its own'
 
+test 'a probe leaves a process signal pending for the program to take'
+	var m = newRig()
+	let signal = target.linuxSignalNumber("SIGCHLD")
+	m.thread.sigmask = pendingBit(signal)
+	try expectDone(m, number: linuxSysKill, args: [firstProcessId, signal] as Words, expected: 0)
+	Expect.equal(m.process.sharedPending, expected: pendingBit(signal))
+	m.memory.mapProbeStack()
+	let stack = ProbeStack.made(m, context: 0)
+	let program = exchange(m.thread, value: stack.caller(m.processAt, entry: 0, argument: 0))
+	Expect.isFalse(m.signalDue())
+	Expect.isFalse(m.taken().isSome())
+	m.thread = program
+	m.thread.sigmask = 0
+	Expect.isTrue(m.signalDue())
+	Expect.equal(m.taken().unwrap().signal, expected: signal)
+	Expect.equal(m.process.sharedPending, expected: 0)
+end 'a probe leaves a process signal pending for the program to take'
+
+function probeFutex() returns ThreadState
+	return ThreadState.blocked(Wait.make(WaitOn.futex(scratch), deadline: Deadline.none, restart: RestartRule.byAction))
+end 'probeFutex'
+
 test 'a child about to wake covers its vfork parent but shares none of the scheduler claims'
 	var m = newRig()
-	let other = 1 as ProcessIndex
-	let id = m.registerChild(1, vfork: true)
-	var child = Process.make(id, main: 1, memory: firstMemory, fds: FdTable.ofStreams(), image: rootEntry, working: rootEntry)
-	child.hasOwnRuntime = false
-	m.system.processes.push(ProcessSlot.some(child))
-	var sleeper = runner(id)
-	sleeper.process = other
+	let index = probeChild(m, vfork: true)
+	var sleeper = m.takeThread(index)
+	let other = sleeper.process
 	sleeper.locals = ThreadLocals.atFs(scratch)
 	m.storeWord(scratch, value: reportBuffer)
 	sleeper.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.never))
-	m.system.threads.push(sleeper)
+	m.putThread(index, given: sleeper)
 	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.vfork(other), deadline: Deadline.none, restart: RestartRule.never))
-	Expect.isFalse(m.runsWith(1, context: Option.some(reportBuffer)), message: "the parent read the child's thread-local slot")
+	Expect.isFalse(m.runsWith(index, context: Option.some(reportBuffer)), message: "the parent read the child's thread-local slot")
 	let local = m.waiters()
 	Expect.isFalse(local.sleeps or local.until, message: "the child's sleep counted as the parent's")
 	Expect.isTrue(local.canWakeFromOutside)
 	m.judge(Owed.nothingIfWaiting, waiters: local)
 	Expect.isFalse(m.ended(), message: "the child can release its parent")
 	Expect.equal(m.processAt, expected: firstProcess)
-	var blocked = m.takeThread(1)
-	blocked.state = ThreadState.blocked(Wait.make(WaitOn.futex(scratch), deadline: Deadline.none, restart: RestartRule.byAction))
-	m.putThread(1, given: blocked)
+	var blocked = m.takeThread(index)
+	blocked.state = probeFutex()
+	m.putThread(index, given: blocked)
 	Expect.isFalse(m.otherMayWake(), message: "the child awaits the parent it holds")
 	Expect.equal(m.processAt, expected: firstProcess)
 end 'a child about to wake covers its vfork parent but shares none of the scheduler claims'
+
+function probeChild(mutates m Machine, vfork bool = false) returns ThreadIndex
+	let index = placeOf(m.system.threads.count())
+	let id = m.registerChild(index, vfork: vfork)
+	let owner = m.childById(id)
+	let space = m.childSpace(vfork)
+	var child = Process.make(id, main: index, memory: space, fds: FdTable.ofStreams(), image: rootEntry, working: rootEntry)
+	child.hasOwnRuntime = false
+	m.system.processes.push(ProcessSlot.some(child))
+	m.addThread(runner(id), index: index, owner: owner)
+	return index
+end 'probeChild'
+
+function waitForInput(mutates m Machine, fd Count) throws TestFailure
+	let queue = newQueue(m)
+	try watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 1)
+	let waiting = waitOf(m.epollWaitCall([queue, reportBuffer, 8, noTimeout] as Words))
+	m.thread.state = ThreadState.blocked(waiting)
+end 'waitForInput'
+
+function enterPeer(mutates m Machine, fd Count)
+	let peer = m.process.fds.at(fd).unwrap()
+	m.process.fds.free(fd)
+	let child = probeChild(m)
+	m.switchTo(child)
+	m.process.fds.put(fd, descriptor: peer)
+end 'enterPeer'
+
+test 'a socket relay can wake through its child but an unrelated timer cannot'
+	var m = newRig()
+	let sockets = newSockets(m, kind: linuxSockSeqpacket)
+	try waitForInput(m, fd: sockets.reader)
+	let unrelated = probeChild(m)
+	m.switchTo(unrelated)
+	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.never))
+	m.switchTo(mainThread)
+	enterPeer(m, fd: sockets.writer)
+	let child = probeChild(m)
+	let selected = ChildWait.make(Option.none, options: 0)
+	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.child(selected), deadline: Deadline.none, restart: RestartRule.byAction))
+	m.switchTo(mainThread)
+	Expect.isTrue(m.otherMayWake())
+	let local = m.waiters()
+	m.judge(Owed.eventIfWaiting, waiters: local)
+	Expect.isFalse(m.ended(), message: "the relay's child can wake the queue")
+	m.switchTo(child)
+	let owner = m.processAt
+	m.thread.state = probeFutex()
+	m.switchTo(mainThread)
+	Expect.isFalse(m.otherMayWake())
+	m.judge(Owed.eventIfWaiting, waiters: local, progress: [firstProcess] as ProcessIndexes)
+	Expect.isFalse(m.ended(), message: "the monitor has work to take")
+	(try m.system.children.get(owner as ElementIndex) otherwise panic("missing relay child")).step = ExitStep.stopping
+	Expect.isTrue(m.otherMayWake())
+	Expect.equal(m.processAt, expected: firstProcess)
+	(try m.system.children.get(owner as ElementIndex) otherwise panic("missing relay child")).step = ExitStep.running
+	m.judge(Owed.eventIfWaiting, waiters: local)
+	Expect.contains(m.outcome().ending.text(), needle: "the hang oracle failed: the event queue waits without a deadline")
+end 'a socket relay can wake through its child but an unrelated timer cannot'
+
+test 'a TCP wait can end through work the monitor of its peer must take'
+	var m = newRig()
+	let talk = newTalk(m)
+	try waitForInput(m, fd: talk.client)
+	enterPeer(m, fd: talk.server)
+	let owner = m.processAt
+	m.thread.state = probeFutex()
+	m.switchTo(mainThread)
+	Expect.isFalse(m.otherMayWake())
+	Expect.isTrue(m.otherMayWake([owner] as ProcessIndexes))
+end 'a TCP wait can end through work the monitor of its peer must take'
+
+test 'a child watching the parent pidfd can wake when the parent runs'
+	var m = newRig()
+	let child = probeChild(m)
+	m.switchTo(child)
+	let fd = callOn(m, number: linuxSysPidfdOpen, args: [firstProcessId, 0] as Words)
+	try waitForInput(m, fd: fd)
+	Expect.isTrue(m.otherMayWake())
+	Expect.equal(m.processAt, expected: m.thread.process)
+end 'a child watching the parent pidfd can wake when the parent runs'
+
+test 'a signalfd in the queue can wake when a sleeping child sends a user signal'
+	var m = signalRig()
+	let fd = newSignalfd(m, flags: linuxOpenNonblock)
+	let child = probeChild(m)
+	try waitForInput(m, fd: fd)
+	m.switchTo(child)
+	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.never))
+	m.switchTo(mainThread)
+	Expect.isTrue(m.otherMayWake())
+	let local = m.waiters()
+	m.judge(Owed.eventIfWaiting, waiters: local)
+	Expect.isFalse(m.ended())
+	m.switchTo(child)
+	_ = m.thread.waitEnded()
+	try killed(m)
+	m.switchTo(mainThread)
+	Expect.isTrue(m.thread.runnable())
+	Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+end 'a signalfd in the queue can wake when a sleeping child sends a user signal'
+
+test 'a signalfd for child exits alone cannot wake from a running parent'
+	var m = newRig()
+	let child = probeChild(m)
+	m.switchTo(child)
+	m.thread.sigmask = pendingBit(target.linuxSignalNumber("SIGCHLD"))
+	let fd = newSignalfd(m, flags: linuxOpenNonblock)
+	let object = m.system.files.objectOf(openOf(m, fd: fd))
+	m.system.files.signalsMasked(object, mask: m.thread.sigmask)
+	try waitForInput(m, fd: fd)
+	Expect.isFalse(m.otherMayWake())
+	m.system.files.signalsMasked(object, mask: m.thread.sigmask or askedSignals())
+	Expect.isTrue(m.otherMayWake())
+end 'a signalfd for child exits alone cannot wake from a running parent'
+
+test 'the same private futex address reaches a vfork child and excludes a fork child'
+	var m = newRig()
+	let separate = probeChild(m)
+	let shared = probeChild(m, vfork: true)
+	m.switchTo(separate)
+	m.thread.state = probeFutex()
+	Expect.isFalse(m.otherMayWake())
+	m.switchTo(shared)
+	m.thread.state = probeFutex()
+	Expect.isTrue(m.otherMayWake())
+	m.switchTo(mainThread)
+	let waiters = m.futexWaiters(scratch)
+	Expect.equal(waiters.count(), expected: 1)
+	Expect.isTrue(waiters.contains(shared))
+end 'the same private futex address reaches a vfork child and excludes a fork child'

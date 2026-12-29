@@ -1,15 +1,28 @@
 extension Machine
 	function killByNumber(mutates self, id Count, signal Count) returns SyscallOutcome
-		if id == 0 or (id and intSignBit) != 0 'group'
-			let selector = 0 if id == 0 else ir.wordOfBits(id or not intArgumentMask)
-			return gapOf(GapKind.processes, what: "kill of process group {selector}")
-		end 'group'
+		if id == intSignBit then return failure(linuxEsrch)
+		if id == intArgumentMask then return gapOf(GapKind.processes, what: "kill(-1) of every permitted process")
+		if id == 0 or (id and intSignBit) != 0 then return self.killGroup(id, signal: signal)
 		let found = self.childById(id)
 		if not found.isSome() then return failure(linuxEsrch)
-		let child = found.unwrap()
-		if signal != noSignal and target.signalNumbered(signal, linuxSystem: true).isSome() then self.checkRecipient(child)
-		return SyscallOutcome.returned(self.processSignal(child, signal: signal))
+		return SyscallOutcome.returned(self.processSignal(found.unwrap(), signal: signal, byNumber: true))
 	end 'killByNumber'
+
+	function killGroup(mutates self, selector Count, signal Count) returns SyscallOutcome
+		let own = table.itemAt(system.children, at: processAt as Count).pgid
+		let group = own if selector == 0 else ir.wrapSub(0, b: selector) and intArgumentMask
+		var result = errnoWord(linuxEsrch)
+		for at in 0 upto system.children.count() 'members'
+			let index = processIndexOf(at)
+			let member = table.itemAt(system.children, at: at as Count)
+			if index == processAt or member.pgid != group or member.state == ChildState.reaped then continue 'members'
+			let answer = self.processSignal(index, signal: signal, byNumber: selector != 0, outsideGroup: group != own)
+			if result != 0 then result = answer
+		end 'members'
+		// A fatal send to the caller can finish the search. Post to every other member first.
+		if group == own then return self.signalSelf(signal)
+		return SyscallOutcome.returned(result)
+	end 'killGroup'
 
 	function checkRecipient(mutates self, index ProcessIndex)
 		let child = table.itemAt(system.children, at: index as Count)
@@ -34,17 +47,22 @@ extension Machine
 		return false
 	end 'descendsFrom'
 
-	function processSignal(mutates self, targetProcess ProcessIndex, signal Count) returns Count
+	function processSignal(mutates self, targetProcess ProcessIndex, signal Count, byNumber bool = false, outsideGroup bool = false) returns Count
 		let state = table.itemAt(system.children, at: targetProcess as Count).state
 		if state == ChildState.reaped then return errnoWord(linuxEsrch)
 		if signal == noSignal then return 0
 		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return errnoWord(linuxEinval)
 		if state == ChildState.zombie then return 0
+		if byNumber 'numeric'
+			self.checkRecipient(targetProcess)
+			if self.ended() then return 0
+		end 'numeric'
 		let from = processAt
 		let sender = process.id
 		self.entersProcess(targetProcess)
 		let to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
-		if self.posted(to, checked: process.main, signal: signal, cause: SignalCause.sent(linuxSiUser, by: sender), ofProcess: true) then self.startExit(signal)
+		let cause = SignalCause.sent(linuxSiUser, by: sender, outsideGroup: outsideGroup)
+		if self.posted(to, checked: process.main, signal: signal, cause: cause, ofProcess: true) then self.startExit(signal, outsideGroup: outsideGroup)
 		self.entersProcess(from)
 		return 0
 	end 'processSignal'

@@ -86,6 +86,7 @@ extension Machine
 		system.tree.runs(image)
 		self.leaves(system.tree.programEnded(process.image))
 		process.image = image
+		system.tree.setsImage(process.id, entry: Option.some(image))
 		process.hasOwnRuntime = false
 		process.execPending = Option.some(pending)
 	end 'executeImage'
@@ -95,6 +96,11 @@ extension Machine
 		if self.switchesAt(SwitchPoint.syscall(linuxSysExecve)) then return
 		let pending = exchange(process.execPending, value: Option.none as Option with ExecImage).unwrap()
 		self.closeProcessFiles(true)
+		self.noteImage(pending.args)
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: a missing caller of execve")).execed = true
+		// The supplied name survives a symlink lookup even when the executable is the caller's own image.
+		let name = (try pending.path.split("/").last() otherwise panic("model: an exec path with no name")).clone()
+		thread.comm = name.sliceBytes(0, endPos: smaller(name.byteLength(), b: taskNameBytes)).clone()
 		for mutates action in process.actions 'signals'
 			let ignored = action.handler == linuxSigIgnore
 			action = SignalAction.unset()

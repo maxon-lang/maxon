@@ -1,0 +1,29 @@
+test 'a group still owns its number after the leader is reaped, until the last member leaves'
+	var m = newRig()
+	m.system.reusePids = true
+	let first = childInRig(m, id: 71)
+	let other = childInRig(m, id: 72)
+	expectDone(m, number: linuxSysSetpgid, args: [71, 0] as Words, expected: 0)
+	expectDone(m, number: linuxSysSetpgid, args: [72, 71] as Words, expected: 0)
+	zombieInRig(m, index: first, status: 0, leader: 0)
+	expectDone(m, number: linuxSysWait4, args: [71, 0, 0, 0] as Words, expected: 71)
+	expectErrno(m, number: linuxSysGetpgid, args: [71] as Words, errno: linuxEsrch)
+	expectDone(m, number: linuxSysGetpgid, args: [72] as Words, expected: 71)
+	Expect.equal(m.childId(3), expected: idOfThread(3))
+	expectDone(m, number: linuxSysSetpgid, args: [72, 0] as Words, expected: 0)
+	Expect.equal(m.childId(3), expected: 71)
+	(try m.system.children.get(other as ElementIndex) otherwise panic("missing second child")).execed = true
+	expectErrno(m, number: linuxSysSetpgid, args: [72, 0] as Words, errno: linuxEacces)
+end 'a group still owns its number after the leader is reaped, until the last member leaves'
+
+test 'the thread name stops before the terminating byte and only the parent remains a subreaper'
+	var m = newRig()
+	putBytes(m, address: scratch, text: "123456789abcdefX".toByteArray())
+	expectDone(m, number: linuxSysPrctl, args: [linuxPrSetName, scratch] as Words, expected: 0)
+	expectDone(m, number: linuxSysPrctl, args: [linuxPrSetChildSubreaper, 1] as Words, expected: 0)
+	let id = m.registerChild(worker, vfork: false)
+	let copy = m.clonedThread(id, pc: 0)
+	Expect.equal(copy.comm, expected: "123456789abcdef")
+	Expect.isTrue(table.itemAt(m.system.children, at: firstProcess as Count).subreaper)
+	Expect.isFalse(table.itemAt(m.system.children, at: m.childById(id).unwrap() as Count).subreaper)
+end 'the thread name stops before the terminating byte and only the parent remains a subreaper'

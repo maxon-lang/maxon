@@ -1,7 +1,7 @@
 function childInRig(mutates m Machine, id Count, creator ThreadIndex = mainThread, parent ProcessIndex = firstProcess) returns ProcessIndex
 	let index = processIndexOf(m.system.children.count())
 	m.system.tree.namesProcess(id)
-	m.system.children.push(Child.make(id, parent: parent, main: placeOf(index as Count), creator: creator, vfork: false))
+	m.system.addChild(Child.make(id, parent: parent, main: placeOf(index as Count), creator: creator, vfork: false))
 	return index
 end 'childInRig'
 
@@ -21,15 +21,59 @@ function expectWaitInfo(mutates m Machine, kind Count, id Count, options Count, 
 	try Expect.equal(load(m.memory, address: scratch + linuxSiginfoStatusOffset, width: ir.RawWidth.width32), expected: status)
 end 'expectWaitInfo'
 
-test 'a request for resource usage meets its gap before a live child parks either wait'
+function expectWaitStatus(mutates m Machine, pid Count, status Count, options Count = 0, usage Count = 0) throws TestFailure
+	try expectDone(m, number: linuxSysWait4, args: [pid, scratch, options, usage] as Words, expected: pid)
+	try Expect.equal(load(m.memory, address: scratch, width: ir.RawWidth.width32), expected: status)
+end 'expectWaitStatus'
+
+test 'a wait leaves usage alone until a child exits and collects it once even after repeated peeks'
 	var m = newRig()
-	_ = childInRig(m, id: 71)
-	let byPid = metGap(m, number: linuxSysWait4, args: [71, scratch, 0, scratch] as Words)
-	let byId = metGap(m, number: linuxSysWaitid, args: [linuxIdPid, 71, scratch, linuxWaitExited, scratch] as Words)
-	Expect.isTrue(byPid.kind == GapKind.processes and byId.kind == GapKind.processes)
-	Expect.equal(byPid.what, expected: "a wait with resource usage")
-	Expect.equal(byId.what, expected: byPid.what)
-end 'a request for resource usage meets its gap before a live child parks either wait'
+	let child = childInRig(m, id: 71)
+	let usage = scratch + linuxPageBytes
+	putWords(m, address: usage, words: [99] as Words)
+	expectDone(m, number: linuxSysWait4, args: [71, scratch, linuxWaitNoHang, usage] as Words, expected: 0)
+	expectDone(m, number: linuxSysWaitid, args: [linuxIdPid, 71, scratch, linuxWaitExited or linuxWaitNoHang, usage] as Words, expected: 0)
+	Expect.equal(storedWord(m, address: usage), expected: 99)
+	let cpu = ProcessCpu.of((nanosPerSecond + 2 * nanosPerMicro) / stepNanos, kernel: nanosPerMicro / stepNanos)
+	var measured = ResourceUsage.empty()
+	(try m.system.children.get(child as ElementIndex) otherwise panic("missing child")).exitCpu = cpu
+	measured.saw(3)
+	var descendant = ResourceUsage.empty()
+	descendant.userNanos = nanosPerMicro
+	descendant.kernelNanos = nanosPerSecond
+	descendant.maxPages = 2
+	measured.collect(descendant)
+	(try m.system.children.get(child as ElementIndex) otherwise panic("missing child")).usage = measured
+	zombieInRig(m, index: child, status: 0, leader: 0)
+	for _ in 0 upto 2 'peeks'
+		expectDone(m, number: linuxSysWaitid, args: [linuxIdPid, 71, scratch, linuxWaitExited or linuxWaitNoWait, usage] as Words, expected: 0)
+		Expect.equal(storedWord(m, address: usage + linuxRusageUserOffset), expected: 1)
+		Expect.equal(storedWord(m, address: usage + linuxRusageUserOffset + linuxTimevalMicrosOffset), expected: 2)
+		Expect.equal(storedWord(m, address: usage + linuxRusageSystemOffset), expected: 1)
+		Expect.equal(storedWord(m, address: usage + linuxRusageSystemOffset + linuxTimevalMicrosOffset), expected: 1)
+		Expect.equal(storedWord(m, address: usage + linuxRusageMaxRssOffset), expected: 3 * linuxPageBytes / linuxRusageMaxRssUnitBytes)
+		Expect.equal(table.itemAt(m.system.children, at: 0).usage.userNanos, expected: 0)
+	end 'peeks'
+	putWords(m, address: usage + linuxRusageMaxRssOffset, words: [99] as Words)
+	try expectWaitStatus(m, pid: 71, status: 0, usage: usage)
+	Expect.equal(storedWord(m, address: usage + linuxRusageMaxRssOffset), expected: 3 * linuxPageBytes / linuxRusageMaxRssUnitBytes)
+	let total = table.itemAt(m.system.children, at: 0).usage.clone()
+	Expect.equal(total.userNanos, expected: nanosPerSecond + 2 * nanosPerMicro)
+	Expect.equal(total.kernelNanos, expected: nanosPerSecond + nanosPerMicro)
+	Expect.equal(total.maxPages, expected: 3)
+end 'a wait leaves usage alone until a child exits and collects it once even after repeated peeks'
+
+test 'a bad usage pointer faults before waitid writes siginfo and after wait4 takes the child and writes status'
+	var m = newRig()
+	let index = childInRig(m, id: 71)
+	zombieInRig(m, index: index, status: 9, leader: 9)
+	putWords(m, address: scratch, words: [99] as Words)
+	expectErrno(m, number: linuxSysWaitid, args: [linuxIdPid, 71, scratch, linuxWaitExited or linuxWaitNoWait, userSpaceEnd] as Words, errno: linuxEfault)
+	Expect.equal(storedWord(m, address: scratch), expected: 99)
+	expectErrno(m, number: linuxSysWait4, args: [71, scratch, 0, userSpaceEnd] as Words, errno: linuxEfault)
+	Expect.equal(storedWord(m, address: scratch), expected: 9)
+	expectErrno(m, number: linuxSysWait4, args: [71, 0, linuxWaitNoHang, 0] as Words, errno: linuxEchild)
+end 'a bad usage pointer faults before waitid writes siginfo and after wait4 takes the child and writes status'
 
 test 'a peek reads the leader on Linux 5.15 and the group on 6.12 and a reap always takes the group'
 	for legacy in [false, true] 'versions'
@@ -52,8 +96,7 @@ test 'a peek reads the leader on Linux 5.15 and the group on 6.12 and a reap alw
 		for _ in 0 upto 2 'peeks'
 			expectWaitInfo(m, kind: linuxIdPidfd, id: fd, options: linuxWaitExited or linuxWaitNoWait, pid: 71, cause: linuxChildExited, status: 0 if legacy else 7)
 		end 'peeks'
-		expectDone(m, number: linuxSysWait4, args: [71, scratch, 0, 0] as Words, expected: 71)
-		Expect.equal(load(m.memory, address: scratch, width: ir.RawWidth.width32), expected: groupStatus)
+		try expectWaitStatus(m, pid: 71, status: groupStatus)
 		expectOne(m, queue: queue, data: 9)
 		Expect.equal(reportedEvents(m, at: 0), expected: pidfdReadable if legacy else pidfdReadable or linuxEpollHup)
 		_ = childInRig(m, id: 71)
@@ -73,7 +116,7 @@ test 'a wait by pidfd holds the child while another thread closes the descriptor
 	expectDone(m, number: linuxSysClose, args: [fd] as Words, expected: 0)
 	zombieInRig(m, index: index, status: 0, leader: 0)
 	Expect.isTrue(table.itemAt(m.system.threads, at: 1).runnable())
-	expectDone(m, number: linuxSysWait4, args: [81, scratch, 0, 0] as Words, expected: 81)
+	try expectWaitStatus(m, pid: 81, status: 0)
 	_ = childInRig(m, id: 81)
 	Expect.isTrue(m.retried(placeOf(1)))
 	expectGoneOn(m.system.threads, answer: errnoWord(linuxEchild))

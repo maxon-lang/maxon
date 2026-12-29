@@ -237,15 +237,15 @@ end 'FileSystem'
 union NodeBody
 	directory(at DirectoryIndex)
 	link(path String)
-	image(process Count)
-	ownProcess
+	image(process Count, entry Option with EntryIndex, ended bool)
+	ownProcess(ofThread bool)
 	fifo(pipe ObjectIndex)
 	device(which Device)
 	program(bytes Count)
 	systemProgram
 	regular(contents ContentsIndex)
 	fixed(text String)
-	own(file OwnFile)
+	own(file OwnFile, tid Count)
 	descriptor(link DescriptorLink)
 
 	function typeBits() returns Count
@@ -338,13 +338,12 @@ end 'Directory'
 
 typealias Directories = Array with Directory
 
-// Asker is the process that asks for a path, by its id, and the entry of the program that it runs.
 type Asker
 	var process as Count
-	var image as EntryIndex
+	var thread as Count
 
-	static function make(process Count, image EntryIndex) returns Asker
-		return Asker{process: process, image: image}
+	static function make(process Count, thread Count) returns Asker
+		return Asker{process: process, thread: thread}
 	end 'make'
 end 'Asker'
 
@@ -366,12 +365,6 @@ type Walk
 	function gap() returns SyscallOutcome
 		return gapOf(GapKind.files, what: "{callName(call.rawValue)} of {path}")
 	end 'gap'
-
-	// gapAt is the gap of a name that the system may have, which of a process's own says what the process is.
-	function gapAt(name String, isOfProcess bool) returns SyscallOutcome
-		if isOfProcess and stateNames.contains(name) then return gapOf(GapKind.processes, what: "{callName(call.rawValue)} of {path}")
-		return self.gap()
-	end 'gapAt'
 end 'Walk'
 
 // LastName is the last name of a path, with whether a slash is behind it. That of the root alone is empty.
@@ -484,9 +477,11 @@ type Tree
 	end 'namesSystemProgram'
 
 	function namesProcesses(mutates self)
-		let processes = self.names(rootEntry, name: processesName, node: self.directoryMade(FileSystem.processes, permissions: listedMode, owner: rootUserId, listing: Listing.partly))
-		_ = self.madeIn(processes, name: "self", body: NodeBody.ownProcess, permissions: everyonesMode, owner: rootUserId, now: realtimeEpochNanos)
+		let processes = self.names(rootEntry, name: processesName, node: self.directoryMade(FileSystem.processes, permissions: listedMode, owner: rootUserId, listing: Listing.ofProcesses))
+		_ = self.madeIn(processes, name: "self", body: NodeBody.ownProcess(false), permissions: everyonesMode, owner: rootUserId, now: realtimeEpochNanos)
+		_ = self.madeIn(processes, name: "thread-self", body: NodeBody.ownProcess(true), permissions: everyonesMode, owner: rootUserId, now: realtimeEpochNanos)
 		self.namesProcess(firstProcessId)
+		self.setsImage(firstProcessId, entry: Option.some(self.entryAt(programPath)))
 		var at = processes
 		for name in ["sys", "net", "core"] 'settings'
 			at = self.directoryIn(at, name: name, permissions: listedMode, owner: rootUserId, listing: Listing.partly)
@@ -540,24 +535,32 @@ type Tree
 	// namesProcess gives /proc the directory of a process, with that of its main thread.
 	function namesProcess(mutates self, process Count)
 		let own = self.directoryIn(self.entryAt("/{processesName}"), name: "{process}", permissions: listedMode, owner: modelUserId, listing: Listing.ofProcess)
-		_ = self.madeIn(own, name: "comm", body: NodeBody.fixed("{programName}\n"), permissions: readableMode, owner: modelUserId, now: realtimeEpochNanos)
-		_ = self.madeIn(own, name: "exe", body: NodeBody.image(process), permissions: everyonesMode, owner: modelUserId, now: realtimeEpochNanos)
-		_ = self.madeIn(own, name: "maps", body: NodeBody.own(OwnFile.maps), permissions: publicMode, owner: modelUserId, now: realtimeEpochNanos)
-		_ = self.madeIn(own, name: "statm", body: NodeBody.own(OwnFile.statm), permissions: publicMode, owner: modelUserId, now: realtimeEpochNanos)
+		self.namesTaskFiles(own, tid: process, whole: true)
+		_ = self.madeIn(own, name: "exe", body: NodeBody.image(process, entry: Option.none, ended: false), permissions: everyonesMode, owner: modelUserId, now: realtimeEpochNanos)
 		_ = self.directoryIn(own, name: "task", permissions: listedMode, owner: modelUserId, listing: Listing.ofThreads)
 		_ = self.directoryIn(own, name: "fd", permissions: ownListedMode, owner: modelUserId, listing: Listing.ofDescriptors)
 		self.namesThread(process, thread: process)
 		self.namesGroupLists(own)
 	end 'namesProcess'
 
-	// namesThread gives a process a thread more, and unnamesThread takes one that ended away.
 	function namesThread(mutates self, process Count, thread Count)
-		_ = self.directoryIn(self.entryAt("/{processesName}/{process}/task"), name: "{thread}", permissions: listedMode, owner: modelUserId, listing: Listing.ofThread)
+		let at = self.directoryIn(self.entryAt("/{processesName}/{process}/task"), name: "{thread}", permissions: listedMode, owner: modelUserId, listing: Listing.ofThread)
+		self.namesTaskFiles(at, tid: thread, whole: false)
 	end 'namesThread'
 
-	function unnamesThread(mutates self, process Count, thread Count, now Count)
-		_ = self.unnames(self.entryAt("/{processesName}/{process}/task/{thread}"), now: now)
-	end 'unnamesThread'
+	function setsImage(mutates self, process Count, consumes entry Option with EntryIndex)
+		let link = self.entryAt("/{processesName}/{process}/exe")
+		let ended = not entry.isSome()
+		self.bodied(self.entry(link).node, body: NodeBody.image(process, entry: entry, ended: ended))
+	end 'setsImage'
+
+	function namesTaskFiles(mutates self, at EntryIndex, tid Count, whole bool)
+		for file in OwnFile.allCases 'files'
+			if file == OwnFile.children and whole then continue 'files'
+			if file.localView() and not whole then continue 'files'
+			_ = self.madeIn(at, name: file.name, body: NodeBody.own(file, tid: tid), permissions: file.permissions(), owner: modelUserId, now: realtimeEpochNanos)
+		end 'files'
+	end 'namesTaskFiles'
 
 	// describes has /proc/self/fd of a process hold the links given, in their order, each the one that its number had there before.
 	function describes(mutates self, process Count, links DescriptorLinks)
@@ -912,7 +915,7 @@ type Tree
 	// An inherited open keeps its entry even when another process takes the same pid.
 	function foreignView(at EntryIndex, process Count) returns Option with SyscallOutcome
 		let usesCaller = match self.nodeAt(at).body 'body'
-			own gives true
+			own(file, _) gives file.localView()
 			directory gives self.directory(at).listing == Listing.ofDescriptors
 			link or
 			image or
@@ -942,10 +945,22 @@ type Tree
 			return Named.refused(refusal.unwrap()) if refusal.isSome() else Named.entry(at)
 		end 'found'
 		let directory = self.directory(walk.at)
-		if directory.listing.mayHave(name) and (not groupLists.isEmpty() or name != groupListName) then return Named.refused(walk.gapAt(name, isOfProcess: directory.listing.refusesNames()))
+		if directory.listing == Listing.ofProcesses and isTaskNumber(name) then return self.taskNamed(walk.at, name: name)
+		if directory.listing.mayHave(name) and (not groupLists.isEmpty() or name != groupListName) then return Named.refused(walk.gap())
 		if directory.listing.refusesNames() then return Named.refused(failure(linuxEnoent))
 		return Named.refused(failure(linuxEnametoolong)) if name.byteLength() > longestName else Named.missing
 	end 'named'
+
+	// proc_pid_lookup also accepts a tid at the root, though proc_pid_readdir lists only group leaders.
+	function taskNamed(root EntryIndex, name String) returns Named
+		for directory in self.directory(root).names 'processes'
+			if not self.isDirectory(directory) or self.directory(directory).listing != Listing.ofProcess then continue 'processes'
+			let threads = self.childOf(directory, name: "task").unwrap()
+			let task = self.childOf(threads, name: name)
+			if task.isSome() then return Named.entry(task.unwrap())
+		end 'processes'
+		return Named.refused(failure(linuxEnoent))
+	end 'taskNamed'
 
 	// follows goes the way of a link that the directory of a walk holds, and then on by what is after it.
 	function follows(mutates walk Walk, link EntryIndex, after String) returns Followed
@@ -960,7 +975,8 @@ type Tree
 
 	// followed goes the way of a link that says path: by that, but for the links of /proc, which lead to their file whatever they say.
 	function followed(mutates walk Walk, link EntryIndex, path String, after String) returns Followed
-		if self.isImage(link) then return Followed.entry(walk.asker.image)
+		let image = self.imageAt(link)
+		if image.isSome() then return Followed.entry(image.unwrap())
 		let descriptor = self.descriptorAt(link)
 		if not descriptor.isSome() then return goesBy(walk, path: path, after: after)
 		let entry = descriptor.unwrap().entry.clone()
@@ -970,9 +986,9 @@ type Tree
 		return Followed.refused(refusal.unwrap()) if refusal.isSome() else Followed.entry(at)
 	end 'followed'
 
-	function isImage(at EntryIndex) returns bool
+	function imageAt(at EntryIndex) returns Option with EntryIndex
 		return match self.nodeAt(at).body 'body'
-			image gives true
+			image(_, entry, _) gives entry.clone()
 			directory or
 			link or
 			ownProcess or
@@ -983,16 +999,16 @@ type Tree
 			regular or
 			fixed or
 			own or
-			descriptor gives false
+			descriptor gives Option.none
 		end 'body'
-	end 'isImage'
+	end 'imageAt'
 
 	// linkText is what a readlink of a file gives a process.
 	function linkText(at EntryIndex, asker Asker) returns LinkText
 		return match self.nodeAt(at).body 'body'
 			link(path) gives LinkText.text(path.clone())
-			image(process) gives LinkText.text(self.shownPath(asker.image)) if process == asker.process else LinkText.refused(gapOf(GapKind.processes, what: "the program of the process {process}"))
-			ownProcess gives LinkText.text("{asker.process}")
+			image(process, entry, ended) gives self.imageText(process, entry: entry, ended: ended)
+			ownProcess(ofThread) gives LinkText.text("{asker.process}/task/{asker.thread}") if ofThread else LinkText.text("{asker.process}")
 			descriptor(link) gives describedText(link)
 			directory or
 			fifo or
@@ -1004,6 +1020,12 @@ type Tree
 			own gives LinkText.noLink
 		end 'body'
 	end 'linkText'
+
+	function imageText(process Count, entry Option with EntryIndex, ended bool) returns LinkText
+		if ended then return LinkText.refused(failure(linuxEnoent))
+		if not entry.isSome() then return LinkText.refused(gapOf(GapKind.processes, what: "the image of process {process}"))
+		return LinkText.text(self.shownPath(entry.clone().unwrap()))
+	end 'imageText'
 
 	// shownPath is the path of an entry as the system shows it (d_path), which says so where its directory has the name no more.
 	function shownPath(at EntryIndex) returns String

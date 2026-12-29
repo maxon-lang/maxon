@@ -97,12 +97,29 @@ test 'a listing of threads goes on at the one that it had no room for, or past a
 	end 'threads'
 	let fd = openedToRead(m, path: "/proc/self/task")
 	Expect.equal(listedNames(m, fd: fd, bytes: 24 * 4), expected: " .>1 ..>2 4242>3 4243>4")
-	m.system.tree.unnamesThread(firstProcessId, thread: firstProcessId + 1, now: 0)
+	let first = entryAt(m, path: "/proc/{firstProcessId}/task/{firstProcessId + 1}")
+	m.forgetProcessEntry(first, now: 0)
 	Expect.equal(listedNames(m, fd: fd, bytes: 24), expected: " 4244>5", message: "one that was given has ended")
-	m.system.tree.unnamesThread(firstProcessId, thread: firstProcessId + 3, now: 0)
+	let third = entryAt(m, path: "/proc/{firstProcessId}/task/{firstProcessId + 3}")
+	m.forgetProcessEntry(third, now: 0)
 	Expect.equal(listedNames(m, fd: fd), expected: "", message: "the next has ended, and past as many as were given is the end")
 	Expect.equal(listingOf(m, path: "/proc/self/task"), expected: " .>1 ..>2 4242>3 4244>4 4246>5")
 end 'a listing of threads goes on at the one that it had no room for, or past as many as it gave where that has ended'
+
+test 'a proc listing resumes by pid when both the last and the next process have gone'
+	var m = newRig()
+	_ = childInRig(m, id: 10000)
+	let next = childInRig(m, id: 4244)
+	let last = childInRig(m, id: 4243)
+	let fd = openedToRead(m, path: "/proc")
+	let throughLast = 6 * 24 + 32 as Count
+	Expect.equal(listedNames(m, fd: fd, bytes: throughLast), expected: " .>1 ..>2 sys>256 self>257 thread-self>4500 4242>4501 4243>4502")
+	m.reapOutside(last)
+	m.reapOutside(next)
+	Expect.equal(listedNames(m, fd: fd), expected: " 10000>4194562")
+	_ = childInRig(m, id: 10001)
+	Expect.equal(listedNames(m, fd: fd), expected: "")
+end 'a proc listing resumes by pid when both the last and the next process have gone'
 
 test 'a listing of open files goes by their numbers, and its end is past the room of the table'
 	var m = newRig()

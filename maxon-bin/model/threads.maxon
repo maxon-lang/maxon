@@ -179,12 +179,15 @@ type ModelThread
 	var resume as Resume
 	var state as ThreadState
 	var tid as Count
+	var comm as String
+	var born as Count
 	var process as ProcessIndex
 	var locals as ThreadLocals
 	var lastError as Count
 	var suspendCount as Count
 	var suspendAt as Count
 	var suspended as bool
+	var jobStopped = false
 	var raisedPriority as bool
 	var windowsReserve as StackSpan
 	var stackGuarantee as Count
@@ -201,6 +204,8 @@ type ModelThread
 	var broken as BrokenWait
 	var raised as RaisedSignal
 	var steps as Count
+	var kernelSteps = 0 as Count
+	var lastKernelStep = 0 as Count
 	var sliceFrom as Count
 	var waitedSince as Count
 	var callPlace as Count
@@ -219,7 +224,7 @@ type ModelThread
 	var savedMask as SavedMask
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, comm: programName, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -229,7 +234,7 @@ type ModelThread
 	end 'vacant'
 
 	function runnable() returns bool
-		if suspended then return false
+		if suspended or jobStopped then return false
 		return match state 'state'
 			runnable gives not held
 			blocked(wait) gives not held and wait.sleep != Sleep.asleep
@@ -716,11 +721,19 @@ extension Machine
 	end 'selfEndsCome'
 
 	function threadEnded(mutates self)
+		if not system.childOrder.isEmpty() 'children'
+			for index in liveInProcess(thread, slots: system.threads, current: current) 'survivors'
+				if index == current then continue 'survivors'
+				system.passChildren(processAt, from: current, toThread: index)
+				break 'survivors'
+			end 'survivors'
+		end 'children'
 		process.sharedPending = process.sharedPending or thread.forProcess
 		thread.forProcess = 0
 		// The leader's directory stays until the process is reaped. Autoreap removes the whole tree before the last thread leaves.
 		if current != process.main and not linked.windows() and table.itemAt(system.children, at: processAt as Count).state != ChildState.reaped 'listed'
-			system.tree.unnamesThread(process.id, thread: thread.tid, now: self.nowOfFiles())
+			let at = system.tree.entryAt("/{processesName}/{process.id}/task/{thread.tid}")
+			self.forgetProcessEntry(at, now: self.nowOfFiles())
 		end 'listed'
 		thread.state = ThreadState.exited
 		self.stopRunning()
@@ -834,11 +847,13 @@ extension Machine
 		child.regs.setWord(syscallResult(), value: 0)
 		child.sigmask = thread.sigmask
 		child.nice = thread.nice
+		child.comm = thread.comm.clone()
 		return child
 	end 'clonedThread'
 
 	function addThread(mutates self, consumes child ModelThread, index ThreadIndex, consumes owner Option with ProcessIndex = Option.none)
 		var made = child
+		made.born = system.clock.elapsed
 		made.process = owner.unwrap() if owner.isSome() else processAt
 		system.threads.push(made)
 		memory.startRacer(index)
@@ -863,7 +878,7 @@ extension Machine
 		let asked = argumentAt(args, at: futexValueArg) and cIntMask
 		let most = 0 if asked >= cIntSignBit else asked
 		var woken = 0 as Count
-		for waiter in futexWaiters(thread, slots: system.threads, current: current, address: address) 'waiters'
+		for waiter in self.futexWaiters(address) 'waiters'
 			var t = self.takeThread(waiter)
 			_ = t.woken(0)
 			self.putThread(waiter, given: t)
@@ -1150,17 +1165,19 @@ function othersLive(running ModelThread, slots ThreadSlots, current ThreadIndex)
 	return false
 end 'othersLive'
 
-// futexWaiters are the places of the threads of the running one's process that wait on the futex word at an address, the first to begin
-// its wait first.
-function futexWaiters(running ModelThread, slots ThreadSlots, current ThreadIndex, address Count) returns ThreadIndexes
-	var waiters = ThreadIndexes.create(0)
-	for at in 0 upto slots.count() 'threads'
-		let index = placeOf(at)
-		let t = threadAt(running, slots: slots, current: current, index: index)
-		if t.process == running.process and t.waitsOnFutex(address) then addWaiter(waiters, running: running, slots: slots, current: current, index: index)
-	end 'threads'
-	return waiters
-end 'futexWaiters'
+extension Machine
+	// A private futex is keyed by address space, which a vfork child shares until exec or exit.
+	function futexWaiters(address Count) returns ThreadIndexes
+		var waiters = ThreadIndexes.create(0)
+		for at in 0 upto system.threads.count() 'threads'
+			let index = placeOf(at)
+			let t = threadAt(thread, slots: system.threads, current: current, index: index)
+			if not t.waitsOnFutex(address) or not self.sharesSpace(t.process) then continue 'threads'
+			addWaiter(waiters, running: thread, slots: system.threads, current: current, index: index)
+		end 'threads'
+		return waiters
+	end 'futexWaiters'
+end 'Machine'
 
 // remadeWaiters are the places of the threads that wait in a call that is made again, the first to begin its wait first; those of whom Linux
 // wakes the last first (Turn.newest) stand in one another's places for that.

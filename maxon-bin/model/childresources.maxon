@@ -1,0 +1,130 @@
+let relayArgument = 3 as Count
+
+type ChildResources
+	var relayPeer as Option with ObjectIndex
+	var observer as Option with NewFile
+
+	static function none() returns ChildResources
+		return ChildResources{relayPeer: Option.none, observer: Option.none}
+	end 'none'
+end 'ChildResources'
+
+extension Machine
+	// A relay can change numbers or close at either end before the parent releases the run.
+	function noteRelay(mutates self, args Texts)
+		if args.count() <= relayArgument then return
+		let fd = try Count.fromDigits(table.itemAt(args, at: relayArgument)) otherwise return
+		let descriptor = process.fds.at(fd)
+		if not descriptor.isSome() then return
+		let at = system.files.objectOf(descriptor.unwrap().file)
+		if system.files.object(at).kind() != ObjectKind.socket then return
+		let socket = try system.files.taken(at) as Socket otherwise panic("model: relay is no socket")
+		let peer = socket.peer
+		system.files.put(at, object: socket)
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing reaper")).resources.relayPeer = Option.some(peer)
+	end 'noteRelay'
+
+	function openingObserver(index ProcessIndex) returns bool
+		let child = table.itemAt(system.children, at: index as Count)
+		if not child.released or child.parent != processAt then return false
+		for place in thread.frames.innermost(u64.max) 'frames'
+			if self.isFunction(layouts.at(place).code, name: detachedSymbol) then return true
+		end 'frames'
+		return false
+	end 'openingObserver'
+
+	function stillWatching(mutates self, parent ProcessIndex, observer NewFile) returns bool
+		let slot = self.taskProcess(parent).fds.at(observer.number)
+		if not slot.isSome() then return false
+		let file = slot.unwrap().file
+		if system.files.objectOf(file) != observer.object then return false
+		for at in system.files.watchersOf(observer.object) 'watchers'
+			if not self.taskProcess(parent).fds.holdsAny([at] as ObjectIndexes, files: system.files) then continue 'watchers'
+			let queue = system.files.queueTaken(at).unwrap()
+			let registered = queue.indexOf(file, fd: observer.number).isSome()
+			system.files.put(at, object: queue)
+			if registered then return true
+		end 'watchers'
+		return false
+	end 'stillWatching'
+
+	function parentHoldsChild(mutates self, index ProcessIndex) returns Option with String
+		let parent = table.itemAt(system.children, at: index as Count).parent
+		let resources = table.itemAt(system.children, at: index as Count).resources.clone()
+		let watching = resources.observer.isSome() and self.stillWatching(parent, observer: resources.observer.clone().unwrap())
+		let child = table.itemAt(system.children, at: index as Count)
+		for (fd, slot) in self.taskProcess(parent).fds.slots.enumerated() 'numbers'
+			var at as ObjectIndex
+			match slot 'slot'
+				free or
+				reserved then continue 'numbers'
+				open(descriptor) then at = system.files.objectOf(descriptor.file)
+			end 'slot'
+			if resources.relayPeer.isSome() and resources.relayPeer.clone().unwrap() == at then return Option.some("relay fd {fd}")
+			if not child.pidfds.contains(at) then continue 'numbers'
+			if watching and resources.observer.clone().unwrap().number == fd then continue 'numbers'
+			return Option.some("pidfd {fd}")
+		end 'numbers'
+		return Option.none
+	end 'parentHoldsChild'
+
+	// A vfork child can leave an address space mapped for its other users.
+	function spaceUsersAfter(index ProcessIndex, space MemoryIndex) returns Count
+		var users = 0 as Count
+		for (at, child) in system.children.enumerated() 'children'
+			let other = processIndexOf(at as Count)
+			if other == index then continue 'children'
+			let holds = match child.step 'step'
+				memoryReleased or
+				filesClosed gives false
+				running or
+				stopping gives self.taskProcess(other).memory == space
+			end 'step'
+			if holds then users = table.successor(users)
+		end 'children'
+		return users
+	end 'spaceUsersAfter'
+
+	function childResourceLeft(index ProcessIndex) returns Option with String
+		let owner = self.taskProcess(index)
+		for (fd, slot) in owner.fds.slots.enumerated() 'numbers'
+			match slot 'slot'
+				free or
+				reserved then continue 'numbers'
+				open(descriptor) then return Option.some("fd {fd} (open file {descriptor.file})")
+			end 'slot'
+		end 'numbers'
+		let space = self.taskMemory(owner.memory)
+		let other = self.spaceUsersAfter(index, space: owner.memory)
+		if other == 0 'last'
+			for name in space.viewsIn(0, length: userSpaceEnd) 'views'
+				let view = space.views.view(name)
+				return Option.some("shared page at 0x{view.address:x} (open file {view.file})")
+			end 'views'
+			if not space.views.ended.isEmpty() then return Option.some("shared page awaiting release")
+		end 'last'
+		if space.users > other then return Option.some("address space {owner.memory} still held")
+		return Option.none
+	end 'childResourceLeft'
+
+	// Each address space contributes once, even while a vfork shares it. Only the running space holds the totals.
+	function sharedPageLeft() returns Option with String
+		var mapped = Counts.filled(memory.contents.count(), value: 0)
+		for at in 0 upto system.memories.count() 'spaces'
+			let index = try at as MemoryIndex otherwise panic("model: more address spaces than threads")
+			let space = self.taskMemory(index)
+			for name in space.viewsIn(0, length: userSpaceEnd) 'views'
+				let file = space.views.view(name).contents as Count
+				let before = table.itemAt(mapped, at: file)
+				table.setItemAt(mapped, at: file, value: table.successor(before))
+			end 'views'
+		end 'spaces'
+		for (at, contents) in memory.contents.enumerated() 'files'
+			let views = table.itemAt(mapped, at: at as Count)
+			if contents.views > views 'left'
+				return Option.some("shared page of file {at} (references {contents.views}, mappings {views})")
+			end 'left'
+		end 'files'
+		return Option.none
+	end 'sharedPageLeft'
+end 'Machine'

@@ -1,0 +1,169 @@
+test 'a read through thread-self names the children of just its calling thread'
+	var m = newRig()
+	let id = signalChild(m)
+	let sibling = firstProcessId + 2
+	let slot = placeOf(2)
+	m.addThread(runner(sibling), index: slot)
+	m.system.tree.namesThread(firstProcessId, thread: sibling)
+	let second = firstProcessId + 3
+	_ = childInRig(m, id: second, creator: slot)
+	let listing = listingOf(m, path: "/proc")
+	Expect.isTrue(listing.contains(" {id}>") and listing.contains(" {second}>") and not listing.contains(" {sibling}>"), message: listing)
+	let path = "/proc/thread-self/children"
+	Expect.equal(readWhole(m, path: path, step: 1), expected: "{id} ")
+	Expect.equal(readWhole(m, path: "/proc/self/task/{sibling}/children", step: listRoom), expected: "{second} ")
+	Expect.equal(readWhole(m, path: "/proc/{sibling}/children", step: listRoom), expected: "{second} ")
+	m.switchTo(slot)
+	Expect.equal(readWhole(m, path: path, step: listRoom), expected: "{second} ")
+	Expect.equal(errnoOfStat(m, path: "/proc/self/children", flags: 0), expected: linuxEnoent)
+end 'a read through thread-self names the children of just its calling thread'
+
+test 'a departing thread leaves its children after the first survivor’s own children'
+	var m = newRig()
+	let sibling = idOfThread(worker)
+	m.addThread(runner(sibling), index: worker)
+	m.system.tree.namesThread(firstProcessId, thread: sibling)
+	let adopted = firstProcessId + 2
+	let own = firstProcessId + 3
+	let first = childInRig(m, id: adopted, creator: worker)
+	let second = childInRig(m, id: own)
+	let options = linuxWaitOwnThread or linuxWaitNoHang
+	try expectErrno(m, number: linuxSysWait4, args: [adopted, 0, options, 0] as Words, errno: linuxEchild)
+	m.switchTo(worker)
+	m.threadEnded()
+	m.switchTo(mainThread)
+	Expect.equal(readWhole(m, path: "/proc/thread-self/children", step: listRoom), expected: "{own} {adopted} ")
+	try expectDone(m, number: linuxSysWait4, args: [adopted, 0, options, 0] as Words, expected: 0)
+	zombieInRig(m, index: first, status: 0, leader: 0)
+	zombieInRig(m, index: second, status: 0, leader: 0)
+	try expectDone(m, number: linuxSysWait4, args: [intArgumentMask, 0, options, 0] as Words, expected: own)
+	try expectDone(m, number: linuxSysWait4, args: [intArgumentMask, 0, options, 0] as Words, expected: adopted)
+end 'a departing thread leaves its children after the first survivor’s own children'
+
+test 'a child names itself in stat and status until the wait consumes it'
+	var m = newRig()
+	let id = signalChild(m)
+	let index = m.childById(id).unwrap()
+	let path = "/proc/{id}"
+	let file = openedToRead(m, path: "{path}/stat")
+	m.switchTo(worker)
+	m.thread.comm = "child (work)"
+	m.switchTo(mainThread)
+	let stat = readWhole(m, path: "{path}/stat", step: listRoom)
+	Expect.isTrue(stat.startsWith("{id} (child (work)) R {firstProcessId} {firstProcessId} {initialSession} "), message: stat)
+	Expect.equal(stat.split(" ").count(), expected: 53)
+	let status = readWhole(m, path: "{path}/task/{id}/status", step: 11)
+	Expect.isTrue(status.contains("Pid:\t{id}\nPPid:\t{firstProcessId}\nTracerPid:\t0\n"), message: status)
+	for key in ["Uid", "VmPeak", "VmSize", "VmRSS", "VmHWM"] 'details'
+		Expect.isTrue(status.contains("\n{key}:\t"), message: status)
+	end 'details'
+	Expect.equal(readWhole(m, path: "{path}/comm", step: 3), expected: "child (work)\n")
+	m.switchTo(worker)
+	m.thread.state = ThreadState.exited
+	m.switchTo(mainThread)
+	let statusWord = (7 as Count) shl waitExitShift
+	zombieInRig(m, index: index, status: statusWord, leader: 0)
+	let ended = readWhole(m, path: "{path}/stat", step: listRoom)
+	Expect.isTrue(ended.startsWith("{id} (child (work)) Z ") and ended.endsWith(" {statusWord}\n"), message: ended)
+	try expectDone(m, number: linuxSysWait4, args: [id, 0, 0, 0] as Words, expected: id)
+	Expect.equal(errnoOfStat(m, path: "{path}/stat", flags: 0), expected: linuxEnoent)
+	m.system.tree.namesProcess(id)
+	try expectErrno(m, number: linuxSysRead, args: [file, treeBuffer, listRoom] as Words, errno: linuxEsrch)
+end 'a child names itself in stat and status until the wait consumes it'
+
+test 'stat keeps the CPU of waited children separate from that of a zombie until reap'
+	var m = newRig()
+	let id = signalChild(m)
+	let index = m.childById(id).unwrap()
+	let steps = nanosPerProcTick / stepNanos
+	m.switchTo(worker)
+	m.thread.steps = 7 * steps
+	m.thread.kernelSteps = 3 * steps
+	let grandchild = childInRig(m, id: idOfThread(other), creator: worker, parent: index)
+	(try m.system.children.get(grandchild as ElementIndex) otherwise panic("missing grandchild")).exitCpu = ProcessCpu.of(3 * steps, kernel: steps)
+	zombieInRig(m, index: grandchild, status: 0, leader: 0)
+	try expectDone(m, number: linuxSysWait4, args: [idOfThread(other), 0, 0, 0] as Words, expected: idOfThread(other))
+	m.memory.users = 2
+	m.exitMemory()
+	m.thread.state = ThreadState.exited
+	m.switchTo(mainThread)
+	zombieInRig(m, index: index, status: 0, leader: 0)
+	let stat = readWhole(m, path: "/proc/{id}/stat", step: listRoom).split(" ")
+	Expect.equal(try stat.get(13) otherwise panic("missing utime"), expected: "4")
+	Expect.equal(try stat.get(14) otherwise panic("missing stime"), expected: "3")
+	Expect.equal(try stat.get(15) otherwise panic("missing cutime"), expected: "2")
+	Expect.equal(try stat.get(16) otherwise panic("missing cstime"), expected: "1")
+	try expectDone(m, number: linuxSysWait4, args: [id, 0, 0, 0] as Words, expected: id)
+	let parent = readWhole(m, path: "/proc/self/stat", step: listRoom).split(" ")
+	Expect.equal(try parent.get(15) otherwise panic("missing cutime"), expected: "6")
+	Expect.equal(try parent.get(16) otherwise panic("missing cstime"), expected: "4")
+end 'stat keeps the CPU of waited children separate from that of a zombie until reap'
+
+test 'stat hides the wait channel of a sleeping leader for a group with another thread'
+	var m = newRig()
+	let id = signalChild(m)
+	let index = m.childById(id).unwrap()
+	var child = m.takeThread(worker)
+	child.state = ThreadState.blocked(Wait.make(WaitOn.futex(scratch), deadline: Deadline.none, restart: RestartRule.byAction))
+	m.putThread(worker, given: child)
+	let single = readWhole(m, path: "/proc/{id}/stat", step: listRoom).split(" ")
+	Expect.equal(try single.get(34) otherwise panic("missing wait channel"), expected: "1")
+	m.addThread(runner(idOfThread(other)), index: other, owner: Option.some(index))
+	let group = readWhole(m, path: "/proc/{id}/stat", step: listRoom).split(" ")
+	let leader = readWhole(m, path: "/proc/{id}/task/{id}/stat", step: listRoom).split(" ")
+	Expect.equal(try group.get(34) otherwise panic("missing wait channel"), expected: "0")
+	Expect.equal(try leader.get(34) otherwise panic("missing wait channel"), expected: "1")
+end 'stat hides the wait channel of a sleeping leader for a group with another thread'
+
+test 'the syscall of a sleeping worker has the stack and instruction pointer of that thread'
+	var m = newRig()
+	let tid = firstProcessId + 1
+	var sleeper = waiting(tid, deadline: Deadline.none)
+	sleeper.regs.setWord(syscallNumber(), value: linuxSysFutex)
+	sleeper.regs.setSp(0x12340)
+	sleeper.pc = 0x5678
+	m.addThread(sleeper, index: worker)
+	m.system.tree.namesThread(firstProcessId, thread: tid)
+	let line = readWhole(m, path: "/proc/{tid}/syscall", step: listRoom)
+	Expect.isTrue(line.startsWith("{linuxSysFutex} ") and line.endsWith(" 0x12340 0x5678\n"), message: line)
+	var child = m.takeThread(worker)
+	child.state = ThreadState.runnable
+	m.putThread(worker, given: child)
+	Expect.equal(readWhole(m, path: "/proc/self/task/{tid}/syscall", step: listRoom), expected: "running\n")
+end 'the syscall of a sleeping worker has the stack and instruction pointer of that thread'
+
+test 'cmdline reads the live argument bytes by position'
+	var m = newRig()
+	let args = "run\0child\0"
+	m.memory.argsStart = scratch
+	m.memory.argsEnd = ir.wrapAdd(scratch, b: args.byteLength())
+	m.memory.envEnd = m.memory.argsEnd
+	putBytes(m, address: scratch, text: args.toByteArray())
+	let fd = openedToRead(m, path: "/proc/self/cmdline")
+	try expectDone(m, number: linuxSysRead, args: [fd, treeBuffer, 4] as Words, expected: 4)
+	Expect.equal(storedText(m, address: treeBuffer, count: 4), expected: "run\0")
+	putBytes(m, address: scratch + 4, text: "12345".toByteArray())
+	try expectDone(m, number: linuxSysRead, args: [fd, treeBuffer, listRoom] as Words, expected: 6)
+	Expect.equal(storedText(m, address: treeBuffer, count: 6), expected: "12345\0")
+	let title = "a longer title\0"
+	m.memory.envEnd = ir.wrapAdd(scratch, b: title.byteLength())
+	putBytes(m, address: scratch, text: title.toByteArray())
+	Expect.equal(readWhole(m, path: "/proc/thread-self/cmdline", step: 2), expected: title)
+end 'cmdline reads the live argument bytes by position'
+
+test 'a parent reads a forked child s private argv and keeps its own address space'
+	var m = newRig()
+	let args = "child\0"
+	m.memory.argsStart = scratch
+	m.memory.argsEnd = ir.wrapAdd(scratch, b: args.byteLength())
+	m.memory.envEnd = m.memory.argsEnd
+	putBytes(m, address: scratch, text: "other\0".toByteArray())
+	let child = probeChild(m)
+	m.switchTo(child)
+	let pid = m.process.id
+	putBytes(m, address: scratch, text: args.toByteArray())
+	m.switchTo(mainThread)
+	Expect.equal(readWhole(m, path: "/proc/{pid}/cmdline", step: 2), expected: args)
+	Expect.equal(m.processAt, expected: firstProcess)
+	Expect.equal(storedText(m, address: scratch, count: args.byteLength()), expected: "other\0")
+end 'a parent reads a forked child s private argv and keeps its own address space'

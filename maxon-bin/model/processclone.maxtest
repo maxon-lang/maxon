@@ -1,9 +1,41 @@
-test 'fork copies private pages and holds one more reference to each file view'
-	var m = newRig()
+function sharedFileView(mutates m Machine) returns (Count, Count) throws TestFailure
 	let fd = newMemoryFile(m)
 	try expectDone(m, number: linuxSysFtruncate, args: [fd, viewPages * linuxPageBytes] as Words, expected: 0)
-	let shared = mappedFile(m, fd: fd, flags: linuxMapShared)
+	return (fd, mappedFile(m, fd: fd, flags: linuxMapShared))
+end 'sharedFileView'
+
+function forkViews(mutates m Machine) returns (Count, Count, Count) throws TestFailure
+	let (fd, shared) = try sharedFileView(m)
 	let private = mappedFile(m, fd: fd, flags: linuxMapPrivate)
+	return (fd, shared, private)
+end 'forkViews'
+
+test 'fork takes the resident pages of the current mappings and starts fresh peaks'
+	var m = newRig()
+	let (_, shared, private) = try forkViews(m)
+	store64(m.memory, address: shared, value: 3)
+	Expect.equal(load64(m.memory, address: private), expected: 3)
+	let peak = m.memory.peakResidentPages()
+	let size = m.memory.peakVirtualPages()
+	store64(m.memory, address: private, value: 4)
+	m.memory.unmap(shared, length: linuxPageBytes)
+	Expect.equal(m.memory.peakResidentPages(), expected: peak)
+	Expect.equal(m.memory.peakVirtualPages(), expected: size)
+	var child = m.memory.forked(m.system.files)
+	child.takesOver(m.memory)
+	Expect.equal(child.peakResidentPages(), expected: table.predecessor(peak))
+	Expect.equal(child.peakVirtualPages(), expected: table.predecessor(size))
+	let name = child.mapped.extraAt(child.mapped.find(private).unwrap())
+	child.viewDiscarded(name, address: private, length: linuxPageBytes)
+	Expect.equal(load64(child, address: private), expected: 3)
+	Expect.equal(child.peakResidentPages(), expected: table.predecessor(peak))
+	child.releaseSpace()
+	m.memory.takesOver(child)
+end 'fork takes the resident pages of the current mappings and starts fresh peaks'
+
+test 'fork copies private pages and holds one more reference to each file view'
+	var m = newRig()
+	let (fd, shared, private) = try forkViews(m)
 	let contents = m.contentsOf(openOf(m, fd: fd))
 	store64(m.memory, address: scratch, value: 1)
 	store64(m.memory, address: private, value: 2)

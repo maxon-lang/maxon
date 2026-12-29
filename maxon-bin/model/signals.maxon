@@ -48,7 +48,7 @@ end 'SignalAction'
 typealias SignalActions = Array with SignalAction
 
 // modelledActionFlags are the flags of an action whose meaning the model's delivery has.
-let modelledActionFlags = linuxSaSiginfo or linuxSaOnstack or linuxSaRestart or linuxSaResethand or linuxSaNodefer or linuxSaRestorer
+let modelledActionFlags = linuxSaSiginfo or linuxSaOnstack or linuxSaRestart or linuxSaResethand or linuxSaNodefer or linuxSaRestorer or linuxSaNocldstop or linuxSaNocldwait
 
 // AltStack is a thread's alternate signal stack as the kernel keeps it: its lowest address, its size, 0 where the thread has
 // none, and the ss_flags it was set with (SS_DISABLE where it has none), which a signal's frame holds.
@@ -114,7 +114,7 @@ end 'stackDisarms'
 // that sent it (si_pid); a child's exit by its pid and wait status; the kernel of its own accord (SI_KERNEL, no si_pid); a timer of timer_create, by its id and the expiries that
 // went by beside this one; or a fault of the thread's own, by its si_code and the address it was at.
 union SignalCause
-	sent(code Count, by Count)
+	sent(code Count, by Count, outsideGroup bool)
 	child(pid Count, status Count)
 	fromKernel
 	timer(id Count, overrun Count)
@@ -129,6 +129,16 @@ union SignalCause
 			fault gives false
 		end 'cause'
 	end 'orders'
+
+	function fromOutsideGroup() returns bool
+		return match self 'cause'
+			sent(_, _, outsideGroup) gives outsideGroup
+			child or
+			fromKernel or
+			timer or
+			fault gives false
+		end 'cause'
+	end 'fromOutsideGroup'
 end 'SignalCause'
 
 typealias PendingCauses = table.IntMap with SignalCause
@@ -233,15 +243,15 @@ function nextSignal(set Count) returns Option with Count
 end 'nextSignal'
 
 // processTarget is the thread that a signal sent to the running thread's process goes to: its main thread, at main, where it does not
-// block the signal, else the first by place, the lowest thread id, that does not; none where every thread that has not ended blocks it.
+// block the signal, else the first by place that can take it. Only SIGKILL and SIGCONT can wake a stopped group.
 function processTarget(running ModelThread, slots ThreadSlots, current ThreadIndex, main ThreadIndex, signal Count) returns Option with ThreadIndex
 	let bit = pendingBit(signal)
 	let first = threadAt(running, slots: slots, current: current, index: main)
-	if first.live() and (first.sigmask and bit) == 0 then return Option.some(main)
+	if first.wantsSignal(signal, bit: bit) then return Option.some(main)
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		let candidate = threadAt(running, slots: slots, current: current, index: index)
-		if candidate.process == first.process and candidate.live() and (candidate.sigmask and bit) == 0 then return Option.some(index)
+		if candidate.process == first.process and candidate.wantsSignal(signal, bit: bit) then return Option.some(index)
 	end 'threads'
 	return Option.none
 end 'processTarget'

@@ -1,10 +1,38 @@
-// What /proc says of the running process, as Linux v6.12's fs/proc writes it: the text of maps and statm, made at the read, the links of its
-// open files, and the listings of getdents64, which the model has of the threads and of the open files alone.
-
-// OwnFile is a file of /proc whose text says what the process is at the read.
 enum OwnFile
 	maps
 	statm
+	stat
+	status
+	comm
+	cmdline
+	children
+	syscall
+
+	function localView() returns bool
+		return match self 'file'
+			maps or
+			statm gives true
+			stat or
+			status or
+			comm or
+			cmdline or
+			children or
+			syscall gives false
+		end 'file'
+	end 'localView'
+
+	function permissions() returns Count
+		return match self 'file'
+			comm gives readableMode
+			syscall gives mayRead shl ownerShift
+			maps or
+			statm or
+			stat or
+			status or
+			cmdline or
+			children gives publicMode
+		end 'file'
+	end 'permissions'
 end 'OwnFile'
 
 // processNames are the names that Linux may have in the directory of a process, by how it was configured (tgid_base_stuff). A name that is not
@@ -15,9 +43,6 @@ let processNames = ["task", "fd", "map_files", "fdinfo", "ns", "net", "environ",
 let processOnlyNames = ["task", "map_files", "autogroup", "timens_offsets", "mountstats", "coredump_filter", "timers", "timerslack_ns", "stack_depth"]
 
 let threadOnlyName = "children"
-
-// stateNames are those of them that say what a process is, which wait for processes of more than one.
-let stateNames = ["stat", "status", "cmdline", "children"]
 
 // descriptorsName is that of the directory of a process's open files.
 let descriptorsName = "fd"
@@ -32,6 +57,7 @@ enum Listing
 	whole
 	partly
 	ofGroup
+	ofProcesses
 	ofProcess
 	ofThread
 	ofThreads
@@ -40,7 +66,8 @@ enum Listing
 	// mayHave is whether Linux may have a name there that the tree has not.
 	function mayHave(name String) returns bool
 		return match self 'listing'
-			partly gives true
+			partly or
+			ofProcesses gives true
 			ofGroup gives isOfAGroup(name)
 			ofProcess gives processNames.contains(name)
 			ofThread gives name == threadOnlyName or (processNames.contains(name) and not processOnlyNames.contains(name))
@@ -113,12 +140,13 @@ end 'OwnRecord'
 // the room of its buffer.
 type OwnText implements FileObject
 	var which as OwnFile
+	var tid as Count
 	var held as Chunk
 	var next as Count
 	var room as Count
 
-	static function of(which OwnFile) returns OwnText
-		return OwnText{which: which, held: Chunk.of(ByteArray.create(0)), next: 0, room: recordRoom}
+	static function of(which OwnFile, tid Count) returns OwnText
+		return OwnText{which: which, tid: tid, held: Chunk.of(ByteArray.create(0)), next: 0, room: recordRoom}
 	end 'of'
 
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
@@ -219,17 +247,17 @@ extension Memory
 	// pagesCounted are the pages of every mapping, those that the process has, those that are a file's, and those that are written privately.
 	function pagesCounted() returns (Count, Count, Count, Count)
 		var size = 0 as Count
-		var resident = 0 as Count
+		var present = 0 as Count
 		var shared = 0 as Count
 		var data = 0 as Count
 		for mapping in self.mappings() 'mappings'
 			let pages = pageOf(mapping.bytes())
 			size = ir.wrapAdd(size, b: pages)
-			resident = ir.wrapAdd(resident, b: self.residentPages(mapping))
+			present = ir.wrapAdd(present, b: self.residentPages(mapping))
 			shared = ir.wrapAdd(shared, b: self.sharedPages(mapping))
 			if (mapping.protection() and linuxProtWrite) != 0 and not self.isShared(mapping) then data = ir.wrapAdd(data, b: pages)
 		end 'mappings'
-		return (size, resident, shared, data)
+		return (size, present, shared, data)
 	end 'pagesCounted'
 
 	// isShared is whether what is written to a mapping is written to its file.
@@ -240,13 +268,26 @@ extension Memory
 	// reachedPages are the pages of a mapping of a file that an access reached and that are the file's still.
 	function reachedPages(mapping Mapping) returns Count
 		if mapping.view == noView then return 0
-		let seen = views.view(mapping.view)
-		var count = 0 as Count
-		for page in pageOf(mapping.start) upto pageOf(mapping.past) 'pages'
-			if seen.reached.find(seen.pageAt(pageStart(page))).isSome() and not slots.has(page) then count = table.successor(count)
-		end 'pages'
-		return count
+		return self.filePages(mapping.view, first: pageOf(mapping.start), past: pageOf(mapping.past))
 	end 'reachedPages'
+
+	function filePages(name Count, first Count, past Count) returns Count
+		let seen = views.view(name)
+		let low = seen.pageAt(pageStart(first))
+		let high = seen.pageAt(pageStart(past))
+		var count = 0 as Count
+		for at in seen.reached.firstPast(low) upto seen.reached.count() 'ranges'
+			if seen.reached.lowerAt(at) >= high then break 'ranges'
+			let start = larger(low, b: seen.reached.lowerAt(at))
+			let endPage = smaller(high, b: seen.reached.upperAt(at))
+			count = ir.wrapAdd(count, b: ir.wrapSub(endPage, b: start))
+			if not seen.isPrivate then continue 'ranges'
+			for page in start upto endPage 'copies'
+				if slots.has(pageOf(seen.addressOf(page))) then count = table.predecessor(count)
+			end 'copies'
+		end 'ranges'
+		return count
+	end 'filePages'
 end 'Memory'
 
 // paddedHex is a number in hexadecimal digits, with zeros before it up to a width.
@@ -276,11 +317,17 @@ extension Machine
 	// ownTextRead is a read of a text of the process (seq_read_iter): what is held first, and only where that is all of it the records after it, as
 	// many whole ones as come before the count that is left and as the buffer has room for.
 	function ownTextRead(mutates self, file OpenFileIndex, address Count, asked Count) returns SyscallOutcome
-		let refusal = system.tree.foreignView(system.files.file(file).entry.clone().unwrap(), process: process.id)
+		let entry = system.files.file(file).entry.clone().unwrap()
+		let refusal = system.tree.foreignView(entry, process: process.id)
 		if refusal.isSome() then return refusal.unwrap()
 		if asked == 0 then return SyscallOutcome.returned(0)
 		let object = system.files.objectOf(file)
 		var text = system.files.ownTextTaken(object)
+		if not text.which.localView() 'task'
+			let answer = self.taskTextRead(text, entry: entry, address: address, asked: asked)
+			system.files.put(object, object: text)
+			return answer
+		end 'task'
 		var moved = text.takes(memory, address: address, most: asked)
 		var isRefused = moved < asked and text.held.left() > 0
 		if text.held.left() == 0 'more'
@@ -314,6 +361,12 @@ extension Machine
 	// ownRecord is the first record of a text from a place on: of maps an address, and of statm the count of the records before it.
 	function ownRecord(file OwnFile, from Count) returns Option with OwnRecord
 		match file 'file'
+			stat or
+			status or
+			comm or
+			cmdline or
+			children or
+			syscall then panic("model: a task record read as a mapping")
 			statm then return Option.some(OwnRecord.make(self.statmText(), next: 1)) if from == 0 else Option.none
 			maps then break
 		end 'file'
@@ -410,7 +463,7 @@ extension Machine
 		let refusal = system.tree.foreignView(directory, process: process.id)
 		if refusal.isSome() then return refusal.unwrap()
 		let listing = system.tree.directory(directory).listing
-		if listing != Listing.ofThreads and listing != Listing.ofDescriptors 'other'
+		if listing != Listing.ofThreads and listing != Listing.ofDescriptors and listing != Listing.ofProcesses 'other'
 			let isOfProcesses = system.tree.nodeAt(directory).system == FileSystem.processes
 			return gapOf(GapKind.processes if isOfProcesses else GapKind.files, what: "getdents64 of {system.tree.pathOf(directory)}")
 		end 'other'
@@ -429,7 +482,7 @@ extension Machine
 		let stored = self.itemsStored(items, count: kept, address: address)
 		let ends = stored == table.predecessor(items.count())
 		let stop = table.itemAt(items, at: stored)
-		open.next = Option.none if ends or stop.name == "." or stop.name == ".." else Option.some(stop.name.clone())
+		open.next = Option.none if listing != Listing.ofThreads or ends or stop.name == "." or stop.name == ".." else Option.some(stop.name.clone())
 		system.files.put(object, object: open)
 		system.files.moves(file, to: stop.place)
 		if stored > 0 then return SyscallOutcome.returned(bytesOfItems(items, count: stored))
@@ -444,6 +497,18 @@ extension Machine
 		if from == 0 then items.push(ListedItem.make(0, inode: system.tree.nodeAt(directory).inode, kind: directoryEntryKind, name: "."))
 		if from <= 1 then items.push(ListedItem.make(1, inode: system.tree.nodeAt(above).inode, kind: directoryEntryKind, name: ".."))
 		let names = system.tree.directory(directory).names.clone()
+		if system.tree.directory(directory).listing == Listing.ofProcesses 'processes'
+			for entry in names 'entries'
+				let name = system.tree.entry(entry).name.clone()
+				let place = processPlace(name)
+				if place < from then continue 'entries'
+				let kind = linkEntryKind if system.tree.isLink(entry) else directoryEntryKind
+				items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: kind, name: name))
+			end 'entries'
+			items.sortBy(function(a ListedItem, b ListedItem) gives table.countOrder(a.place, b: b.place))
+			items.push(ListedItem.make(larger(from, b: processIdOffset + processIdLimit), inode: 0, kind: 0, name: ""))
+			return items
+		end 'processes'
 		let past = ir.wrapSub(from, b: firstListedPlace) if from > firstListedPlace else 0
 		if system.tree.directory(directory).listing == Listing.ofDescriptors 'descriptors'
 			for at in names 'links'
@@ -457,7 +522,8 @@ extension Machine
 		var place = larger(from, b: firstListedPlace)
 		for at in self.placeListed(names, past: past, next: next) upto names.count() as Count 'threads'
 			let entry = table.itemAt(names, at: at)
-			items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: directoryEntryKind, name: system.tree.entry(entry).name.clone()))
+			let kind = linkEntryKind if system.tree.isLink(entry) else directoryEntryKind
+			items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: kind, name: system.tree.entry(entry).name.clone()))
 			place = table.successor(place)
 		end 'threads'
 		items.push(ListedItem.make(place, inode: 0, kind: 0, name: ""))
@@ -529,6 +595,21 @@ let directoryEntryKind = 4 as Count
 let linkEntryKind = 10 as Count
 
 let firstListedPlace = 2 as Count
+
+// Linux proc_pid_readdir resumes at the first PID at or above the saved number, even if its owner has gone.
+let firstProcessEntry = 256 as Count
+
+let processIdOffset = firstProcessEntry + 2
+
+let processIdLimit = 4194304 as Count
+
+function processPlace(name String) returns Count
+	if name == "sys" then return firstListedPlace
+	if name == "self" then return firstProcessEntry
+	if name == "thread-self" then return firstProcessEntry + 1
+	let pid = try Count.fromString(name) otherwise panic("model: unknown proc root entry {name}")
+	return try pid + processIdOffset otherwise panic("model: proc position overflow")
+end 'processPlace'
 
 // ListedItem is a name of a directory as a listing gives it, with its place there. The end of a listing is one of no name.
 type ListedItem

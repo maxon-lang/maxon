@@ -1,0 +1,89 @@
+// TASK_COMM_LEN includes the terminating zero.
+let taskNameBytes = 15 as Count
+
+extension Machine
+	function prctlCall(mutates self, args Words) returns SyscallOutcome
+		let option = argumentAt(args, at: 0) and intArgumentMask
+		let value = argumentAt(args, at: 1)
+		if option == linuxPrSetName 'name'
+			match consumes wordsAt(memory, address: value, limit: taskNameBytes) 'text'
+				refused(outcome) then return outcome
+				path(name) then thread.comm = name
+			end 'text'
+			return SyscallOutcome.returned(0)
+		end 'name'
+		if option == linuxPrSetChildSubreaper 'orphans'
+			(try system.children.get(processAt as ElementIndex) otherwise panic("model: a missing caller of prctl")).subreaper = value != 0
+			return SyscallOutcome.returned(0)
+		end 'orphans'
+		return gapOf(GapKind.processes, what: "prctl option {option}")
+	end 'prctlCall'
+
+	function processOfTask(id Count) returns Option with ProcessIndex
+		if id == 0 then return Option.some(processAt)
+		let leader = self.childById(id)
+		if leader.isSome() then return leader
+		return match consumes self.taskById(id) 'task'
+			none gives Option.none
+			some(index) gives Option.some(threadAt(thread, slots: system.threads, current: current, index: index).process)
+		end 'task'
+	end 'processOfTask'
+
+	function getpgidCall(args Words) returns SyscallOutcome
+		let owner = self.processOfTask(argumentAt(args, at: 0) and intArgumentMask)
+		if not owner.isSome() then return failure(linuxEsrch)
+		return SyscallOutcome.returned(table.itemAt(system.children, at: owner.unwrap() as Count).pgid)
+	end 'getpgidCall'
+
+	function getsidCall(args Words) returns SyscallOutcome
+		let owner = self.processOfTask(argumentAt(args, at: 0) and intArgumentMask)
+		if not owner.isSome() then return failure(linuxEsrch)
+		return SyscallOutcome.returned(table.itemAt(system.children, at: owner.unwrap() as Count).sid)
+	end 'getsidCall'
+
+	// A group survives its leader. Any remaining member identifies the group's session.
+	function sessionOfGroup(pgid Count) returns Option with Count
+		for child in system.children 'children'
+			if child.state != ChildState.reaped and child.pgid == pgid then return Option.some(child.sid)
+		end 'children'
+		return Option.none
+	end 'sessionOfGroup'
+
+	function setsidCall(mutates self, args Words) returns SyscallOutcome
+		let id = process.id
+		if self.sessionOfGroup(id).isSome() then return failure(linuxEperm)
+		let caller = table.itemAt(system.children, at: processAt as Count)
+		if caller.sid == id then return failure(linuxEperm)
+		let slot = processAt as ElementIndex
+		if slot >= system.children.count() then panic("model: a missing caller of setsid")
+		system.children.get(slot).sid = id
+		system.children.get(slot).pgid = id
+		return SyscallOutcome.returned(id)
+	end 'setsidCall'
+
+	function setpgidCall(mutates self, args Words) returns SyscallOutcome
+		let pid = argumentAt(args, at: 0) and intArgumentMask
+		let group = argumentAt(args, at: 1) and intArgumentMask
+		let id = process.id if pid == 0 else pid
+		let pgid = id if group == 0 else group
+		if (pgid and intSignBit) != 0 then return failure(linuxEinval)
+		let found = self.processOfTask(id)
+		if not found.isSome() then return failure(linuxEsrch)
+		let index = found.unwrap()
+		let child = table.itemAt(system.children, at: index as Count)
+		if child.id != id then return failure(linuxEinval)
+		let sid = table.itemAt(system.children, at: processAt as Count).sid
+		if index != processAt 'other'
+			if child.parent != processAt then return failure(linuxEsrch)
+			if child.sid != sid then return failure(linuxEperm)
+			if child.execed then return failure(linuxEacces)
+		end 'other'
+		if child.sid == id then return failure(linuxEperm)
+		if pgid != id 'join'
+			let session = self.sessionOfGroup(pgid)
+			if not session.isSome() or session.unwrap() != sid then return failure(linuxEperm)
+		end 'join'
+		(try system.children.get(index as ElementIndex) otherwise panic("model: a missing group member")).pgid = pgid
+		return SyscallOutcome.returned(0)
+	end 'setpgidCall'
+end 'Machine'

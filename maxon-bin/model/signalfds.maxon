@@ -11,6 +11,12 @@ type SignalFd implements FileObject
 		return SignalFd{mask: mask, seen: 0}
 	end 'make'
 
+	function wakeSources(at ObjectIndex, files OpenFiles, mutates sources WakeSources)
+		let child = pendingBit(target.linuxSignalNumber("SIGCHLD"))
+		if (mask and child) != 0 then sources.childSignal = true
+		if (mask and not child) != 0 then sources.signalSenders = true
+	end 'wakeSources'
+
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		panic("model: a read of a signalfd that takes bytes (Machine.signalsRead)")
 	end 'read'
@@ -244,7 +250,7 @@ function storeSignalRecord(mutates memory Memory, at Count, taken Taken) throws 
 	var record = ByteArray.filled(linuxSiginfoBytes, value: 0 as Byte)
 	recordInt(record, at: linuxSignalfdSignoOffset, value: taken.signal)
 	match taken.cause 'cause'
-		sent(code, by) then recordSent(record, code: code, by: by)
+		sent(code, by, _) then recordSent(record, code: code, by: by)
 		child(pid, status) then recordSent(record, code: waitCode(status), by: pid, status: waitStatus(status))
 		fromKernel then recordInt(record, at: linuxSignalfdCodeOffset, value: linuxSiKernel)
 		timer(id, overrun) then recordTimer(record, id: id, overrun: overrun)

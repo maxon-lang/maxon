@@ -179,10 +179,15 @@ type Waiters
 	var sleeps as bool
 	var signalled as bool
 	var canWakeFromOutside as bool
+	var runnable = false
 
 	static function none() returns Waiters
 		return Waiters{inEventQueue: false, inEventQueueUntil: false, until: false, sleeps: false, signalled: false, canWakeFromOutside: false}
 	end 'none'
+
+	function mayProgress() returns bool
+		return runnable or until or signalled
+	end 'mayProgress'
 end 'Waiters'
 
 // Loss is what an instant owes that no thread will give: the oracle that finds it, and the state that was seen.
@@ -216,6 +221,18 @@ function lossOf(owed Owed, waiters Waiters) returns Option with Loss
 	end 'owed'
 end 'lossOf'
 
+type ProcessClaim
+	var owner as ProcessIndex
+	var owed as Owed
+	var waiters as Waiters
+
+	static function make(owner ProcessIndex, owed Owed, consumes waiters Waiters) returns ProcessClaim
+		return ProcessClaim{owner: owner, owed: owed, waiters: waiters}
+	end 'make'
+end 'ProcessClaim'
+
+typealias ProcessClaims = Array with ProcessClaim
+
 // probeOwed asks what the runtime owes at an instant when every thread is blocked, counts the answer and ends the run where it is
 // a loss. A program that does not run the scheduler holds no rt.schedOwed, and owes nothing.
 function probeOwed(mutates m Machine, lowered opt.LoweredLists)
@@ -226,27 +243,40 @@ function probeOwed(mutates m Machine, lowered opt.LoweredLists)
 	// The model's reads from here on are none of the process's.
 	let watched = m.memory.races.pause()
 	let original = m.processAt
+	// The last process probed may be the one whose monitor has work that wakes the first.
+	var claims = ProcessClaims.create(0)
+	var progress = ProcessIndexes.create(0)
 	for at in 0 upto m.system.children.count() 'processes'
 		if not m.enterRunningProcess(processIndexOf(at)) then continue 'processes'
 		if not m.process.hasOwnRuntime then continue 'processes'
-		owedJudged(m, entry: entry.clone().unwrap(), lowered: lowered)
+		owedJudged(m, entry: entry.clone().unwrap(), lowered: lowered, claims: claims, progress: progress)
 		if m.ended() then break 'processes'
 	end 'processes'
+	for claim in claims 'checked'
+		if m.ended() then break 'checked'
+		m.entersProcess(claim.owner)
+		m.judge(claim.owed, waiters: claim.waiters, progress: progress)
+	end 'checked'
 	m.entersProcess(original)
 	m.memory.races.resume(watched)
 end 'probeOwed'
 
-function owedJudged(mutates m Machine, entry Count, lowered opt.LoweredLists)
+function owedJudged(mutates m Machine, entry Count, lowered opt.LoweredLists, mutates claims ProcessClaims, mutates progress ProcessIndexes)
 	let scheduler = schedulerOfMain(m)
 	let code = probed(m, entry: entry, argument: scheduler, lowered: lowered)
 	if m.ended() then return
 	let waiters = m.waiters()
 	let answer = probeAnswerOf(code, waiters: waiters)
 	m.tally.note(answer)
-	match answer 'answer'
-		skipped then return
-		judged(owed, _) then m.judge(owed, waiters: waiters)
+	let mayRun = match answer 'answer'
+		skipped(skip) gives skip == Skip.testHold
+		judged(_, passed) gives passed
 	end 'answer'
+	if mayRun then progress.push(m.processAt)
+	match answer 'claim'
+		skipped then return
+		judged(owed, _) then claims.push(ProcessClaim.make(m.processAt, owed: owed, waiters: waiters))
+	end 'claim'
 end 'owedJudged'
 
 // ProbeStack is what the probe's thread has on its stack from its start: from the top down, the words around its thread pointer, with the
@@ -266,6 +296,18 @@ type ProbeStack
 		startArea(m, record: record, low: area, reach: probeAreaBytes)
 		return ProbeStack{threadPointer: pointer, record: record}
 	end 'made'
+
+	function caller(owner ProcessIndex, entry Count, argument Count) returns ModelThread
+		var observer = ModelThread.make(noThreadId, pc: entry, running: Running.irRunning)
+		observer.process = owner
+		// Only the program's threads may take a signal pending for the process.
+		observer.sigmask = not (0 as Count)
+		observer.locals = ThreadLocals.atFs(threadPointer)
+		observer.regs.setSp(record)
+		observer.regs.setFp(deepestFrame)
+		observer.regs.setWord(argNumber(0), value: argument)
+		return observer
+	end 'caller'
 end 'ProbeStack'
 
 // probed calls the function of the runtime at entry with one word on the probe's thread and gives its result, which means nothing
@@ -273,12 +315,7 @@ end 'ProbeStack'
 function probed(mutates m Machine, entry Count, argument Count, lowered opt.LoweredLists) returns Count
 	let context = m.loadWord(threadAt(m.thread, slots: m.system.threads, current: m.current, index: m.process.main).locals.context)
 	let stack = ProbeStack.made(m, context: context)
-	var caller = ModelThread.make(noThreadId, pc: entry, running: Running.irRunning)
-	caller.process = m.processAt
-	caller.locals = ThreadLocals.atFs(stack.threadPointer)
-	caller.regs.setSp(stack.record)
-	caller.regs.setFp(deepestFrame)
-	caller.regs.setWord(argNumber(0), value: argument)
+	let caller = stack.caller(m.processAt, entry: entry, argument: argument)
 	let blocked = exchange(m.thread, value: caller)
 	m.probing = true
 	m.probeSteps = 0
@@ -299,36 +336,56 @@ extension Machine
 	function enterRunningProcess(mutates self, index ProcessIndex) returns bool
 		let child = table.itemAt(system.children, at: index as Count)
 		if child.state != ChildState.live or child.step != ExitStep.running then return false
+		// A stopped worker can still hold the timer claim until SIGCONT lets it leave epoll.
+		for at in 0 upto system.threads.count() 'threads'
+			let peer = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
+			if peer.process == index and peer.jobStopped then return false
+		end 'threads'
 		self.entersProcess(index)
 		return true
 	end 'enterRunningProcess'
 
-	// Only another process's progress can cover a wait across processes. Its monitor's next round
-	// alone cannot end a cycle of processes waiting on one another.
-	function otherMayWake(mutates self) returns bool
+	// A relay can depend on a reaper which in turn waits for its child. Neither a cycle of
+	// such waits nor the deadline of a process outside the chain can release a waiter.
+	function otherMayWake(mutates self, progress ProcessIndexes = ProcessIndexes.create(0)) returns bool
 		let original = processAt
 		var mayWake = false
-		for at in 0 upto system.children.count() 'processes'
-			let index = processIndexOf(at)
-			if index == original or not self.enterRunningProcess(index) then continue 'processes'
+		var reached = [original] as ProcessIndexes
+		self.followWaits(reached)
+		var next = 1 as Count
+		while next < reached.count() 'processes'
+			let index = table.itemAt(reached, at: next)
+			next = table.successor(next)
+			let child = table.itemAt(system.children, at: index as Count)
+			if child.state != ChildState.live then continue 'processes'
+			if child.step != ExitStep.running or progress.contains(index) 'progress'
+				mayWake = true
+				break 'processes'
+			end 'progress'
+			self.entersProcess(index)
 			let other = self.waiters()
-			mayWake = other.until or other.signalled
+			mayWake = other.mayProgress()
 			if mayWake then break 'processes'
+			if other.canWakeFromOutside then self.followWaits(reached)
 		end 'processes'
 		self.entersProcess(original)
 		return mayWake
 	end 'otherMayWake'
 
-	function judge(mutates self, owed Owed, waiters Waiters)
+	function judge(mutates self, owed Owed, waiters Waiters, progress ProcessIndexes = ProcessIndexes.create(0))
 		match consumes lossOf(owed, waiters: waiters) 'loss'
-			some(loss) then self.judgeLoss(owed, waiters: waiters, loss: loss)
-			none then return
+			some(loss) then self.judgeLoss(owed, waiters: waiters, loss: loss, progress: progress)
+			none then break
 		end 'loss'
+		// The claim proves a thread is in the queue. A relay can still be waiting on a
+		// process whose only wake depends on that same queue.
+		if owed != Owed.eventIfWaiting or progress.contains(processAt) or not waiters.inEventQueue or waiters.mayProgress() then return
+		if waiters.canWakeFromOutside and not self.otherMayWake(progress) then self.found(interp.Oracle.hang, what: "the event queue waits without a deadline and no process it waits on can wake it")
 	end 'judge'
 
-	function judgeLoss(mutates self, owed Owed, waiters Waiters, loss Loss)
+	function judgeLoss(mutates self, owed Owed, waiters Waiters, loss Loss, progress ProcessIndexes)
 		let mayWait = owed == Owed.nothingIfWaiting or owed == Owed.nothingIfAlone
-		if mayWait and waiters.canWakeFromOutside and self.otherMayWake() then return
+		if mayWait and waiters.canWakeFromOutside and self.otherMayWake(progress) then return
 		self.found(loss.oracle, what: loss.seen)
 	end 'judgeLoss'
 
@@ -385,6 +442,7 @@ extension Machine
 			if timed then found.until = true
 			if process.hasOwnRuntime and self.mayBeAsked(index) then found.signalled = true
 			let waiter = threadAt(thread, slots: system.threads, current: current, index: index)
+			if waiter.runnable() then found.runnable = true
 			if waiter.sleeps() then found.sleeps = true
 			if system.children.count() > 1 and waiter.waitsAcrossProcesses() then found.canWakeFromOutside = true
 		end 'threads'

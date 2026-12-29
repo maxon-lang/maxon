@@ -1,0 +1,72 @@
+test 'only the exiting process owes its inherited descriptors and shared views'
+	for vfork in [false, true] 'clones'
+		var m = newRig()
+		let (fd, address) = try sharedFileView(m)
+		store64(m.memory, address: address, value: 42)
+		let inherited = m.process.fds.inherited(m.system.files)
+		let child = probeChild(m, vfork: vfork)
+		Expect.isFalse(m.sharedPageLeft().isSome())
+		m.switchTo(child)
+		let index = m.processAt
+		m.process.fds = inherited
+		Expect.isTrue(m.childResourceLeft(index).unwrap().startsWith("fd "))
+		m.closeDescriptors(0, past: m.process.fds.slots.count(), why: CloseReason.processExit)
+		let remaining = m.childResourceLeft(index).unwrap()
+		Expect.isTrue(remaining.startsWith("address space " if vfork else "shared page "), message: remaining)
+		m.memory.releaseSpace()
+		if not vfork then Expect.isTrue(m.childResourceLeft(index).isSome())
+		m.viewsLetGo()
+		m.switchTo(mainThread)
+		Expect.isFalse(m.childResourceLeft(index).isSome())
+		Expect.isTrue(m.process.fds.at(fd).isSome())
+		Expect.equal(load64(m.memory, address: address), expected: 42)
+		Expect.isFalse(m.sharedPageLeft().isSome())
+		let file = m.contentsOf(openOf(m, fd: fd))
+		m.memory.countsView(file, isNew: true)
+		Expect.isTrue(m.sharedPageLeft().unwrap().contains("references 2, mappings 1"))
+	end 'clones'
+end 'only the exiting process owes its inherited descriptors and shared views'
+
+function observerCopy(mutates m Machine, fd Count) returns Count throws TestFailure
+	let copy = 12 as Count
+	try expectDone(m, number: linuxSysDup3, args: [fd, copy, 0] as Words, expected: copy)
+	return copy
+end 'observerCopy'
+
+test 'only the registered detached observer escapes the pidfd audit'
+	var m = newRig()
+	let id = signalChild(m)
+	let index = m.childById(id).unwrap()
+	let fd = callOn(m, number: linuxSysPidfdOpen, args: [id, 0] as Words)
+	let queue = newQueue(m)
+	try watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 1)
+	Expect.equal(m.parentHoldsChild(index).unwrap(), expected: "pidfd {fd}")
+	let observer = NewFile.make(fd, object: m.system.files.objectOf(openOf(m, fd: fd)))
+	(try m.system.children.get(index as ElementIndex) otherwise panic("missing watched child")).resources.observer = Option.some(observer)
+	Expect.isFalse(m.parentHoldsChild(index).isSome())
+	let copy = try observerCopy(m, fd: fd)
+	Expect.equal(m.parentHoldsChild(index).unwrap(), expected: "pidfd {copy}")
+	try closeFd(m, fd: copy)
+	try expectDone(m, number: linuxSysEpollCtl, args: [queue, linuxEpollCtlDel, fd, 0] as Words, expected: 0)
+	Expect.equal(m.parentHoldsChild(index).unwrap(), expected: "pidfd {fd}")
+	try closeFd(m, fd: fd)
+	Expect.equal(callOn(m, number: linuxSysPidfdOpen, args: [id, 0] as Words), expected: fd)
+	try watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 2)
+	Expect.equal(m.parentHoldsChild(index).unwrap(), expected: "pidfd {fd}")
+end 'only the registered detached observer escapes the pidfd audit'
+
+test 'the relay audit follows the parent socket across a duplicate and ignores its reused number'
+	var m = newRig()
+	let pair = newSockets(m, kind: linuxSockSeqpacket)
+	enterPeer(m, fd: pair.writer)
+	let index = m.processAt
+	m.noteRelay(["reaper", "marker", "child", "{pair.writer}"] as Texts)
+	try closeFd(m, fd: pair.writer)
+	m.switchTo(mainThread)
+	let copy = try observerCopy(m, fd: pair.reader)
+	try closeFd(m, fd: pair.reader)
+	Expect.equal(newEventfd(m, flags: 0), expected: pair.reader)
+	Expect.equal(m.parentHoldsChild(index).unwrap(), expected: "relay fd {copy}")
+	try closeFd(m, fd: copy)
+	Expect.isFalse(m.parentHoldsChild(index).isSome())
+end 'the relay audit follows the parent socket across a duplicate and ignores its reused number'

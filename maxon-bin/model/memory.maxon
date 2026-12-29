@@ -168,6 +168,12 @@ export type Memory
 	var owners as Count
 	var stackLow as Count
 	var stackStart as Count
+	var argsStart = 0 as Count
+	var argsEnd = 0 as Count
+	var envEnd = 0 as Count
+	var resident = 0 as Count
+	var residentHigh = 0 as Count
+	var virtualHigh = 0 as Count
 
 	export static function new() returns Memory
 		return Memory{space: firstMemory, users: 1, mapped: Spans.new(), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0, onDiscard: false, writesFrom: 0, writesTo: highestAddress, races: Races.new(), stores: StoreBuffers.none(), contents: ContentsList.create(0), views: Views.none(), owners: 0, stackLow: highestAddress, stackStart: 0}
@@ -246,6 +252,7 @@ export type Memory
 		let made = self.newPage()
 		if races.started then races.pageMade(pageStart(made), address: pageStart(page))
 		slots.insert(page, value: made)
+		if pageStart(page) < userSpaceEnd then resident = table.successor(resident)
 		if pageStart(page) < stackLow and self.isOfStack(pageStart(page)) then stackLow = pageStart(page)
 		return made
 	end 'ownPage'
@@ -530,6 +537,7 @@ export type Memory
 	end 'map'
 
 	function unmap(mutates self, address Count, length Count)
+		virtualHigh = self.peakVirtualPages()
 		self.replace(address, length: length, word: Option.none)
 	end 'unmap'
 
@@ -541,9 +549,9 @@ export type Memory
 		self.drainsWithin(address, length: length)
 		self.wipe(address, length: length)
 		let seen = self.viewsIn(address, length: length)
+		self.drop(address, length: length)
 		self.place(address, length: length, word: word.clone(), view: view)
 		if word.isSome() then self.settles(address, limit: ir.wrapAdd(address, b: length), word: word.clone().unwrap(), view: view)
-		self.drop(address, length: length)
 		if races.started then races.forgetDiscards(address, length: length)
 		self.viewsLeft(seen)
 	end 'replace'
@@ -614,10 +622,30 @@ export type Memory
 		return held
 	end 'touchedPages'
 
-	// drop frees the touched pages of an aligned span.
+	function peakVirtualPages() returns Count
+		return larger(virtualHigh, b: pageOf(self.mappedBytes()))
+	end 'peakVirtualPages'
+
+	function peakResidentPages() returns Count
+		return larger(residentHigh, b: resident)
+	end 'peakResidentPages'
+
+	// Count the file frames before freeing private copies, or each copy looks like a second resident page.
 	function drop(mutates self, address Count, length Count)
 		cacheHolds = false
-		for page in self.touchedPages(address, length: length) 'held'
+		let pages = self.touchedPages(address, length: length)
+		var lost = pages.count()
+		if not views.list.isEmpty() 'files'
+			for part in self.partsOf(address, length: length) 'parts'
+				if part.view == noView then continue 'parts'
+				let first = pageOf(part.address)
+				let past = ir.wrapAdd(first, b: pageOf(part.length))
+				lost = ir.wrapAdd(lost, b: self.filePages(part.view, first: first, past: past))
+			end 'parts'
+		end 'files'
+		residentHigh = self.peakResidentPages()
+		resident = try resident - lost otherwise panic("model: more pages dropped than resident")
+		for page in pages 'held'
 			self.free(page)
 		end 'held'
 	end 'drop'

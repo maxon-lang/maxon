@@ -1,0 +1,97 @@
+test 'only a search that started a child can leave a process behind'
+	var m = newRig()
+	m.returnedFromMain = true
+	m.exited(7)
+	Expect.equal(m.takeEnding().exitCode().unwrap(), expected: 7)
+end 'only a search that started a child can leave a process behind'
+
+test 'a normal return owes both a live child and one left a zombie'
+	for zombie in [false, true] 'ends'
+		var m = newRig()
+		let id = signalChild(m)
+		if zombie then zombieInRig(m, index: m.childById(id).unwrap(), status: 0, leader: 0)
+		m.returnedFromMain = true
+		m.exited(0)
+		let finding = m.takeEnding().finding().unwrap()
+		Expect.isTrue(finding.oracle == interp.Oracle.leftBehind)
+		Expect.isTrue(finding.found.contains("process {id}"))
+	end 'ends'
+end 'a normal return owes both a live child and one left a zombie'
+
+test 'a release cannot excuse a child in the program s group or a retained handle'
+	var m = newRig()
+	let id = signalChild(m)
+	m.noteRelease(id)
+	Expect.isTrue(m.parentLeak().unwrap().contains("session"))
+	m.switchTo(worker)
+	try expectDone(m, number: linuxSysSetsid, args: Words.create(0), expected: id)
+	m.switchTo(mainThread)
+	Expect.isFalse(m.parentLeak().isSome())
+	let held = callOn(m, number: linuxSysPidfdOpen, args: [id, 0] as Words)
+	Expect.isTrue(m.parentLeak().unwrap().contains("pidfd {held}"))
+	try closeFd(m, fd: held)
+	m.returnedFromMain = true
+	m.exited(0)
+	Expect.equal(m.takeEnding().exitCode().unwrap(), expected: 0)
+end 'a release cannot excuse a child in the program s group or a retained handle'
+
+// Subprocess promises the attached tree ends even on a hard kill. A raw clone has no such promise.
+test 'an abrupt exit owes only the attached tree'
+	var raw = newRig()
+	_ = signalChild(raw)
+	raw.thread.running = Running.intrinsicRunning("main")
+	raw.signalled(target.linuxSignalNumber("SIGKILL"))
+	Expect.isFalse(raw.takeEnding().finding().isSome())
+	var m = newRig()
+	let helper = probeChild(m)
+	m.switchTo(helper)
+	let index = m.processAt
+	(try m.system.children.get(index as ElementIndex) otherwise panic("missing reaper")).servesRun = true
+	_ = probeChild(m)
+	m.switchTo(mainThread)
+	m.thread.running = Running.intrinsicRunning("main")
+	m.signalled(target.linuxSignalNumber("SIGKILL"))
+	Expect.isFalse(m.ended())
+	(try m.system.children.get(index as ElementIndex) otherwise panic("missing reaper")).state = ChildState.zombie
+	m.checkShutdown()
+	Expect.isFalse(m.ended())
+	m.notifyParent()
+	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.leftBehind)
+end 'an abrupt exit owes only the attached tree'
+
+test 'an orphan that a live ancestor would adopt cannot disappear into an external wait'
+	for zombie in [false, true] 'states'
+		var m = newRig()
+		try expectDone(m, number: linuxSysPrctl, args: [linuxPrSetChildSubreaper, 1] as Words, expected: 0)
+		let middle = probeChild(m)
+		m.switchTo(middle)
+		let parent = probeChild(m)
+		m.switchTo(parent)
+		let orphan = probeChild(m)
+		let id = idOfThread(orphan)
+		let index = m.childById(id).unwrap()
+		if zombie then zombieInRig(m, index: index, status: 0, leader: 0)
+		m.thread.running = Running.intrinsicRunning("exit")
+		m.notifyParent()
+		Expect.contains(m.takeEnding().text(), needle: "a gap of processes: adoption of process {id} by subreaper {firstProcessId}")
+		Expect.isFalse(table.itemAt(m.system.children, at: index as Count).state == ChildState.reaped)
+	end 'states'
+end 'an orphan that a live ancestor would adopt cannot disappear into an external wait'
+
+test 'a run owes a live descendant through a reaped process'
+	var m = newRig()
+	let reaper = probeChild(m)
+	m.switchTo(reaper)
+	let owner = m.processAt
+	(try m.system.children.get(owner as ElementIndex) otherwise panic("missing reaper")).servesRun = true
+	let parent = probeChild(m)
+	m.switchTo(parent)
+	let orphan = probeChild(m)
+	m.releaseAddressSpace()
+	m.closeDescriptors(0, past: m.process.fds.slots.count(), why: CloseReason.processExit)
+	m.notifyParent()
+	m.switchTo(reaper)
+	let id = idOfThread(parent)
+	try expectDone(m, number: linuxSysWait4, args: [id, 0, 0, 0] as Words, expected: id)
+	Expect.contains(m.remainingChild().unwrap(), needle: "run of reaper {idOfThread(reaper)} left process {idOfThread(orphan)}")
+end 'a run owes a live descendant through a reaped process'

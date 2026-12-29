@@ -78,20 +78,21 @@ function stageCompiler(stage String, row PlantRow) returns String
 end 'stageCompiler'
 
 // searchedRed runs the lane of the stage's one harness from seed 1 until a batch holds a seed that is red with the row's text
-// or meets a gap of the model, or seeds are run. It is that batch's answer, and unfound where none has one. A run of the lane
-// runs a whole batch, so the seeds come in batches that double.
+// or meets a gap of the model, or all its seeds are run. A step bound needs a batch of one because only the summary counts steps.
 function searchedRed(compiler String, stage String, image CorpusImage, seeds Count, mutates met LaneReds) returns BatchRed
 	var done = 0 as Count
 	while done < seeds 'batches'
 		var size = done if done > firstBatchSeeds else firstBatchSeeds
 		let left = seeds - done
 		if size > left then size = left
+		if met.limit.isSome() then size = 1
 		let first = done + 1
 		let out = stageRun(compiler, stage: stage, arguments: [commandline.fuzzCommandName.clone(), commandline.fuzzSchedulerFlag.clone(), "{commandline.modelFlagPrefix}{image.modelTarget()}", "{commandline.fuzzSeedFlag}{first}", "{commandline.fuzzCountFlag}{size}"])
 		if not out.status.isSuccess() 'red'
 			if not out.status.exitCode().holds(diagnosticsExitCode as ExitInt) then panic("modelplants: the lane cannot run the harness:\n{out.stdout}{out.stderr}")
 			match consumes met.take(out.stdout) 'batch'
 				found(line) then return BatchRed.found(line)
+				exceeded(reason) then return BatchRed.exceeded(reason)
 				gapped(line) then return BatchRed.gapped(line)
 				unfound then break
 				unnamed then panic("modelplants: the lane failed and names no seed:\n{out.stdout}{out.stderr}")
@@ -106,12 +107,13 @@ end 'searchedRed'
 // it, how many reds of other texts came before it, and the time.
 function unfoundFault(row PlantRow, stage String, plants String, image CorpusImage) returns Option with String
 	let started = Clock.nowMs()
-	var met = LaneReds.make(row.red.clone())
+	var met = LaneReds.make(row.red.clone(), limit: row.steps.clone())
 	let answer = searchedRed(stageCompiler(stage, row: row), stage: stage, image: image, seeds: row.seeds, met: met)
 	let elapsed = Clock.elapsedMs(started)
 	let named = "{plants}: row `{row.name}` ({row.file})"
 	match consumes answer 'answer'
 		found(line) then printError("{named}: red after {elapsed} ms, past {met.passedOver} reds of other texts, by {line}\n")
+		exceeded(reason) then return Option.some("{named}: {reason}")
 		gapped(line) then return Option.some("{named}: a run meets a gap of the model, which is no red of the fault's: {line}")
 		unfound then return Option.some("{named}: the harness stays green for seeds 1 to {row.seeds}, for {elapsed} ms: nothing finds the fault" if met.lines.isEmpty() else "{named}: the harness turns red, and by no seed from 1 to {row.seeds} with `{row.red}`, for {elapsed} ms. The other texts, each at its first seed:\n{met.lines.joined(separator: newlineText)}")
 		unnamed then panic("modelplants: {named}: a search ends with a batch that names no seed")
@@ -641,3 +643,15 @@ end 'plant row close-takes-the-count-for-the-last-user-s-end of the-close-of-a-r
 test 'plant row a-trim-does-not-wait-for-another-s of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turns it red'
 	requirePlantTurnsRed("two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back", name: "a-trim-does-not-wait-for-another-s")
 end 'plant row a-trim-does-not-wait-for-another-s of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turns it red'
+
+test 'plant row the-run-keeps-wnowait-status of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+	requirePlantTurnsRed("model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone", name: "the-run-keeps-wnowait-status")
+end 'plant row the-run-keeps-wnowait-status of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+
+test 'plant row the-loss-of-the-reaper-counts-as-a-complete-end of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+	requirePlantTurnsRed("model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone", name: "the-loss-of-the-reaper-counts-as-a-complete-end")
+end 'plant row the-loss-of-the-reaper-counts-as-a-complete-end of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+
+test 'plant row sigchld-does-not-wake-the-reaper of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+	requirePlantTurnsRed("model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone", name: "sigchld-does-not-wake-the-reaper")
+end 'plant row sigchld-does-not-wake-the-reaper of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'

@@ -16,6 +16,7 @@
 //> kill and waitid: the child exists and has no report yet: true
 //> pidfd_send_signal: the descriptor wakes for the killed child: true
 //> wait4: the signal is the one waitid reported: true
+//> wait4: peak memory agrees with the waitid snapshot: true
 //> pidfd_send_signal: after the reap: ESRCH
 
 let childArgument = "group"
@@ -25,6 +26,8 @@ let groupCode = 7 as Count
 let leaderCode = 0 as Count
 
 let childKilled = 2 as Count
+
+let unwrittenPeak = 0xFFFFFFFFFFFFFFFF as Count
 
 function main() returns ExitCode
 	keepRuntimeSignals()
@@ -75,9 +78,9 @@ function groupExit()
 	print("waitid: two peeks agree on the leader's or the group's exit: {first == second and (first == leaderCode or first == groupCode)}\n")
 end 'groupExit'
 
-function peekChild(kind Count, id Count, child Count, code Count) returns Count
+function peekChild(kind Count, id Count, child Count, code Count, usage Count = 0) returns Count
 	let info = __Raw.frameBuffer(linuxSiginfoBytes)
-	let result = syscallRetrying(linuxSysWaitid, arg1: kind, arg2: id, arg3: info, arg4: linuxWaitExited or linuxWaitNoWait)
+	let result = syscallRetrying(linuxSysWaitid, arg1: kind, arg2: id, arg3: info, arg4: linuxWaitExited or linuxWaitNoWait, arg5: usage)
 	if failed(result) then panic("waitid failed: {errnoOf(result)}")
 	if __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) != child then panic("waitid named another child")
 	if __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset) != code then panic("waitid gave the wrong cause")
@@ -113,10 +116,15 @@ function killedChild()
 		count = epollWait(queue, events: event, millis: eventWaitForeverMillis)
 	end 'retry'
 	print("pidfd_send_signal: the descriptor wakes for the killed child: {count == 1 and (__Raw.loadWord32(event, offset: 0) and linuxEpollIn) != 0}\n")
-	let signal = peekChild(linuxIdPidfd, id: fd, child: child, code: childKilled)
+	let usage = __Raw.frameBuffer(linuxRusageBytes)
+	__Raw.storeWord(usage, offset: linuxRusageMaxRssOffset, value: unwrittenPeak)
+	let signal = peekChild(linuxIdPidfd, id: fd, child: child, code: childKilled, usage: usage)
+	let peak = wordAt(usage, offset: linuxRusageMaxRssOffset)
+	__Raw.storeWord(usage, offset: linuxRusageMaxRssOffset, value: unwrittenPeak)
 	let status = __Raw.frameBuffer(wordBytes)
-	let waited = syscallRetrying(linuxSysWait4, arg1: child, arg2: status)
+	let waited = syscallRetrying(linuxSysWait4, arg1: child, arg2: status, arg4: usage)
 	print("wait4: the signal is the one waitid reported: {waited == child and signal == linuxSigkill and __Raw.loadWord32(status, offset: 0) == signal}\n")
+	print("wait4: peak memory agrees with the waitid snapshot: {peak != unwrittenPeak and peak == wordAt(usage, offset: linuxRusageMaxRssOffset)}\n")
 	let gone = __Raw.syscall4(linuxSysPidfdSendSignal, arg1: fd, arg2: 0, arg3: 0, arg4: 0)
 	print("pidfd_send_signal: after the reap: {answerName(gone)}\n")
 	closeIt(queue)

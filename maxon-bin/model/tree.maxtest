@@ -26,7 +26,7 @@ function linkMade(mutates m Machine, holder EntryIndex, name String, path String
 end 'linkMade'
 
 function entryAt(m Machine, path String) returns EntryIndex
-	var walk = Walk.make(rootEntry, path: path, call: SystemCall.newfstatat, asker: m.process.asker())
+	var walk = Walk.make(rootEntry, path: path, call: SystemCall.newfstatat, asker: m.process.asker(m.thread.tid))
 	return match consumes m.system.tree.found(walk, follows: true) 'found'
 		entry(at) gives at
 		refused(_) gives panic("{path} is not in the tree")
@@ -260,7 +260,7 @@ test 'a removed directory keeps its number as long as something holds one that w
 	try expectFreed(m, system: FileSystem.temporary, count: 2, message: "nothing holds the two")
 end 'a removed directory keeps its number as long as something holds one that was removed from it'
 
-test 'the files of another process in /proc are a gap, and its own are there by its id too'
+test 'the image of a process in /proc is a gap until its executable is known'
 	var m = newRig()
 	m.system.tree.namesProcess(firstProcessId + 1)
 	putTreePath(m, path: "/proc/{firstProcessId}/exe")
@@ -268,7 +268,12 @@ test 'the files of another process in /proc are a gap, and its own are there by 
 	putTreePath(m, path: "/proc/{firstProcessId + 1}/exe")
 	try expectGap(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, kind: GapKind.processes, what: "the program of another process")
 	try expectGap(m, number: linuxSysOpenat, args: [currentDirectory, treePath, 0, 0] as Words, kind: GapKind.processes, what: "an open of it")
-end 'the files of another process in /proc are a gap, and its own are there by its id too'
+	m.system.tree.setsImage(firstProcessId + 1, entry: Option.some(m.process.image))
+	try expectDone(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, expected: programPath.byteLength())
+	Expect.equal(storedText(m, address: treeBuffer, count: programPath.byteLength()), expected: programPath)
+	m.system.tree.setsImage(firstProcessId + 1, entry: Option.none)
+	try expectErrno(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, errno: linuxEnoent)
+end 'the image of a process in /proc is a gap until its executable is known'
 
 // NameChange is a call that makes or removes a name, or opens the file of one.
 enum NameChange

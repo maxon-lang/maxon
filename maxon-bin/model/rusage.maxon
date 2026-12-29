@@ -1,0 +1,62 @@
+type ProcessCpu
+	var user as Count
+	var kernel as Count
+
+	static function of(total Count, kernel Count) returns ProcessCpu
+		let user = try total - kernel otherwise panic("model: a thread spent more than its time in system calls")
+		return Self{user: user, kernel: kernel}
+	end 'of'
+end 'ProcessCpu'
+
+extension Machine
+	function processCpu(index ProcessIndex) returns ProcessCpu
+		var total = 0 as Count
+		var kernel = 0 as Count
+		for at in 0 upto system.threads.count() 'threads'
+			let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
+			if t.process != index then continue 'threads'
+			total = ir.wrapAdd(total, b: t.steps)
+			kernel = ir.wrapAdd(kernel, b: t.kernelSteps)
+		end 'threads'
+		return ProcessCpu.of(total, kernel: kernel)
+	end 'processCpu'
+end 'Machine'
+
+// RUSAGE_BOTH includes every child already reaped. Keep nanoseconds until a wait copies out the two timevals.
+type ResourceUsage
+	var userNanos as Count
+	var kernelNanos as Count
+	var maxPages as Count
+
+	static function empty() returns ResourceUsage
+		return ResourceUsage{userNanos: 0, kernelNanos: 0, maxPages: 0}
+	end 'empty'
+
+	function charge(mutates self, cpu ProcessCpu)
+		userNanos = try userNanos + cpu.user * stepNanos otherwise mostElapsedNanos
+		kernelNanos = try kernelNanos + cpu.kernel * stepNanos otherwise mostElapsedNanos
+	end 'charge'
+
+	function saw(mutates self, peak Count)
+		maxPages = larger(maxPages, b: peak)
+	end 'saw'
+
+	function collect(mutates self, child ResourceUsage)
+		userNanos = try userNanos + child.userNanos otherwise mostElapsedNanos
+		kernelNanos = try kernelNanos + child.kernelNanos otherwise mostElapsedNanos
+		self.saw(child.maxPages)
+	end 'collect'
+
+	function words() returns Words
+		var words = Words.filled(linuxRusageBytes / bytesPerWord, value: 0)
+		putTimeval(words, offset: linuxRusageUserOffset, nanos: userNanos)
+		putTimeval(words, offset: linuxRusageSystemOffset, nanos: kernelNanos)
+		table.setItemAt(words, at: linuxRusageMaxRssOffset / bytesPerWord, value: ir.wrapMul(maxPages, b: linuxPageBytes / linuxRusageMaxRssUnitBytes))
+		return words
+	end 'words'
+end 'ResourceUsage'
+
+function putTimeval(mutates words Words, offset Count, nanos Count)
+	table.setItemAt(words, at: offset / bytesPerWord, value: nanos / nanosPerSecond)
+	table.setItemAt(words, at: ir.wrapAdd(offset, b: linuxTimevalMicrosOffset) / bytesPerWord, value: (nanos mod nanosPerSecond) / nanosPerMicro)
+end 'putTimeval'

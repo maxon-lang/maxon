@@ -1,0 +1,75 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3 4, steps 624314
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/runs
+// with: runtime/threads
+//> the reaper collected the group's exit: true
+//> the live child lost its status: true
+//> the tree's end is unconfirmed: true, the wait lost the status: true
+
+let exitsAlone = "leave"
+
+let heldByInput = "read"
+
+let invocationTokens = 2 as Count
+
+let endCode = 7 as Count
+
+function main() returns ExitCode
+	let mode = ownArgument(verbArgument)
+	if streq(mode, right: exitsAlone) 'child'
+		keepRuntimeSignals()
+		if __Raw.syscall0(linuxSysGettid) != osProcessId() then panic("the leader must run the child's main")
+		startUncounted(__Raw.codeAddress("endTheGroup"), record: 0)
+		_ = __Raw.syscall1(linuxSysExit, arg1: 0)
+		panic("the leader returned from exit")
+	end 'child'
+	if streq(mode, right: heldByInput) 'held'
+		_ = syscallRetrying(linuxSysRead, arg1: 0, arg2: __Raw.frameBuffer(wordBytes), arg3: 1)
+		panic("the run released the child's input before it killed the child")
+	end 'held'
+	groupStatus()
+	reaperLost()
+	return 0
+end 'main'
+
+function invocation(mode String) returns Count
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: mode)
+	return argv
+end 'invocation'
+
+function groupStatus()
+	let run = runStarted(invocation(exitsAlone), argc: invocationTokens, output: spawnOutputCollect, flags: 0)
+	let result = runCollected(run, ms: noDeadline)
+	let exited = subprocessResultStatusKind(result) == resultExited
+	let code = subprocessResultStatusCode(result)
+	subprocessResultRelease(result)
+	if exited and code == 0 then panic("the run kept the leader's exit instead of the group's")
+	print("the reaper collected the group's exit: {exited and code == endCode}\n")
+end 'groupStatus'
+
+function endTheGroup(_ Count) returns Count
+	return __Raw.syscall1(linuxSysExitGroup, arg1: endCode)
+end 'endTheGroup'
+
+function reaperLost()
+	let argv = invocation(heldByInput)
+	let child = subprocessSpawnStreaming(programOf(argv), argv: argv, argc: invocationTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if child == noHandle then panic("the streaming child did not start")
+	let wait = runWaitOf(child)
+	if failed(signalProcess(wordAt(wait, offset: waitReaperOffset), signal: killSignal)) then panic("the reaper was not killed")
+	let lostAlive = subprocessAwaitLoss(child) and not hostEnded(wordAt(wait, offset: waitChildOffset))
+	print("the live child lost its status: {lostAlive}\n")
+	let ended = subprocessEndTree(child)
+	let waited = subprocessWaitExit(child, ms: noDeadline)
+	subprocessReleaseHandle(child)
+	if lostAlive and ended == 0 then panic("the run confirmed a tree it could not see after losing its reaper")
+	print("the tree's end is unconfirmed: {ended == endTreeUnconfirmed}, the wait lost the status: {waited == reapedElsewhereAnswer}\n")
+end 'reaperLost'
