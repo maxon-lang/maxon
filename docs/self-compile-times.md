@@ -2187,6 +2187,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 10:14:23 | 81d605fb | Two reds of main: fileOpen has its parameter how again, and each function that a case gives in the place of a stub says it | 574955 | 10427 | 10039 | 10002 | 28155392 | 2150.5 | 2262.4 | eric-pc x64-windows | Lint +2.0% since 1860e96c, Instructions +3.82% since f885fe9b | 5381 | 125243 | 3.8 | 2.2 | 1.4 | 33893 | — | 283900850765 (index 97.793759, 43fce284) |
 | 2026-12-29 10:32:00 | b365bda7 | The debug info step selects a frame past the runtime's by the number its backtrace gives it | 574955 | 10375 | 10294 | 9929 | 28155392 | 2145.1 | 2263.4 | eric-pc x64-windows | Lint +2.7% since 1860e96c, Instructions +3.96% since f885fe9b | 5362 | 125243 | 0.7 | 2.8 | 0.2 | 34140 | — | 284038429230 (index 97.921553, 43fce284) |
 | 2026-12-29 10:40:46 | 0e39086f | maxgrep tells a binary file by a NUL anywhere in it, as ripgrep does | 574979 | 10316 | 10507 | 9954 | 28153792 | 2150.0 | 2263.2 | eric-pc x64-windows | Lint +1.6% since 1860e96c, Instructions +3.98% since f885fe9b | 5395 | 125191 | 1.7 | 0.2 | 1.2 | 33743 | — | 284094268804 (index 97.944720, per 1000 lines) |
+| 2026-12-29 10:57:40 | bf0f97a0 | Keep vectors off calls in byte search, LICM, and CSE so sanitized builds work | 574992 | 10373 | 10204 | 9876 | 28154624 | 2147.0 | 2262.3 | eric-pc x64-windows | Lint +3.1% since 1860e96c, Instructions +4.10% since f885fe9b | 5399 | 125201 | 2.0 | 0.9 | 2.5 | 34259 | — | 284532525260 (index 98.058557, 0e39086f) |
 
 ## Accepted rises
 
@@ -3539,6 +3540,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 10:14:23 | 81d605fb | eric-pc x64-windows | 6 | 51281546 | 11395.2 | 15546 | 1203.8 | 1.998 | 2.00 | 1.78 | — | 31680902 | 2.000 |
 | 2026-12-29 10:32:00 | b365bda7 | eric-pc x64-windows | 6 | 51281546 | 11395.2 | 15250 | 1204.1 | 1.998 | 2.04 | 1.79 | — | 31680902 | 2.000 |
 | 2026-12-29 10:40:46 | 0e39086f | eric-pc x64-windows | 6 | 51275331 | 11394.4 | 15156 | 1201.1 | 1.998 | 2.08 | 1.79 | — | 31680902 | 2.000 |
+| 2026-12-29 10:57:40 | bf0f97a0 | eric-pc x64-windows | 6 | 51276941 | 11394.6 | 15296 | 1201.1 | 1.998 | 2.23 | 1.82 | — | 31680902 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
