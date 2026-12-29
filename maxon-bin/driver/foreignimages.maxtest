@@ -366,22 +366,39 @@ function signedFrom(image LinkedImage, at Count, address Count) returns Count
 	return target.sum(address, b: target.readLittle(image.bytes, at: at, width: framesFieldBytes)) and 0xFFFFFFFF
 end 'signedFrom'
 
-// hasFrame is whether an image for Linux tells an unwinder of the frame of the code at an address, which it finds as a C library does.
-function hasFrame(image LinkedImage, address Count) returns bool
+// ImageFrameRow is a row of the table of an image's frames: where a run of code starts, and where the file has the run's entry.
+type ImageFrameRow
+	var start as Count
+	var entryAt as Count
+
+	static function make(start Count, entryAt Count) returns ImageFrameRow
+		return ImageFrameRow{start: start, entryAt: entryAt}
+	end 'make'
+end 'ImageFrameRow'
+
+// frameRowsOf are the rows that an image for Linux has for an unwinder, in their order.
+function frameRowsOf(image LinkedImage) returns Array with ImageFrameRow
 	let headers = try target.elfProgramHeaders(image.bytes) otherwise panic("foreign images: the headers of the image run past its end")
 	for header in headers 'headers'
 		if header.kind != target.elfProgramGnuFrames then continue 'headers'
+		var rows = Array.create(0) as Array with ImageFrameRow
 		let count = target.readLittle(image.bytes, at: target.sum(header.fileOffset, b: framesHeaderBytes - framesFieldBytes), width: framesFieldBytes)
 		for index in 0 upto count 'rows'
 			let row = target.sum(header.fileOffset, b: target.sum(framesHeaderBytes, b: target.product(index, b: framesRowBytes)))
-			let start = signedFrom(image, at: row, address: header.address)
-			let entry = signedFrom(image, at: target.sum(row, b: framesFieldBytes), address: header.fileOffset)
-			let bytes = target.readLittle(image.bytes, at: target.sum(entry, b: framesHeaderBytes), width: framesFieldBytes)
-			if address >= start and address < target.sum(start, b: bytes) then return true
+			rows.push(ImageFrameRow.make(signedFrom(image, at: row, address: header.address), entryAt: signedFrom(image, at: target.sum(row, b: framesFieldBytes), address: header.fileOffset)))
 		end 'rows'
-		return false
+		return rows
 	end 'headers'
 	panic("foreign images: the image names no frames")
+end 'frameRowsOf'
+
+// hasFrame is whether an image for Linux tells an unwinder of the frame of the code at an address, which it finds as a C library does.
+function hasFrame(image LinkedImage, address Count) returns bool
+	for row in frameRowsOf(image) 'rows'
+		let bytes = target.readLittle(image.bytes, at: target.sum(row.entryAt, b: framesHeaderBytes), width: framesFieldBytes)
+		if address >= row.start and address < target.sum(row.start, b: bytes) then return true
+	end 'rows'
+	return false
 end 'hasFrame'
 
 // mappedAddress is where the image has the code of a symbol, whose line in the map is its place, its size and its name.
@@ -535,3 +552,168 @@ test 'an image of a program with a static library has every mark of a foreign pa
 	made.ended()
 	requireWorkerParts(image, symbols: foreignPartMarks, names: StringArray.create(0), present: true, of: "a program with a static library")
 end 'an image of a program with a static library has every mark of a foreign part'
+
+// linuxPartOf is the part, of a foreign type whose key is an owner, that the link makes of archives under tests/support for a target.
+function linuxPartOf(owner String, archives StringArray, functions ast.StringList, platform ast.Target) returns backend.ForeignPart
+	var files = StaticLibraryFiles.make(false)
+	var named = objects.NamedArchives.create(0)
+	for name in archives 'archives'
+		named.push(files.archiveAt(name, path: "{partFixtureDirectory}/elf/{platform.arch.name}/{name}.a"))
+	end 'archives'
+	let home = project.findHome()
+	let part = objects.foreignPartOf(functions.clone(), archives: named, opensLibraries: false, support: files.supportFile(home, name: foreignSupportArchive(platform)), systemNames: files.supportFile(home, name: foreignSystemNames(platform)), platform: platform)
+	return match consumes part 'part'
+		laid(layout) gives backend.ForeignPart.make(owner.clone(), layout: layout)
+		refused(findings) gives panic("foreign images: {owner} for {platform.name()}: {table.itemAt(findings, at: 0).message}")
+	end 'part'
+end 'linuxPartOf'
+
+// linuxPartsOf are two parts: one that holds something of each segment, whose data ends with zeros, and one of code and constants.
+function linuxPartsOf(platform ast.Target) returns backend.ForeignParts
+	var parts = backend.ForeignParts.create(0)
+	parts.push(linuxPartOf("app::Glue.open", archives: ["glue", "legacy"], functions: ["glue_sort_gcc", "glue_cells_clang", "glue_square_of_gcc"], platform: platform))
+	parts.push(linuxPartOf("app::Strings.open", archives: ["strings"], functions: ["strings_sum_gcc"], platform: platform))
+	return parts
+end 'linuxPartsOf'
+
+let linuxImageTargets = [ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)]
+
+test 'an image for Linux tells an unwinder of the frames of its static libraries past those of the program, and without a callback of theirs alone'
+	var made = TestDirectory.make("images", of: "foreign")
+	for platform in linuxImageTargets 'targets'
+		let shared = sharedFor(made, platform: platform)
+		var counts = project.CountList.create(0)
+		for (name, source) in [("calling", callingImageSource), ("lending", lendingImageSource)] 'images'
+			let image = linkedImage(made, shared: shared, platform: platform, name: name, source: source, parts: linuxPartsOf(platform))
+			let what = "the image {name} for {platform.name()}"
+			let loads = try target.elfLoads(image.bytes) otherwise panic("foreign images: the headers of {what} run past its end")
+			let code = table.itemAt(loads, at: staticImageHeaders)
+			let rows = frameRowsOf(image)
+			var ofParts = 0 as Count
+			for (i, row) in rows.enumerated() 'rows'
+				let start = row.start
+				if i > 0 and start <= table.itemAt(rows, at: table.predecessor(i as Count)).start then panic("foreign images: row {i} of {what} is out of order")
+				if start < code.address then continue 'rows'
+				if start >= target.sum(code.address, b: code.memoryBytes) then panic("foreign images: row {i} of {what} is past the code of the parts")
+				if not hasFrame(image, address: start) then panic("foreign images: the entry of row {i} of {what} does not hold the row's code")
+				ofParts = target.sum(ofParts, b: 1)
+			end 'rows'
+			counts.push(ofParts)
+			let ofProgram = try rows.count() - ofParts otherwise panic("foreign images: more rows of parts than rows")
+			if (ofProgram > 0) != (name == "lending") then panic("foreign images: {what} has {ofProgram} rows of the program's code")
+		end 'images'
+		if counts.get(0) == 0 or counts.get(0) != counts.get(1) then panic("foreign images: the parts for {platform.name()} have {counts.get(0)} rows in one image and {counts.get(1)} in another")
+	end 'targets'
+	made.ended()
+end 'an image for Linux tells an unwinder of the frames of its static libraries past those of the program, and without a callback of theirs alone'
+
+// touchingImageSource is a test of the runtime that touches the address its second argument gives as the first says, or prints how memory lies: its own, or that of the process that serves as the reaper of its child.
+let touchingImageSource = "let childDeadline = 60000 as WaitDeadlineMs\n\n// addressOf is the number of an address in 16 hexadecimal digits.\nfunction addressOf(digits String) returns Count\n\tvar address = 0 as Count\n\tfor i in 0 upto digits.byteLength() 'digits'\n\t\tlet digit = digits.byteAt(i) as Count\n\t\taddress = (try address shl 4 otherwise 0) or __Raw.wrappingAdd(digit and 15, right: 9 if digit >= 97 else 0)\n\tend 'digits'\n\treturn address\nend 'addressOf'\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args()\n\tlet action = try args.get(1) otherwise \"\"\n\tif action == \"maps\" 'maps'\n\t\tprint(try File.readText(FilePath.init(\"/proc/self/maps\")) otherwise \"unread\")\n\t\treturn 0\n\tend 'maps'\n\tif action == \"reaper\" 'reaper'\n\t\tlet ran = try Subprocess.run(Executable.path(FilePath.init(\"/bin/sh\")), arguments: [\"-c\", \"readlink /proc/$PPID/exe && cat /proc/$PPID/maps\"], deadline: childDeadline) otherwise return 5\n\t\tprint(ran.stdout)\n\t\treturn 0\n\tend 'reaper'\n\tlet address = addressOf(try args.get(2) otherwise \"\")\n\t// What a touch gives is printed, so that none is dropped as unused.\n\tif action == \"read\" 'read'\n\t\tprint(\"\{__Raw.loadByte(address, offset: 0)\}\\n\")\n\t\treturn 0\n\tend 'read'\n\tif action == \"write\" 'write'\n\t\t__Raw.storeByte(address, offset: 0, value: 0)\n\t\treturn 0\n\tend 'write'\n\tif action == \"jump\" 'jump'\n\t\tprint(\"\{__Raw.callCode1(address, arg1: 0)\}\\n\")\n\t\treturn 0\n\tend 'jump'\n\treturn 4\nend 'main'\n"
+
+// refusingImageSource is a test of the runtime, past the text of the denials, that has Linux refuse every munmap from then on and becomes the program at its argument's path.
+let refusingImageSource = "\nfunction main() returns ExitCode\n\tlet path = cStringOf(try CommandLine.args().get(1) otherwise \"\")\n\tlet words = allocUncounted(2 * wordBytes)\n\t__Raw.storeWord(words, offset: 0, value: path)\n\t__Raw.storeWord(words, offset: wordBytes, value: 0)\n\tcallRefused(linuxSysMunmap, errno: linuxEperm)\n\treturn try (__Raw.wrappingSub(0, right: __Raw.syscall3(linuxSysExecve, arg1: path, arg2: words, arg3: 0)) as ExitCode) otherwise 3\nend 'main'\n"
+
+let denialsFile = "../../tests/support/runtime/denials.maxon"
+
+// touchingExecutable is touchingImageSource for a target, with two parts in the image, or none.
+function touchingExecutable(made TestDirectory, platform ast.Target) returns String
+	let file = FilePath.joinedSpelling(made.path, name: "touching{sourceExtension}")
+	writeSource(file, text: touchingImageSource)
+	return compileRuntimeTestAt(file, made: made, name: "touching", target: platform, countAllocations: false, parts: Option.some(linuxPartsOf(platform)))
+end 'touchingExecutable'
+
+// partSegmentsOf are the segments of the parts in an executable for Linux.
+function partSegmentsOf(exe String) returns target.ElfSegments
+	let loads = try target.elfLoads(fileBytesAt(exe)) otherwise panic("foreign images: the headers of {exe} run past its end")
+	var segments = target.ElfSegments.create(0)
+	for (i, load) in loads.enumerated() 'loads'
+		if i >= staticImageHeaders then segments.push(load.clone())
+	end 'loads'
+	if segments.count() != objects.PartSegment.allCases.count() then panic("foreign images: {exe} has {segments.count()} segments of parts")
+	return segments
+end 'partSegmentsOf'
+
+function linuxRunOf(exe String, arguments StringArray) returns ProgramOutput
+	return ranProgram(exe, environment: StringArray.create(0), arguments: arguments, what: "foreign images: {exe}")
+end 'linuxRunOf'
+
+// An arm64 instruction starts at a multiple of its bytes, and a jump to another place is another fault.
+let jumpPlaceBytes = 4 as Count
+
+// requireLinuxFault runs the touching program to read, write or jump at an address, which must end it with a fault there: a read or a write at an
+// instruction of the program, a jump at the address itself, or on arm64 at the instruction that holds it.
+function requireLinuxFault(exe String, action String, address Count) throws TestFailure
+	let isJump = action == "jump"
+	let touched = address and not table.predecessor(jumpPlaceBytes) if isJump and hostTarget().arch == ast.TargetArch.arm64 else address
+	let out = linuxRunOf(exe, arguments: [action.clone(), "{touched:016x}"] as StringArray)
+	let what = "{action} at {touched:x}: {out.stdout}{out.stderr}"
+	try Expect.isTrue(target.shellExitCodeOf(out.status) != 0, message: what)
+	try Expect.isTrue(out.stderr.startsWith("panic: nil pointer or invalid memory access at rip=0x"), message: what)
+	try Expect.equal(out.stderr.contains("rip=0x{touched:016x} "), expected: isJump, message: what)
+end 'requireLinuxFault'
+
+// The image is mapped by whole pages, so the last byte of a segment's last page is as much a part's as its first.
+test 'a program for Linux faults as it reads, writes or jumps at the first and the last byte of each segment of its static libraries'
+	if hostTarget().system != ast.TargetSystem.linux then return
+	var made = TestDirectory.make("images", of: "parts")
+	let exe = touchingExecutable(made, platform: hostTarget())
+	for segment in partSegmentsOf(exe) 'segments'
+		let past = alignedTo(target.sum(segment.address, b: segment.memoryBytes), alignment: pePageBytes)
+		for address in [segment.address, target.sum(segment.address, b: table.predecessor(segment.memoryBytes)), table.predecessor(past)] as project.CountList 'addresses'
+			for action in ["read", "write", "jump"] 'actions'
+				try requireLinuxFault(exe, action: action, address: address)
+			end 'actions'
+		end 'addresses'
+	end 'segments'
+	made.ended()
+end 'a program for Linux faults as it reads, writes or jumps at the first and the last byte of each segment of its static libraries'
+
+// linesWithin are the lines of a process's memory, as /proc/<id>/maps has them, that overlap addresses from one up to another.
+function linesWithin(maps String, from Count, until Count) returns StringArray
+	var found = StringArray.create(0)
+	for line in maps.lines() 'lines'
+		let bounds = (try line.split(" ").get(0) otherwise "").split("-")
+		if bounds.count() != 2 then continue 'lines'
+		if parseHexCount(bounds.get(0)) < until and parseHexCount(bounds.get(1)) > from then found.push(line.clone())
+	end 'lines'
+	return found
+end 'linesWithin'
+
+// The reaper of a child is a process of the program's image, started in a role of its own.
+test 'neither a program for Linux nor another role of its image has any memory where its static libraries lay'
+	if hostTarget().system != ast.TargetSystem.linux then return
+	var made = TestDirectory.make("images", of: "parts")
+	let exe = touchingExecutable(made, platform: hostTarget())
+	let segments = partSegmentsOf(exe)
+	let from = table.itemAt(segments, at: 0).address
+	let last = table.itemAt(segments, at: table.predecessor(segments.count()))
+	let until = target.sum(last.address, b: last.memoryBytes)
+	for role in ["maps", "reaper"] 'roles'
+		let out = linuxRunOf(exe, arguments: [role.clone()] as StringArray)
+		if out.stderr != "" or target.shellExitCodeOf(out.status) != 0 then panic("foreign images: {role} says {out.stderr}")
+		// The program's own code is there, so these are the maps of a process of the image.
+		if linesWithin(out.stdout, from: programSegmentAt, until: from).count() < staticImageHeaders or not out.stdout.contains(exe) then panic("foreign images: {role} is of no process of the image: {out.stdout}")
+		let left = linesWithin(out.stdout, from: from, until: until)
+		if not left.isEmpty() then panic("foreign images: {role} has {left.joined("\n")}")
+	end 'roles'
+	made.ended()
+end 'neither a program for Linux nor another role of its image has any memory where its static libraries lay'
+
+// Where the first segment of an image for Linux lies.
+let programSegmentAt = 0x400000 as Count
+
+test 'a program whose static libraries Linux does not remove ends before its own code with a line that says so'
+	if hostTarget().system != ast.TargetSystem.linux then return
+	var made = TestDirectory.make("images", of: "parts")
+	let exe = linkedExecutable(made, shared: sharedFor(made, platform: hostTarget()), platform: hostTarget(), name: "kept", source: partProgramSource, parts: linuxPartsOf(hostTarget()))
+	let file = FilePath.joinedSpelling(made.path, name: "refusing{sourceExtension}")
+	writeSource(file, text: "{try File.readText(FilePath.init(denialsFile)) otherwise panic("foreign images: {denialsFile} is not read")}{refusingImageSource}")
+	let refusing = compileRuntimeTestAt(file, made: made, name: "refusing", target: hostTarget(), countAllocations: false)
+	let out = linuxRunOf(refusing, arguments: [exe.clone()] as StringArray)
+	let unrefused = linuxRunOf(exe, arguments: StringArray.create(0))
+	made.ended()
+	Expect.equal(out.stdout, expected: "")
+	Expect.equal(out.stderr, expected: "maxon: Linux refused to remove the memory of the program's static libraries (munmap failed)\n")
+	Expect.equal(target.shellExitCodeOf(out.status), expected: refusedStartExitCode)
+	Expect.equal(unrefused.stdout, expected: "hello\n")
+end 'a program whose static libraries Linux does not remove ends before its own code with a line that says so'

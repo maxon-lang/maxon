@@ -102,16 +102,16 @@ end 'countingArm64'
 // linuxTargets are the targets whose image a system's loader can bind to C's functions.
 let linuxTargets = [ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)]
 
-function linkedAlone(consumes u CodeUnit, platform ast.Target) returns Linked
+function linkedAlone(consumes u CodeUnit, platform ast.Target, describes bool = false, consumes foreignParts ForeignParts = ForeignParts.create(0)) returns Linked
 	var own = UnitList.create(0)
 	own.push(u)
-	return linkedFrom(LinkUnits.make(freeze(UnitList.create(0)), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), platform: platform)
+	return linkedFrom(LinkUnits.make(freeze(UnitList.create(0)), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), platform: platform, describes: describes, foreignParts: foreignParts)
 end 'linkedAlone'
 
 // linkResult is what the link of the units that starts at entry gives, an image or what it refuses.
-function linkResult(consumes units LinkUnits, entry String, platform ast.Target, describes bool = false) returns Linked
+function linkResult(consumes units LinkUnits, entry String, platform ast.Target, describes bool = false, consumes foreignParts ForeignParts = ForeignParts.create(0)) returns Linked
 	var shares = table.Shares.make(Option.none)
-	return link(units, entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: describes, countsCopies: false)
+	return link(units, entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: describes, countsCopies: false, foreignParts: foreignParts)
 end 'linkResult'
 
 // expectRefused holds the link of u alone to refuse it with refusal.
@@ -123,8 +123,8 @@ function expectRefused(consumes u CodeUnit, platform ast.Target, refusal String)
 end 'expectRefused'
 
 // linkedFrom is the image of the units that starts at entry, which the link must not refuse.
-function linkedFrom(consumes units LinkUnits, entry String, platform ast.Target, describes bool = false) returns Linked
-	let linked = linkResult(units, entry: entry, platform: platform, describes: describes)
+function linkedFrom(consumes units LinkUnits, entry String, platform ast.Target, describes bool = false, consumes foreignParts ForeignParts = ForeignParts.create(0)) returns Linked
+	let linked = linkResult(units, entry: entry, platform: platform, describes: describes, foreignParts: foreignParts)
 	if linked.refused.count() > 0 then panic("the link refuses: {linked.refused.get(0)}")
 	return linked
 end 'linkedFrom'
@@ -414,16 +414,26 @@ end 'the system loader writes every word of the imports of such an image, which 
 // stampedWord is the word after the count of the workers in the image of countingUnit, held to the build ID of its code.
 function stampedWord(platform ast.Target, marker FullRangeInt) returns Count
 	let linked = linkedAlone(countingUnit(platform.arch, marker: marker, named: true), platform: platform)
+	let stamp = workerStampOf(linked, platform: platform, marker: marker)
+	let expected = numberOfBuildId(linked.buildId)
+	if stamp != expected then panic("the image for {platform.name()} holds {stamp} where the build ID of its code is {expected}")
+	return stamp
+end 'stampedWord'
+
+// numberOfBuildId is a build ID's bytes read as one number, as mxdbg.stampBuildId writes every build ID.
+function numberOfBuildId(buildId ByteArray) returns Count
+	var stamped = ByteArray.create(wordBytes)
+	mxdbg.stampBuildId(stamped, at: 0, buildId: buildId)
+	return fileWord64(stamped, at: 0)
+end 'numberOfBuildId'
+
+// workerStampOf is the word after the count of the workers, which is 0, in an image of countingUnit.
+function workerStampOf(linked Linked, platform ast.Target, marker FullRangeInt) returns Count
 	let count = addressNamed(linked, u: countingUnit(platform.arch, marker: marker, named: true), symbol: ir.rtSymbol(ir.Rt.rtForeignWorkers))
 	let at = target.sum(linked.image.dataOffset, b: try count - linked.image.base - linked.image.dataRva otherwise panic("the count of the workers is not in the data"))
 	if fileWord64(linked.image.file, at: at) != 0 then panic("the count of the workers is not zero")
-	let stamp = fileWord64(linked.image.file, at: target.sum(at, b: foreignImageStampOffset))
-	// The word is the digest's bytes read as one number, as mxdbg.stampBuildId writes every build ID.
-	var expected = ByteArray.create(wordBytes)
-	mxdbg.stampBuildId(expected, at: 0, buildId: linked.buildId)
-	if stamp != fileWord64(expected, at: 0) then panic("the image for {platform.name()} holds {stamp} where the build ID of its code is {fileWord64(expected, at: 0)}")
-	return stamp
-end 'stampedWord'
+	return fileWord64(linked.image.file, at: target.sum(at, b: foreignImageStampOffset))
+end 'workerStampOf'
 
 test 'the link writes the build ID of the code after the count of the workers of foreign libraries, on Linux and Windows'
 	var platforms = linuxTargets.clone()

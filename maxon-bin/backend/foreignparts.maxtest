@@ -1,4 +1,5 @@
-// Where the four sections of the parts put each part's piece, over sizes written by hand.
+// Where the four sections of the parts put each part's piece, over sizes written by hand, and what an ELF image holds of the parts of the archives
+// under tests/support/objects/static/elf, linked with an entry written by hand and read back from its bytes.
 
 // dataPart is a part with data alone, of which the file holds held bytes of size.
 function dataPart(held Count, size Count) returns SegmentSizes
@@ -47,3 +48,191 @@ test 'the first part whose pages take the parts together past the most that they
 	Expect.isTrue(firstPartPast(fourParts(), most: 12288, pageBytes: 4096).holds(1))
 	Expect.isTrue(firstPartPast(fourParts(), most: 100, pageBytes: 4096).holds(0))
 end 'the first part whose pages take the parts together past the most that they may take is named'
+
+// ElfPartCase is a part to link into an ELF image: archives, by their names, and the functions that its type declares.
+type ElfPartCase
+	var archives as StringArray
+	var functions as ast.StringList
+
+	static function make(consumes archives StringArray, consumes functions ast.StringList) returns ElfPartCase
+		return ElfPartCase{archives: archives, functions: functions}
+	end 'make'
+
+	function owner() returns String
+		return archives.joined(separator: "-")
+	end 'owner'
+end 'ElfPartCase'
+
+typealias ElfPartCases = Array with ElfPartCase
+
+// elfPartCases are three parts, of which the first alone holds data that is not zero, and the last has no data at all.
+function elfPartCases() returns ElfPartCases
+	return [ElfPartCase.make(["glue", "legacy"], functions: ["glue_sort_gcc", "glue_cells_clang", "glue_square_of_gcc"]), ElfPartCase.make(["ctors"], functions: zeroDataFunctions.clone()), ElfPartCase.make(["strings"], functions: bareFunctions.clone())] as ElfPartCases
+end 'elfPartCases'
+
+let zeroDataFunctions = ["ctors_order_gcc"] as ast.StringList
+
+let bareFunctions = ["strings_sum_gcc"] as ast.StringList
+
+function archiveAt(name String, path String) returns objects.NamedArchive
+	let file = try FilePath.from(path) otherwise panic("parts: {path} is not a path")
+	return objects.NamedArchive.make(name.clone(), path: path.clone(), content: objects.ArchiveContent.read(try File.readBinary(file) otherwise panic("parts: cannot read {path}")))
+end 'archiveAt'
+
+// elfPartOf is the part of a case for a target, laid out by the door that a compile takes.
+function elfPartOf(made ElfPartCase, platform ast.Target) returns ForeignPart
+	let runtime = "../../runtime/foreign/{platform.name()}"
+	var archives = objects.NamedArchives.create(0)
+	for name in made.archives 'archives'
+		archives.push(archiveAt(name, path: "../../tests/support/objects/static/elf/{platform.arch.name}/{name}.a"))
+	end 'archives'
+	return match consumes objects.foreignPartOf(made.functions.clone(), archives: archives, opensLibraries: false, support: archiveAt("support", path: "{runtime}-support.a"), systemNames: archiveAt("names", path: "{runtime}-system-names.txt"), platform: platform) 'part'
+		laid(layout) gives ForeignPart.make("app::{made.owner()}.open", layout: layout)
+		refused(findings) gives panic("parts: {made.owner()} for {platform.name()}: {table.itemAt(findings, at: 0).message}")
+	end 'part'
+end 'elfPartOf'
+
+function elfPartsOf(cases ElfPartCases, platform ast.Target) returns ForeignParts
+	var parts = ForeignParts.create(0)
+	for made in cases 'cases'
+		parts.push(elfPartOf(made, platform: platform))
+	end 'cases'
+	return parts
+end 'elfPartsOf'
+
+// namingUnit is an entry that names each of the symbols and the count of the workers.
+function namingUnit(arch ast.TargetArch, symbols ast.StringList) returns CodeUnit
+	var u = CodeUnit.new()
+	u.defineData(ir.rtSymbol(ir.Rt.rtForeignWorkers), size: foreignImageStampOffset + wordBytes)
+	beginOwn(u, symbol: ir.rtSymbol(ir.Rt.rtEntry))
+	for symbol in symbols 'symbols'
+		match arch 'arch'
+			x64 then u.asm.leaSymbol(rbx, symbol: symbol)
+			arm64 then u.asm.arm64Address(stubTemp, symbol: symbol)
+			wasm32 then panic("parts: wasm32 has no part")
+		end 'arch'
+	end 'symbols'
+	u.asm.endLabels()
+	return u
+end 'namingUnit'
+
+// rangeSymbols are the bounds of the parts and then their tables.
+function rangeSymbols() returns ast.StringList
+	return [ir.rtSymbol(ir.Rt.rtForeignPartsStart), ir.rtSymbol(ir.Rt.rtForeignPartsEnd), ir.rtSymbol(ir.Rt.rtForeignPartTables)]
+end 'rangeSymbols'
+
+function segmentFlags(segment objects.PartSegment) returns Count
+	return match segment 'segment'
+		code gives target.elfSegmentRead or target.elfSegmentExecute
+		constants or
+		relocatedConstants gives target.elfSegmentRead
+		data gives target.elfSegmentRead or target.elfSegmentWrite
+	end 'segment'
+end 'segmentFlags'
+
+test 'an ELF image has the parts last, a segment for each that has bytes, none of which shares a page in memory or in the file'
+	for platform in linuxTargets 'platforms'
+		for cases in [elfPartCases(), [ElfPartCase.make(["ctors"], functions: zeroDataFunctions.clone())], [ElfPartCase.make(["strings"], functions: bareFunctions.clone())]] as Array with ElfPartCases 'images'
+			try expectPartSegments(cases, platform: platform)
+		end 'images'
+	end 'platforms'
+end 'an ELF image has the parts last, a segment for each that has bytes, none of which shares a page in memory or in the file'
+
+function expectPartSegments(cases ElfPartCases, platform ast.Target) throws TestFailure
+	let parts = elfPartsOf(cases, platform: platform)
+	let rooms = roomsOf(shapesOf(parts), pageBytes: elfPageBytes)
+	let u = namingUnit(platform.arch, symbols: rangeSymbols())
+	let linked = linkedAlone(namingUnit(platform.arch, symbols: rangeSymbols()), platform: platform, foreignParts: parts)
+	let file = linked.image.file.clone()
+	let loads = headersOfKind(programHeadersOf(file), kind: target.elfProgramLoad)
+	var next = elfStaticHeaderCount
+	var past = table.itemAt(loads, at: table.predecessor(next)).clone()
+	for segment in objects.PartSegment.allCases 'segments'
+		let room = table.itemAt(rooms, at: segment.ordinal as Count)
+		if room.size == 0 then continue 'segments'
+		let what = "{segment.name} of {cases.count()} parts for {platform.name()}"
+		let load = table.itemAt(loads, at: next).clone()
+		next = table.successor(next)
+		try Expect.equal(load.flags, expected: segmentFlags(segment), message: "the access of the {what}")
+		try Expect.equal(load.address mod elfPageBytes, expected: 0 as Count, message: "the {what} on a page")
+		try Expect.equal(elfAddress(load.offset), expected: load.address, message: "the {what} in the file")
+		try Expect.isTrue(load.address >= target.alignUp(target.sum(past.address, b: past.memoryBytes), alignment: elfPageBytes), message: "the {what} past the pages of the segment before")
+		try Expect.isTrue(load.offset >= target.alignUp(target.sum(past.offset, b: past.fileBytes), alignment: elfPageBytes), message: "the {what} past the pages of the file of the segment before")
+		if segment == objects.PartSegment.data 'data'
+			try Expect.equal(load.memoryBytes, expected: target.alignUp(room.size, alignment: elfPageBytes), message: "the memory of the {what}")
+			try Expect.equal(load.fileBytes, expected: room.held, message: "the {what} that the file holds")
+		end 'data' else 'whole'
+			try Expect.equal(load.memoryBytes, expected: room.size, message: "the memory of the {what}")
+			try Expect.equal(load.fileBytes, expected: room.size, message: "the {what} that the file holds")
+		end 'whole'
+		past = load
+	end 'segments'
+	try Expect.equal(loads.count(), expected: next, message: "the segments for {platform.name()}")
+	let first = table.itemAt(loads, at: elfStaticHeaderCount)
+	try Expect.equal(addressNamed(linked, u: u, symbol: table.itemAt(rangeSymbols(), at: 0)), expected: first.address, message: "the start of the parts")
+	try Expect.equal(addressNamed(linked, u: u, symbol: table.itemAt(rangeSymbols(), at: 1)), expected: target.alignUp(target.sum(past.address, b: past.memoryBytes), alignment: elfPageBytes), message: "the end of the parts")
+	// The tables stay in the program's own constants.
+	let tables = addressNamed(linked, u: u, symbol: table.itemAt(rangeSymbols(), at: 2))
+	var at = fileOffsetOf(programHeadersOf(file), address: tables, bytes: wordBytes, flags: target.elfSegmentRead)
+	for made in cases 'tables'
+		try Expect.equal(fileWord64(file, at: target.sum(at, b: target.partTableStartOffset)), expected: at, message: "the place of the table of {made.owner()}")
+		at = target.sum(at, b: fileWord64(file, at: at))
+	end 'tables'
+	try Expect.equal(fileWord64(file, at: at), expected: 0 as Count, message: "the word that ends the tables")
+end 'expectPartSegments'
+
+test 'the table of the frames of an ELF image with parts has the rows of all of them in the order of the code, each to its own entry'
+	for platform in linuxTargets 'platforms'
+		let parts = elfPartsOf(elfPartCases(), platform: platform)
+		let expected = partRowCount(parts)
+		let linked = linkedAlone(namingUnit(platform.arch, symbols: rangeSymbols()), platform: platform, foreignParts: parts)
+		let file = linked.image.file.clone()
+		let headers = programHeadersOf(file)
+		let frames = onlyHeader(headers, kind: target.elfProgramGnuFrames)
+		Expect.equal(fileWord32(file, at: target.sum(frames.offset, b: 8)), expected: expected, message: "the rows for {platform.name()}")
+		Expect.isTrue(expected > elfPartCases().count(), message: "each part has a row")
+		var last = 0 as Count
+		for i in 0 upto expected 'rows'
+			let row = target.sum(frames.offset, b: target.sum(frameHeaderBytes, b: target.product(i, b: frameHeaderRowBytes)))
+			let code = frameFieldFrom(file, at: row, address: frames.address)
+			let entry = frameFieldFrom(file, at: target.sum(row, b: 4), address: frames.address)
+			Expect.isTrue(code > last, message: "row {i} for {platform.name()} is in order")
+			last = code
+			let entryAt = fileOffsetOf(headers, address: entry, bytes: 16, flags: target.elfSegmentRead)
+			Expect.equal(frameFieldFrom(file, at: target.sum(entryAt, b: 8), address: target.sum(entry, b: 8)), expected: code, message: "the code of the entry of row {i} for {platform.name()}")
+			Expect.isTrue(fileOffsetOf(headers, address: code, bytes: 1, flags: target.elfSegmentRead or target.elfSegmentExecute) >= table.itemAt(headers, at: elfStaticHeaderCount).offset, message: "row {i} for {platform.name()} is of a part's code")
+		end 'rows'
+	end 'platforms'
+end 'the table of the frames of an ELF image with parts has the rows of all of them in the order of the code, each to its own entry'
+
+// frameFieldFrom is the address that a field of 4 signed bytes says as a distance from another.
+function frameFieldFrom(file ByteArray, at Count, address Count) returns Count
+	return target.sum(address, b: fileWord32(file, at: at)) and 0xFFFFFFFF
+end 'frameFieldFrom'
+
+test 'an ELF image without a part has no bounds of any, and of their tables the word of zero alone where code names it'
+	for platform in linuxTargets 'platforms'
+		for symbol in [ir.rtSymbol(ir.Rt.rtForeignPartsStart), ir.rtSymbol(ir.Rt.rtForeignPartsEnd)] as ast.StringList 'bounds'
+			expectRefused(namingUnit(platform.arch, symbols: [symbol.clone()]), platform: platform, refusal: "'{ir.rtSymbol(ir.Rt.rtEntry)}' reaches '{symbol}', which no unit of the program defines")
+		end 'bounds'
+		let u = namingUnit(platform.arch, symbols: [ir.rtSymbol(ir.Rt.rtForeignPartTables)])
+		let naming = linkedAlone(namingUnit(platform.arch, symbols: [ir.rtSymbol(ir.Rt.rtForeignPartTables)]), platform: platform)
+		let tables = addressNamed(naming, u: u, symbol: ir.rtSymbol(ir.Rt.rtForeignPartTables))
+		Expect.equal(fileWord64(naming.image.file, at: fileOffsetOf(programHeadersOf(naming.image.file), address: tables, bytes: wordBytes, flags: target.elfSegmentRead)), expected: 0 as Count)
+	end 'platforms'
+end 'an ELF image without a part has no bounds of any, and of their tables the word of zero alone where code names it'
+
+// The program's code is the same with either archive, as where a library is built again and the program is not.
+test 'a program and a worker of one code and two static libraries know each other for two builds'
+	for platform in linuxTargets 'platforms'
+		var stamps = project.CountList.create(0)
+		var codes = StringArray.create(0)
+		for made in elfPartCases() 'cases'
+			let linked = linkedAlone(countingUnit(platform.arch, marker: 1, named: true), platform: platform, foreignParts: elfPartsOf([made.clone()], platform: platform))
+			stamps.push(workerStampOf(linked, platform: platform, marker: 1))
+			codes.push(Hex.encode(linked.buildId))
+		end 'cases'
+		Expect.equal(codes.get(0), expected: codes.get(1), message: "the build IDs of the code")
+		Expect.isTrue(stamps.get(0) != stamps.get(1) and stamps.get(1) != stamps.get(2), message: "the stamps for {platform.name()}: {stamps.get(0)}, {stamps.get(1)}, {stamps.get(2)}")
+	end 'platforms'
+end 'a program and a worker of one code and two static libraries know each other for two builds'

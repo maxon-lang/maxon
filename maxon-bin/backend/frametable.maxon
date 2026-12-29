@@ -1,6 +1,7 @@
 // The frames of an image's code, as an unwinder that C has reads them: .eh_frame (the Linux Standard Base, "Exception Frames"). An ELF image has before
 // it the table that PT_GNU_EH_FRAME names, by which the unwinder finds the row of an address by halves; a Mach-O has .eh_frame alone, which Apple's
-// unwinder reads where there is no __unwind_info. Only an image whose program C calls has them (rt.foreign.slots). Without them an unwinder takes the
+// unwinder reads where there is no __unwind_info. An image has them where C calls its program (rt.foreign.slots), and an ELF also where it holds the
+// code of static libraries (foreignparts.maxon), whose own entries stay in their pages and add to that table a row each. Without them an unwinder takes the
 // entry of a callback for the deepest frame of the thread, so it never comes to the C that called: glibc's pthread_exit jumps over every frame above,
 // and the program sees a worker that has ended by exit(0), and an exception of C++ that leaves the function ends the worker by a crash. With them it
 // comes to the entry's frame, whose personality ends the worker.
@@ -58,13 +59,39 @@ end 'EhFrame'
 // slotPersonalityOffset is where the section of the slots has the personality of its entry, past the entry.
 let slotPersonalityOffset = foreignSlotEntryOffset + 512
 
+// FramePartRows is the room that a table has for the rows of the parts of static libraries: where it is in the file, how many rows it takes, and
+// where from the image's start the header is, which a row counts from.
+type FramePartRows
+	var fileOffset as Count
+	var count as Count
+	var header as Count
+
+	static function make(fileOffset Count, count Count, header Count) returns FramePartRows
+		return FramePartRows{fileOffset: fileOffset, count: count, header: header}
+	end 'make'
+end 'FramePartRows'
+
+// writePartRows fills the room of the parts' rows. A part's code lies above the program's, whose rows are before these, so that all are in the
+// order that an unwinder searches by halves.
+function writePartRows(mutates file ByteArray, rows FramePartRows, consumes frames objects.FramedCodes)
+	if frames.count() != rows.count then panic("backend: the parts have {frames.count()} rows of frames, and room for {rows.count}")
+	var sorted = frames
+	sorted.sortBy(function(a objects.FramedCode, b objects.FramedCode) gives table.countOrder(a.code, b: b.code))
+	var out = ByteArray.create(0)
+	for frame in sorted 'rows'
+		pushFrameRow(out, header: rows.header, code: frame.code, entry: frame.entry)
+	end 'rows'
+	target.copyInto(file, at: rows.fileOffset, src: out)
+end 'writePartRows'
+
 // FrameTable is the frames of an image's code, in the order of the code, the offset in the code of the personality of the entry of its slots, and
-// the changes of that entry's frame.
+// the changes of that entry's frame. partRows is how many rows it has room for past those of the code (writePartRows).
 type FrameTable
 	var arch as ast.TargetArch
 	var ranges as CodeFramesList
 	var personality as Count
 	var entrySteps as SlotFrameSteps
+	var partRows as Count
 
 	// of is the table of code of so many bytes that has the section of the slots at slots, whose entry changes its frame by entrySteps, and the code
 	// that starts the worker at starts, in the order of the code.
@@ -76,13 +103,23 @@ type FrameTable
 		ranges.push(CodeFrames.make(CodeFrameKind.slotStub, start: slots, bytes: foreignSlotEntryOffset))
 		ranges.push(CodeFrames.make(CodeFrameKind.slotEntry, start: entry, bytes: slotPersonalityOffset - foreignSlotEntryOffset))
 		addRecorded(ranges, starts: starts, from: personality, until: codeBytes)
-		return FrameTable{arch: arch, ranges: ranges, personality: personality, entrySteps: entrySteps}
+		return FrameTable{arch: arch, ranges: ranges, personality: personality, entrySteps: entrySteps, partRows: 0}
 	end 'of'
 
-	// bytes is the table as it lies in an ELF image at an address, of code that lies at codeAddress: the header with a row for each range, and then
-	// .eh_frame.
+	// ofParts is the table of an image that tells of the frames of its parts alone.
+	static function ofParts(arch ast.TargetArch) returns FrameTable
+		return FrameTable{arch: arch, ranges: CodeFramesList.create(0), personality: 0, entrySteps: SlotFrameSteps.create(0), partRows: 0}
+	end 'ofParts'
+
+	// partRowsAt is where in the table the room of the parts' rows starts.
+	function partRowsAt() returns Count
+		return target.sum(frameHeaderBytes, b: target.product(ranges.count(), b: frameHeaderRowBytes))
+	end 'partRowsAt'
+
+	// bytes is the table as it lies in an ELF image at an address, of code that lies at codeAddress: the header with a row for each range and the room
+	// of the parts', and then .eh_frame.
 	function bytes(address Count, codeAddress Count) returns ByteArray
-		let framesAt = target.alignUp(target.sum(frameHeaderBytes, b: target.product(ranges.count(), b: frameHeaderRowBytes)), alignment: wordBytes)
+		let framesAt = target.alignUp(target.sum(self.partRowsAt(), b: target.product(partRows, b: frameHeaderRowBytes)), alignment: wordBytes)
 		let framesAddress = target.sum(address, b: framesAt)
 		let frames = self.ehFrame(framesAddress, codeAddress: codeAddress)
 		var out = ByteArray.create(0)
@@ -90,10 +127,9 @@ type FrameTable
 			target.pushU8(out, v: encoding)
 		end 'encodings'
 		pushDistance(out, from: target.sum(address, b: out.count()), to: framesAddress)
-		target.pushU32(out, v: ranges.count())
+		target.pushU32(out, v: target.sum(ranges.count(), b: partRows))
 		for (i, range) in ranges.enumerated() 'rows'
-			pushDistance(out, from: address, to: target.sum(codeAddress, b: range.start))
-			pushDistance(out, from: address, to: try frames.entries.get(i) otherwise panic("backend: a range past those of the frames"))
+			pushFrameRow(out, header: address, code: target.sum(codeAddress, b: range.start), entry: try frames.entries.get(i) otherwise panic("backend: a range past those of the frames"))
 		end 'rows'
 		target.pushZeros(out, n: try framesAt - out.count() otherwise panic("backend: the header of the frames is longer than its rows"))
 		out.append(frames.bytes)
@@ -106,9 +142,9 @@ type FrameTable
 		var entries = zeros(ranges.count())
 		for kind in CodeFrameKind.allCases 'kinds'
 			let shared = frames.count()
-			pushFrameEntry(frames, body: self.sharedEntry(kind, address: target.sum(address, b: shared), codeAddress: codeAddress))
 			for (i, range) in ranges.enumerated() 'ranges'
 				if range.kind != kind then continue 'ranges'
+				if frames.count() == shared then pushFrameEntry(frames, body: self.sharedEntry(kind, address: target.sum(address, b: shared), codeAddress: codeAddress))
 				let at = target.sum(address, b: frames.count())
 				try entries.set(i, value: at) otherwise panic("backend: a range past those of the frames")
 				var body = ByteArray.create(0)
@@ -335,6 +371,12 @@ function pushFrameEntry(mutates frames ByteArray, consumes body ByteArray)
 	frames.append(body)
 	target.pushZeros(frames, n: try finish - frames.count() otherwise panic("backend: an entry of the frames past its end"))
 end 'pushFrameEntry'
+
+// pushFrameRow writes a row of the header: where a run of code starts and where its entry lies, each from the header.
+function pushFrameRow(mutates out ByteArray, header Count, code Count, entry Count)
+	pushDistance(out, from: header, to: code)
+	pushDistance(out, from: header, to: entry)
+end 'pushFrameRow'
 
 // pushDistance writes how far one address lies from another in the image, as 4 signed bytes.
 function pushDistance(mutates out ByteArray, from Count, to Count)

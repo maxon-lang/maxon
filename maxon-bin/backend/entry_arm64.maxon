@@ -150,7 +150,7 @@ end 'MapNumbers'
 
 // emitArm64LinuxEntry writes the executable's entry point, where the kernel starts the process with sp at the argument
 // count. It zeroes the frame pointer before it runs main, as x64's does (emitDeepestFrame).
-function emitArm64LinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
+function emitArm64LinuxEntry(mutates u CodeUnit, count bool, servesForeign bool, closesParts bool)
 	u.asm.arm64Mov(stubTemp, src: target.Arm64Register.sp)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: stubTemp)
 	u.asm.arm64MovImm(stubTemp, value: linuxStdinFd)
@@ -160,6 +160,8 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	u.asm.arm64MovImm(stubTemp, value: linuxStderrFd)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: stubTemp)
 	if servesForeign then u.asm.arm64CallSymbol(foreignRoleSymbol)
+	let notRemoved = u.asm.newLabel()
+	if closesParts then emitArm64LinuxPartsRemoved(u, refused: notRemoved)
 	let unmapped = u.asm.newLabel()
 	let unstacked = u.asm.newLabel()
 	// tpidr_el0 is the main thread's context, as a worker's start makes it its own.
@@ -173,7 +175,17 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	emitArm64RunMainAndExit(u, count: count)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unmapped, message: stackUnmapped)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
+	if closesParts then emitArm64LineAndExit(u, system: ast.TargetSystem.linux, at: notRemoved, line: partsNotRemoved, code: startRefusedExitCode)
 end 'emitArm64LinuxEntry'
+
+// emitArm64LinuxPartsRemoved is emitLinuxPartsRemoved on arm64.
+function emitArm64LinuxPartsRemoved(mutates u CodeUnit, refused LabelID)
+	u.asm.arm64Address(arm64StubArg(0), symbol: ir.rtSymbol(ir.Rt.rtForeignPartsStart))
+	u.asm.arm64Address(arm64StubArg(1), symbol: ir.rtSymbol(ir.Rt.rtForeignPartsEnd))
+	u.asm.arm64Sub(arm64StubArg(1), left: arm64StubArg(1), right: arm64StubArg(0))
+	arm64StubSyscall(u, number: arm64LinuxSysMunmap)
+	u.asm.arm64BranchIfNotZero(arm64LinuxSyscallResult, label: refused)
+end 'emitArm64LinuxPartsRemoved'
 
 // emitArm64LinuxForeignRole is emitLinuxForeignRole on arm64, whose loader passes the function that ends the libraries it loaded in x0.
 // Nothing reads or writes by the stack pointer before the call of C, nor in the entry before the main thread has its own stack: musl's

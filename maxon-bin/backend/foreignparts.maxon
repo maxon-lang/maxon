@@ -1,5 +1,6 @@
 // The parts of the foreign types that have static libraries, as a link places them: the image has four sections for them, one for
-// each objects.PartSegment, which every part shares, and a table for each in its own read-only data.
+// each objects.PartSegment, which every part shares, and a table for each in its own read-only data. Nothing stands among the four,
+// so that one range of pages covers every part.
 
 // ForeignPart is the part of one foreign type, by the type's key.
 export type ForeignPart
@@ -64,6 +65,42 @@ function partPageBytes(format ast.ImageFormat) returns Count
 		wasm gives panic("link: a part of a static library in a module of WebAssembly")
 	end 'format'
 end 'partPageBytes'
+
+// requireHoldsParts stops the link of parts for an image whose writer has no sections for them.
+function requireHoldsParts(platform ast.Target)
+	match ast.imageFormatOf(platform.system) 'format'
+		pe or
+		elf then return
+		machO or
+		wasm then panic("link: a part of a static library in an image for {platform.name()}, which has no room for one")
+	end 'format'
+end 'requireHoldsParts'
+
+// partsStartOf is where from the image's start its parts begin, on a page.
+function partsStartOf(image Image) returns Count
+	for section in image.partSections 'sections'
+		if section.size > 0 then return section.rva
+	end 'sections'
+	panic("link: the start of the parts of an image without one")
+end 'partsStartOf'
+
+// partsEndOf is the byte past the last page of the parts.
+function partsEndOf(image Image) returns Count
+	var finish = partsStartOf(image)
+	for section in image.partSections 'sections'
+		if section.size > 0 then finish = target.sum(section.rva, b: section.size)
+	end 'sections'
+	return target.alignUp(finish, alignment: partPageBytes(image.format))
+end 'partsEndOf'
+
+// partRowCount is how many rows the parts add to the image's table of frames.
+function partRowCount(parts ForeignParts) returns Count
+	var rows = 0 as Count
+	for part in parts 'parts'
+		rows = target.sum(rows, b: part.layout.frameCount())
+	end 'parts'
+	return rows
+end 'partRowCount'
 
 function roomsOf(shapes PartShapes, pageBytes Count) returns SectionRooms
 	var rooms = SectionRooms.create(0)
@@ -133,31 +170,43 @@ function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count,
 	return objects.PartPlacement.make(base, starts: starts, sections: numbers, sectionStarts: sectionStarts)
 end 'partPlacementOf'
 
-// placeParts writes each part into its pages of the image, and the parts' tables one after another into the read-only data at
-// tablesAt. It gives the part that cannot be placed, and none where all are.
-function placeParts(mutates image Image, consumes parts ForeignParts, rooms SectionRooms, mutates constants ByteArray, tablesAt Count) returns Option with RefusedPart
+// PlacedParts is what the link has of parts that are in the image: an ID of their bytes and their tables, or the part that cannot be placed.
+union PlacedParts
+	placed(id ByteArray)
+	refused(part RefusedPart)
+end 'PlacedParts'
+
+// placeParts writes each part into its pages of the image, the parts' tables one after another into the read-only data at tablesAt,
+// and their rows into the image's table of frames, where it has one.
+function placeParts(mutates image Image, consumes parts ForeignParts, rooms SectionRooms, mutates constants ByteArray, tablesAt Count) returns PlacedParts
 	var rest = parts
 	table.reverse(rest)
 	var tableAt = tablesAt
 	var index = 0 as Count
+	var ids = ByteArray.create(0)
+	var frames = objects.FramedCodes.create(0)
 	while rest.count() > 0 'parts'
 		let part = rest.pop()
 		let owner = part.owner.clone()
 		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base))
 		let placed = try objects.placedPart(part.layout, placement: placement) otherwise (why) 'refused'
-			return Option.some(RefusedPart.make(owner, why: why))
+			return PlacedParts.refused(RefusedPart.make(owner, why: why))
 		end 'refused'
+		frames.append(placed.frames.clone())
 		for segment in objects.PartSegment.allCases 'segments'
 			let at = segment.ordinal as Count
 			let bytes = table.itemAt(placed.segments, at: at)
 			if bytes.count() == 0 then continue 'segments'
 			let start = target.sum(table.itemAt(image.partSections, at: at).fileOffset, b: table.itemAt(table.itemAt(rooms, at: at).starts, at: index))
 			target.copyInto(image.file, at: start, src: bytes)
+			ids.append(codeBuildId(bytes))
 		end 'segments'
 		let written = objects.partTableOf(placed, owner: owner, start: target.sum(image.constRva, b: tableAt))
 		target.copyInto(constants, at: tableAt, src: written)
+		ids.append(codeBuildId(written))
 		tableAt = target.sum(tableAt, b: written.count())
 		index = table.successor(index)
 	end 'parts'
-	return Option.none
+	if image.partRows.isSome() then writePartRows(image.file, rows: image.partRows.clone().unwrap(), frames: frames)
+	return PlacedParts.placed(codeBuildId(ids))
 end 'placeParts'

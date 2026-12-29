@@ -69,10 +69,12 @@ let noStartFunction = 0
 
 let foreignRoleUnloaded = "maxon: a foreign library's worker was started without the system's loader; a program is never started with its marker by hand\n"
 
+let partsNotRemoved = "maxon: Linux refused to remove the memory of the program's static libraries (munmap failed)\n"
+
 // emitLinuxEntry writes the executable's entry point, where the kernel starts the process with rsp at the argument count.
 // It zeroes the frame pointer before it runs main, as System V has the deepest frame mark itself, which ends a walk of the
 // main thread's frames at the entry.
-function emitLinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
+function emitLinuxEntry(mutates u CodeUnit, count bool, servesForeign bool, closesParts bool)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: rsp)
 	u.asm.movImm(rax, imm: linuxStdinFd)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdin), src: rax)
@@ -81,6 +83,8 @@ function emitLinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	u.asm.movImm(rax, imm: linuxStderrFd)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
 	if servesForeign then u.asm.callSymbol(foreignRoleSymbol)
+	let notRemoved = u.asm.newLabel()
+	if closesParts then emitLinuxPartsRemoved(u, refused: notRemoved)
 	let unpublished = u.asm.newLabel()
 	let unmapped = u.asm.newLabel()
 	let unstacked = u.asm.newLabel()
@@ -94,7 +98,18 @@ function emitLinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	emitContextlessPanic(u, at: unpublished, message: tlsUnpublished)
 	emitContextlessPanic(u, at: unstacked, message: signalStackUnmapped)
 	emitContextlessPanic(u, at: unmapped, message: stackUnmapped)
+	if closesParts then emitLineAndExit(u, at: notRemoved, line: partsNotRemoved, code: startRefusedExitCode)
 end 'emitLinuxEntry'
+
+// emitLinuxPartsRemoved takes the parts of static libraries out of the process, and goes to refused where the kernel does not. The entry has it
+// past the branch into the worker's role, whose process alone keeps them, and before any code that could reach an address of theirs.
+function emitLinuxPartsRemoved(mutates u CodeUnit, refused LabelID)
+	u.asm.leaSymbol(x64LinuxSyscallArg(0), symbol: ir.rtSymbol(ir.Rt.rtForeignPartsStart))
+	u.asm.leaSymbol(x64LinuxSyscallArg(1), symbol: ir.rtSymbol(ir.Rt.rtForeignPartsEnd))
+	u.asm.sub(x64LinuxSyscallArg(1), src: x64LinuxSyscallArg(0))
+	stubSyscall(u, number: linuxSysMunmap)
+	u.asm.jumpIfNotZero(rax, label: refused)
+end 'emitLinuxPartsRemoved'
 
 // emitLinuxForeignRole writes the branch of the entry into the role of a foreign library's worker, and the code that the role gives C.
 //

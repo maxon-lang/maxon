@@ -3,9 +3,20 @@
 
 let foreignSupportDirectory = "foreign"
 
-let foreignSupportArchive = "x64-windows-support.lib"
+// foreignSupportArchive is the file of the C routines that the runtime holds for the parts of a target's images, in the form of its system's archives.
+function foreignSupportArchive(target ast.Target) returns String
+	return match target.system 'system'
+		windows gives "{target.name()}-support.lib"
+		linux or
+		macos gives "{target.name()}-support.a"
+		wasi gives panic("driver: {target.name()} links no static library")
+	end 'system'
+end 'foreignSupportArchive'
 
-let foreignSystemNames = "x64-windows-system-names.txt"
+// foreignSystemNames is the file of the names that the target's own libraries have.
+function foreignSystemNames(target ast.Target) returns String
+	return "{target.name()}-system-names.txt"
+end 'foreignSystemNames'
 
 // LibraryPlaces are the names of static libraries in a clause.
 typealias LibraryPlaces = Array with ast.NodeID
@@ -193,7 +204,7 @@ function readForeignType(c Compile, p ast.Project, ref ast.DeclRef, td ast.TypeD
 	for f in td.methods 'methods'
 		if safeffigen.isForeignFunction(f) then functions.push(f.name.clone())
 	end 'methods'
-	let part = objects.foreignPartOf(functions, archives: archives, opensLibraries: opensLibraries, support: files.supportFile(p.home, name: foreignSupportArchive), systemNames: files.supportFile(p.home, name: foreignSystemNames), platform: c.options.target)
+	let part = objects.foreignPartOf(functions, archives: archives, opensLibraries: opensLibraries, support: files.supportFile(p.home, name: foreignSupportArchive(c.options.target)), systemNames: files.supportFile(p.home, name: foreignSystemNames(c.options.target)), platform: c.options.target)
 	match consumes part 'part'
 		laid(layout) then keepPart(c, clause: PartClause.make(foreignKeyOf(p, ref: ref), module: ref.module, names: names, places: places), layout: layout, found: files.found)
 		refused(findings) then pushFindings(errs, p: p, module: ref.module, findings: findings, places: places)
