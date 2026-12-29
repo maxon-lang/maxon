@@ -2192,6 +2192,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 11:16:24 | 47c84196 | The machine model starts a foreign library's worker as the system's loader does | 576343 | 10506 | 10428 | 9918 | 28214848 | 2151.9 | 2268.6 | eric-pc x64-windows | Lint +3.8% since 1860e96c, Instructions +4.16% since f885fe9b | 5390 | 125201 | 2.6 | 1.3 | 0.5 | 34544 | — | 285168416406 (index 98.115942, 0e39086f) |
 | 2026-12-29 11:23:06 | 201d02f6 | A recorded stack of the heap starts at the call of the door, so one line has one stack | 576373 | 10569 | 10205 | 9910 | 28221120 | 2150.9 | 2268.5 | eric-pc x64-windows | Lint +2.3% since 1860e96c, Instructions +4.45% since f885fe9b | 5466 | 125246 | 2.8 | 5.4 | 1.3 | 34047 | — | 285975498496 (index 98.383111, per 1000 lines) |
 | 2026-12-29 11:26:05 | 16423213 | The walk of the stub's routines comes to rt.copyBytes again, and a time-out names the instruction it waited for | 576373 | 10535 | 10583 | 9959 | 28221120 | 2154.3 | 2270.2 | eric-pc x64-windows | Lint +2.7% since 1860e96c, Instructions +4.37% since f885fe9b | 5404 | 125246 | 2.4 | 0.8 | 0.2 | 34194 | — | 285741220390 (index 98.313487, 201d02f6) |
+| 2026-12-29 11:47:14 | fe8d8bc7 | Trace tests that read another thread's state wait until main has parked | 576373 | 10788 | 10007 | 9882 | 28221120 | 2149.2 | 2267.7 | eric-pc x64-windows | Lint +2.8% since 1860e96c, Instructions +4.35% since f885fe9b | 5372 | 125246 | 1.9 | 1.6 | 0.4 | 34214 | — | 285463350260 (index 98.293734, 201d02f6) |
 
 ## Accepted rises
 
@@ -3549,6 +3550,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 11:16:24 | 47c84196 | eric-pc x64-windows | 6 | 51276943 | 11394.7 | 15390 | 1196.6 | 1.998 | 2.09 | 1.80 | — | 31680902 | 2.000 |
 | 2026-12-29 11:23:06 | 201d02f6 | eric-pc x64-windows | 6 | 51284204 | 11395.4 | 15531 | 1199.9 | 1.998 | 2.31 | 1.85 | — | 31680908 | 2.000 |
 | 2026-12-29 11:26:05 | 16423213 | eric-pc x64-windows | 6 | 51284204 | 11395.4 | 15359 | 1193.9 | 1.998 | 2.05 | 1.80 | — | 31680908 | 2.000 |
+| 2026-12-29 11:47:14 | fe8d8bc7 | eric-pc x64-windows | 6 | 51284204 | 11395.4 | 15687 | 1196.6 | 1.998 | 2.00 | 1.78 | — | 31680908 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
