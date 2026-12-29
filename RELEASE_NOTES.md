@@ -817,6 +817,11 @@ release's version as its heading when the release is cut.
   reports nothing for five seconds more makes the answer `statusLost`. A reaper that is stopped once it has reported the exit holds up no wait and no release
   for more than five seconds, where 0.7.0 waited until it went on.
   Fix: handle `outputHeld`, `statusLost` and `treeNotEnded` beside `timeout` where a run's deadline is handled.
+- On Linux before 5.17 a run says how its child ended where the child's first thread had left alone and a signal, a core dump
+  or another thread's exit then ended it (`StreamingSubprocess.wait` and `pollExit`, `Subprocess.run`), where 0.7.0 gave
+  `exited` with the first thread's own code, as 0 for a child that was killed: those kernels say that code of a child that is
+  not reaped yet (changed by Linux commit 907c311f37ba). The run now gives what the reap reads.
+  Fix: none.
 - On Linux an end of a run whose `maxon-reaper` was ended from outside never says that the run's tree has ended:
   `StreamingSubprocess.endTree` and `endAtDeadline` answer `TreeEnd.unconfirmed` with a reason that names the reaper, and
   a deadline and a `RunEnd` throw `treeNotEnded`, where 0.7.0 answered `ended` and `timeout`. The end still ends the child

@@ -1,0 +1,131 @@
+// On Linux the reaper of a run says that the child has ended before it reaps it, with the status that the kernel gives of a child that is
+// left unreaped. An older kernel gives there the exit code of the child's first thread, where that had left alone and something else ended the
+// process, and only the reap reads the child's own end. So every call that says how a child ended says what the reap read, and each later one
+// the same. The variable has the reaper take 0, an exit with 0, for what the kernel says before the reap, on any kernel. A foreign library's
+// worker is not reaped until it is closed, since its id is held until then: where its thread that serves left alone, the worker's end is that
+// thread's, whatever the kernel says of the process.
+// model-gap: processes
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> a wait: exited with 7, and a poll after it: exited with 7
+//> a poll once the reaper has told the exit: exited with 7, and a wait after it: exited with 7
+//> a wait for a child that a signal ended: ended by signal 9 (SIGKILL)
+//> a deadline that ended the child: timeout, and a poll after it: ended by signal 9 (SIGKILL)
+//> an end of the tree: the process tree ended, and a wait after it: ended by signal 9 (SIGKILL)
+//> a collected run: exited with 7
+//> a foreign worker whose thread that serves left alone: exited 7, its id is its own until the close: true
+
+// The bound of a look for a state whose absence only the runner's deadline is to end.
+let UnboundedNanos = 600000 * nanosPerMilli
+
+let ExitsWithSeven = "exit 7"
+
+let RunsOn = "exec sleep 600"
+
+let SoonMs = 1 as WaitDeadlineMs
+
+let ThreadCode = 7 as Count
+
+// The index that endsServing is known by, past those of the files that the test names.
+let EndsIndex = 11 as Count
+
+function main() returns ExitCode
+	leaveNoCore()
+	if not osSetEnvironmentVariable(reaperStatusVariable, value: "0") then panic("the variable was not set")
+	waited()
+	polled()
+	signalled()
+	endedAtADeadline()
+	endedWithItsTree()
+	collected()
+	served()
+	return 0
+end 'main'
+
+function shellStarted(script String) returns StreamingSubprocess
+	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("the shell has no path"))
+	return try StreamingSubprocess.spawn(shell, arguments: ["-c", script.clone()]) otherwise panic("the child did not start")
+end 'shellStarted'
+
+function waitSays(child StreamingSubprocess, deadline WaitDeadline = WaitDeadline.none) returns String
+	let status = try child.wait(deadline) otherwise (e) 'failed'
+		return e.name.clone()
+	end 'failed'
+	return status.description()
+end 'waitSays'
+
+function pollSays(child StreamingSubprocess) returns String
+	return match child.pollExit() 'poll'
+		running gives "running"
+		reapedElsewhere gives "reaped elsewhere"
+		ended(status) gives status.description()
+	end 'poll'
+end 'pollSays'
+
+function waited()
+	var child = shellStarted(ExitsWithSeven)
+	let said = waitSays(child)
+	print("a wait: {said}, and a poll after it: {pollSays(child)}\n")
+	child.release()
+end 'waited'
+
+function polled()
+	var child = shellStarted(ExitsWithSeven)
+	var slot = 0 as Count
+	let record = childFrom(handleTable(), from: __Raw.addressOf(slot))
+	if record == 0 then panic("the run has no record of its child")
+	_ = lookUntil(UnsignalledState.statusRelayed(runOfWait(childWait(record))), withinNanos: UnboundedNanos)
+	childDrop(record)
+	let said = pollSays(child)
+	print("a poll once the reaper has told the exit: {said}, and a wait after it: {waitSays(child)}\n")
+	child.release()
+end 'polled'
+
+function signalled()
+	var child = shellStarted("kill -9 $$")
+	print("a wait for a child that a signal ended: {waitSays(child)}\n")
+	child.release()
+end 'signalled'
+
+function endedAtADeadline()
+	var child = shellStarted(RunsOn)
+	let said = waitSays(child, deadline: WaitDeadline.within(SoonMs))
+	print("a deadline that ended the child: {said}, and a poll after it: {pollSays(child)}\n")
+	child.release()
+end 'endedAtADeadline'
+
+function endedWithItsTree()
+	var child = shellStarted(RunsOn)
+	let said = child.endTree().displayReason()
+	print("an end of the tree: {said}, and a wait after it: {waitSays(child)}\n")
+	child.release()
+end 'endedWithItsTree'
+
+function collected()
+	let result = runCollected(scriptRun(ExitsWithSeven, port: "", output: spawnOutputDiscard), ms: noDeadline)
+	if subprocessResultStatusKind(result) != resultExited then panic("the collected run answered the kind {subprocessResultStatusKind(result)}")
+	print("a collected run: exited with {subprocessResultStatusCode(result)}\n")
+	subprocessResultRelease(result)
+end 'collected'
+
+function served()
+	let worker = handWorker()
+	handKnown(worker, index: EndsIndex, code: __Raw.codeAddress("endsServing"))
+	let pid = workerPid(worker)
+	let how = endingName(worker, status: callOfWords(worker, index: EndsIndex, words: 0))
+	print("a foreign worker whose thread that serves left alone: {how}, its id is its own until the close: {stillNamed(pid)}\n")
+	foreignClose(worker)
+end 'served'
+
+// endsServing is what C runs in the worker: it starts a thread that goes on until the process ends, and ends its own alone.
+function endsServing(_ Count) returns Count
+	_ = handThreadAt(foreignFunctionIn(wordAt(__Raw.foreignWorkersAddress(), offset: 0), library: 0, name: __Raw.stringBytes("pause")))
+	return __Raw.syscall1(linuxSysExit, arg1: ThreadCode)
+end 'endsServing'

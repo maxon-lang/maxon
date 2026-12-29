@@ -706,7 +706,8 @@
 
 	// childExited is whether the child has exited (childExitSeen), and once it has, the reaper reaps it (childReaped): the look that
 	// takes the child's status for a wait or a poll reaps it, as macOS's does, so that its id names no process of the run's once the
-	// wait has returned. A reaper that does not answer in time leaves the id the ended child's until it goes on and reaps it, or ends,
+	// wait has returned. No wait and no poll gives the status before that: until then it is what STATUS said, which the reap may
+	// correct. A reaper that does not answer in time leaves the id the ended child's until it goes on and reaps it, or ends,
 	// so the id never names a process that runs before the child is reaped. This is Go's Process.Wait, which reaps the process whose
 	// status it gives, and which no other process can hold up.
 	function childExited(wait Count, child Count) returns bool
@@ -719,17 +720,33 @@
 	end 'childExited'
 
 	// childReaped has the reaper reap a child whose STATUS the run has read, under the look at the child (waitLookLockOffset): it
-	// sends REAP and waits for the answer (relayAnswer), as long as for the end of a tree, since the reaper may be stopped and the run
-	// has the status it is to give. The request stays with the reaper, which reaps the child once it goes on. A relay that ends first is
-	// a reaper ended from outside after it relayed the status: the child is the next subreaper's.
+	// sends REAP and waits for the answer (relayAnswer), which has the status that the run is to give (reapTold), as long as for the end of a
+	// tree, since the reaper may be stopped and the run has STATUS's to give then. The request stays with the reaper, which reaps the child once
+	// it goes on. A relay that ends first is a reaper ended from outside after it relayed the status: the child is the next subreaper's, and
+	// STATUS's is given for it too.
 	function childReaped(wait Count)
 		if wordAt(wait, offset: waitReapedOffset) != set then return
 		let run = runOfWait(wait)
 		relayAsk(relayFd(run, reaperEnd: false), request: relayAskedReap)
 		let got = relayAnswer(run, deadline: treeEndDeadline())
-		if got != relayReapedBytes and got != 0 and not unready(got) then panic("a run's relay answered REAP with neither REAPED nor its end")
+		if got == relayReapedBytes 'told'
+			reapTold(run)
+			return
+		end 'told'
+		if got != 0 and not unready(got) then panic("a run's relay answered REAP with neither REAPED nor its end")
 		__Raw.storeRelease(wait, offset: waitReapedOffset, value: reapUnconfirmed if unready(got) else reapSettled)
 	end 'childReaped'
+
+	// reapTold takes the REAPED that the run's record holds: the child is reaped, and its status is the one that the reap read. A REAPED that
+	// comes after the bound of its request (reapUnconfirmed) changes no status: a wait or a poll may have given STATUS's by then, and every later
+	// one gives the same. The status is stored before the word that says it may be read, which a look loads with no lock (childExited).
+	function reapTold(run Count)
+		let wait = waitOf(run)
+		if wordAt(wait, offset: waitReapedOffset) == set 'untold'
+			__Raw.storeWord(wait, offset: waitStatusOffset, value: wordAt(fieldAt(run, offset: runRelayRecordOffset), offset: relayReapedStatusOffset))
+		end 'untold'
+		__Raw.storeRelease(wait, offset: waitReapedOffset, value: reapSettled)
+	end 'reapTold'
 
 	// childExitSeen is whether the child has exited, which the relay says (STATUS, its status and usage kept in the wait then), or,
 	// where the relay ended before it said (the reaper was ended from outside, statusLost), the child's pidfd, and leaves the child
@@ -929,7 +946,7 @@
 			let record = fieldAt(run, offset: runRelayRecordOffset)
 			var got = relayRead(relayFd(run, reaperEnd: false), record: record)
 			if got == relayReapedBytes and wordAt(wait, offset: waitReapedOffset) == reapUnconfirmed 'late'
-				__Raw.storeRelease(wait, offset: waitReapedOffset, value: reapSettled)
+				reapTold(run)
 				got = relayRead(relayFd(run, reaperEnd: false), record: record)
 			end 'late'
 			if got == relayChildlessBytes 'said'
@@ -997,10 +1014,10 @@
 
 	// reaperChildless lets the reaper of a run that read STATUS go, and waits until it has reaped the child: the shutdown of the run's
 	// end of the relay for writing reads as its end in the reaper, which then reaps the child where a REAP has not, and says REAPED,
-	// read here (relayAnswer). It says whether the reaper had no child left and has ended, which the end of the relay tells: from then on
-	// nothing holds up its reap. It waits as long as for the end of a tree, and not at all for a reaper that has left a REAP unanswered
-	// until now, whose answer comes before that of the release. A relay that ends before REAPED is a reaper ended from outside: the child
-	// it pinned is the next subreaper's to reap (statusLost).
+	// read here (relayAnswer), with the status that a collected run then gives (reapTold). It says whether the reaper had no child left and
+	// has ended, which the end of the relay tells: from then on nothing holds up its reap. It waits as long as for the end of a tree, and
+	// not at all for a reaper that has left a REAP unanswered until now, whose answer comes before that of the release. A relay that ends
+	// before REAPED is a reaper ended from outside: the child it pinned is the next subreaper's to reap (statusLost).
 	function reaperChildless(run Count) returns bool
 		if wordAt(waitOf(run), offset: waitReapedOffset) == reapUnconfirmed and relayAnswer(run, deadline: monotonicNanos()) != relayReapedBytes then return false
 		_ = shutdownWriteCall(relayFd(run, reaperEnd: false))
@@ -1008,6 +1025,7 @@
 		var got = relayAnswer(run, deadline: deadline)
 		if got == 0 or unready(got) then return false
 		if got != relayReapedBytes then panic("a run's relay answered its release with neither REAPED nor its end")
+		reapTold(run)
 		if wordAt(fieldAt(run, offset: runRelayRecordOffset), offset: 0) == unset then return false
 		got = relayAnswer(run, deadline: deadline)
 		if got != 0 and not unready(got) then panic("a run's relay holds a record after the answer to its release")

@@ -4,8 +4,10 @@
 // ended before it, or though a request of the run's still lay unread at it, which closes the relay with an error ahead of its end. A
 // deadline that gives a stopped reaper up loses the status for good, though the reaper goes on and tells it then. And a wait that comes as
 // the release of the child has evicted what its calls park on does not park. A wait takes nothing of the system, so one that is made
-// while the process can open no more files parks and hears as any. The test holds the look at the child to keep both records of
-// the first case unread, and stops the reaper to have a child end with nothing told.
+// while the process can open no more files parks and hears as any. A STATUS that says another end than the REAPED after it is no loss
+// either: the wait says the end of REAPED, and STATUS's where the reaper was killed between the two, and each later look says the same.
+// The test holds the look at the child to keep both records of the first case unread, stops the reaper to have a child end with nothing
+// told, and has the reaper take 0 for what the kernel says before the reap (reaperStatusVariable).
 // model-gap: processes
 // with: runtime/members
 // with: runtime/runs
@@ -18,6 +20,8 @@
 //> told, then hung up: exited with 7, the watch is parked: true
 //> a watch made after the wait is parked: true
 //> the release ended both: true, none is listed: true
+//> the reap told another end: exited with 7, and a poll 7, the watch is parked: true
+//> told another end, then hung up before the reap: exited with 0, and a poll 0, the watch is parked: true
 //> the child ended, then the reaper with nothing told: lost true, the wait lost it: true
 //> the reaper ended with a request unread: both watches heard: true, the child runs: true
 //> the cancel ended a watch: true, none is listed: true
@@ -44,6 +48,7 @@ function main() returns ExitCode
 	holds(testWatch)
 	let rendezvous = rendezvousOpen()
 	toldThenHungUp(rendezvous)
+	reapedWithAnother(rendezvous)
 	endedThenHungUp(rendezvous)
 	hungUpWithAnError(rendezvous)
 	cancelledBeforeAny(rendezvous)
@@ -131,6 +136,39 @@ function toldThenHungUp(rendezvous Count)
 	childDrop(record)
 	_ = partyAnswered(release, step: "the release")
 end 'toldThenHungUp'
+
+// reapedWithAnother has the reaper tell 0 of a child that exits with 7, and once reap it as it is asked, once be killed before that.
+function reapedWithAnother(rendezvous Count)
+	planted("0")
+	let reaped = leaverStarted(rendezvous)
+	let watch = watchParked(reaped)
+	memberLetGo(leaver(rendezvous))
+	print("the reap told another end: {endToldOf(reaped, watch: watch)}\n")
+	subprocessReleaseHandle(reaped)
+	_ = partyAnswered(watch, step: "the watch of a child whose reap told another end")
+	let told = leaverStarted(rendezvous)
+	let member = leaver(rendezvous)
+	let wait = runWaitOf(told)
+	let second = watchParked(told)
+	mutexLock(wait, offset: waitLookLockOffset)
+	memberLetGo(member)
+	awaitState(UnsignalledState.statusRelayed(runOfWait(wait)))
+	reaperEnded(told)
+	mutexUnlock(wait, offset: waitLookLockOffset)
+	print("told another end, then hung up before the reap: {endToldOf(told, watch: second)}\n")
+	subprocessReleaseHandle(told)
+	_ = partyAnswered(second, step: "the watch of a reaper killed before the reap")
+	planted("")
+end 'reapedWithAnother'
+
+function planted(status String)
+	if not osSetEnvironmentVariable(reaperStatusVariable, value: status) then panic("the variable was not set")
+end 'planted'
+
+function endToldOf(child Count, watch Count) returns String
+	let waited = subprocessWaitExit(child, ms: noDeadline)
+	return "exited with {waited}, and a poll {subprocessPollExit(child)}, the watch is parked: {partyParked(watch) and not hasAnswer(watch)}"
+end 'endToldOf'
 
 function released(handle Count) returns Count
 	subprocessReleaseHandle(handle)

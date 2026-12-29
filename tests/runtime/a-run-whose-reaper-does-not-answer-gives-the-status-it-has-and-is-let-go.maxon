@@ -1,7 +1,8 @@
 // On Linux a run reads its child's status from the run's reaper, a process of its own, and then asks it to reap the child. A reaper that
 // is stopped by then answers nothing: the run gives the status that it has, and the reaper reaps the child once it goes on. So it is for
 // a wait, a collected run and a release, none of which waits past its bound, the short one here (testShortTreeEnd). An answer that comes
-// after the bound is passed by, as an end of the tree finds. And a run whose reaper was killed gives a lost status where the program has
+// after the bound is passed by, as an end of the tree finds, and changes no status that was given, though the reap read another, as it may on
+// an older kernel (the reaper takes an exit with 3 for what the kernel says before the reap: reaperStatusVariable). And a run whose reaper was killed gives a lost status where the program has
 // no descriptor left to watch the child by.
 // model-gap: processes
 // with: runtime/members
@@ -10,10 +11,10 @@
 // with: runtime/watches
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // deadline-ms: 60000
-//> a wait beside a stopped reaper: exited with 7
-//> an end of the tree once the reaper goes on: the process tree ended
+//> a wait beside a stopped reaper: exited with 3
+//> an end of the tree once the reaper goes on: the process tree ended, and a wait after it: exited with 3
 //> a release beside a stopped reaper returned, and once the reaper went on the child and the reaper were reaped
-//> a collected run beside a stopped reaper: exited with 7
+//> a collected run beside a stopped reaper: exited with 3
 //> a run of a killed reaper at the limit of open files: its status is lost
 
 let LeavesLine = "leaves"
@@ -25,8 +26,12 @@ let UnboundedNanos = 600000 * nanosPerMilli
 
 let LimitBytes = 16 as Count
 
+// The wait status of an exit with 3.
+let PlantedStatus = "768"
+
 function main() returns ExitCode
 	if servedAsMember() then return 0
+	if not osSetEnvironmentVariable(reaperStatusVariable, value: PlantedStatus) then panic("the variable was not set")
 	let rendezvous = rendezvousOpen()
 	streamed(rendezvous)
 	collected(rendezvous)
@@ -66,13 +71,11 @@ function streamed(rendezvous Count)
 	childDrop(record)
 	stopReaper(reaper)
 	holds(testShortTreeEnd)
-	let status = try child.wait() otherwise (e) 'failed'
-		panic("the wait failed: {e.displayReason()}")
-	end 'failed'
-	print("a wait beside a stopped reaper: {status.description()}\n")
+	print("a wait beside a stopped reaper: {waitSays(child)}\n")
 	holds(0)
 	_ = signalProcess(reaper, signal: continueSignal)
-	print("an end of the tree once the reaper goes on: {child.endTree().displayReason()}\n")
+	let ended = child.endTree().displayReason()
+	print("an end of the tree once the reaper goes on: {ended}, and a wait after it: {waitSays(child)}\n")
 	stopReaper(reaper)
 	holds(testShortTreeEnd)
 	child.release()
@@ -82,6 +85,13 @@ function streamed(rendezvous Count)
 	awaitState(UnsignalledState.reapedByAnother(reaper))
 	print("a release beside a stopped reaper returned, and once the reaper went on the child and the reaper were reaped\n")
 end 'streamed'
+
+function waitSays(child StreamingSubprocess) returns String
+	let status = try child.wait() otherwise (e) 'failed'
+		panic("the wait failed: {e.displayReason()}")
+	end 'failed'
+	return status.description()
+end 'waitSays'
 
 function collected(rendezvous Count)
 	let run = scriptRun(LeaverSteps, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)

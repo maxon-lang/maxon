@@ -2682,13 +2682,18 @@
   errno first, then its status and rusage, over one `SOCK_SEQPACKET` pair. The wait that takes the child's status (that of
   `Subprocess.run` and the other collecting runs, `StreamingSubprocess.wait`, a poll that sees the end) asks the reaper to reap the
   child, as Go's `Process.Wait` reaps it, by a record of its own on the pair; the reaper reaps it and answers with a record that says
-  whether it has a child left, and stays the subreaper of the run's tree, so that an end of the tree after the wait still reaches
-  every process of it. A wait for the tree to end by itself (a launcher route's transport, and the wait after an end of the tree)
+  whether it has a child left and the wait status that the reap read, and stays the subreaper of the run's tree, so that an end of the
+  tree after the wait still reaches every process of it. The status of that answer is the run's, as Go's is that of its `wait4` and
+  not of the `waitid` with `WNOWAIT` before it (`blockUntilWaitable`): a kernel before 5.17 says of an unreaped child whose first
+  thread had left alone that thread's own exit code, whatever ended the child. The status relayed first stands only where no answer
+  comes, and for a foreign library's worker, which is reaped as it is closed and whose first thread is the one that serves.
+  A wait for the tree to end by itself (a launcher route's transport, and the wait after an end of the tree)
   asks the reaper on the same pair to say once no process of the tree runs, and parks until it does or the bound passes; macOS has
   no such word of a process group and looks again every millisecond. A run whose status was read is let go by a shutdown of its end of the pair for writing; the reaper answers
   again whether it has a child left and exits at once where it has none, which the program waits for, so when the call that lets go
   of a waited run returns, if the run left no descendant running, no process of it remains. No wait for an answer of the reaper is
-  longer than five seconds: a run whose reaper is stopped once it has reported the child's status gives that status and is let go, and
+  longer than five seconds: a run whose reaper is stopped once it has reported the child's status gives the status reported and is let
+  go, and
   the reaper reaps the child and exits when it goes on, the child's id naming the ended child until then. A run released before (`release()` of a
   child that still runs) closes its end, and the reaper reaps the child when it ends; a close that leaves the status unread on the
   program's side reads as a reset of the pair, which is the release too. The

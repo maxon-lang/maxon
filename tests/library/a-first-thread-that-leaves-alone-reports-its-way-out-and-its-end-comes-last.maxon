@@ -8,15 +8,25 @@
 // The first thread of a traced program may leave while others run, as one that calls pthread_exit does, and the kernel gives its end only
 // once every other thread's has been taken. So its trace learns of it from its stop on the way out, after which it reports nothing: a wait
 // finds nothing while the others run, and another thread still stops when it is asked to. The program that is killed then ends with the
-// first thread's end last. One that is let go instead, every thread that can be detached, leaves no wait in the kernel, and its end is
-// seen though the first thread's was never read.
+// first thread's end last, and so does one that another of its threads ends, or a signal to that thread. One that is let go instead, every
+// thread that can be detached, leaves no wait in the kernel, and its end is seen though the first thread's was never read. A run says of
+// each how the program ended, and never the 0 that the first thread left with.
 //> killed: the first thread stops on its way out true, and reports no more true
 //> killed: another thread stops true, the last end is the first thread's true, ended by signal 9 (SIGKILL)
+//> ended by another thread: the first thread stops on its way out true, and reports no more true
+//> ended by another thread: another thread stops true, the last end is the first thread's true, exited with 9
+//> ended by a signal: the first thread stops on its way out true, and reports no more true
+//> ended by a signal: another thread stops true, the last end is the first thread's true, ended by signal 14 (SIGALRM)
 //> let go: the first thread stops on its way out true, and reports no more true
 //> let go: another thread stops true, a wait is left in the kernel false, ended by signal 9 (SIGKILL)
 
-// leavesAlone has the first thread leave, and prints what its trace learns of it.
-function leavesAlone(how String, mutates tracee Tracee)
+// A signal whose default action ends the program.
+let fatalSignal = 14 as DebuggeeSignal
+
+let ownCode = 9 as RegisterWord
+
+// leavesAlone has the first thread leave, prints what its trace learns of it, and gives another thread, which it brought to a stop.
+function leavesAlone(how String, mutates tracee Tracee) returns DebuggeeThreadId
 	tracee.held(tracee.leader())
 	tracee.makes(tracee.leader(), call: SystemCall.exitThread, argument: 0, second: 0)
 	tracee.ran(tracee.leader(), signal: 0)
@@ -26,20 +36,38 @@ function leavesAlone(how String, mutates tracee Tracee)
 	let other = tracee.another()
 	tracee.held(other)
 	print("{how}: another thread stops true, ")
-	tracee.ran(other, signal: 0)
+	return other
 end 'leavesAlone'
+
+// lastEndTold takes the reports to the program's end, and prints whose end came last and what the run says of the child.
+function lastEndTold(consumes tracee Tracee, consumes child StreamingSubprocess)
+	var ending = tracee
+	var run = child
+	let last = endIn(ending.ranToEnd(ending.leader()))
+	print("the last end is the first thread's {last.holds(ending.leader()) and ending.threads.isEmpty()}, {endSaid(run)}\n")
+	ending.trace.close()
+	run.release()
+end 'lastEndTold'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 then return traceeMain()
 	var (killedChild, killed) = startedTracee()
-	leavesAlone("killed", tracee: killed)
+	let runsOn = leavesAlone("killed", tracee: killed)
+	killed.ran(runsOn, signal: 0)
 	killedNow(killed.pid)
-	let last = endIn(killed.ranToEnd(killed.leader()))
-	print("the last end is the first thread's {last.holds(killed.leader()) and killed.threads.isEmpty()}, {endSaid(killedChild)}\n")
-	killed.trace.close()
-	killedChild.release()
+	lastEndTold(killed, child: killedChild)
+	var (exitedChild, exited) = startedTracee()
+	let ends = leavesAlone("ended by another thread", tracee: exited)
+	exited.makes(ends, call: SystemCall.exitProcess, argument: ownCode, second: 0)
+	exited.ran(ends, signal: 0)
+	lastEndTold(exited, child: exitedChild)
+	var (signalledChild, signalled) = startedTracee()
+	let takes = leavesAlone("ended by a signal", tracee: signalled)
+	signalled.ran(takes, signal: fatalSignal)
+	lastEndTold(signalled, child: signalledChild)
 	var (freedChild, freed) = startedTracee()
-	leavesAlone("let go", tracee: freed)
+	let stays = leavesAlone("let go", tracee: freed)
+	freed.ran(stays, signal: 0)
 	for thread in freed.heldBut(Option.some(freed.leader())) 'threads'
 		if not freed.trace.detach(thread, signal: 0) then panic("the thread {thread} was not detached")
 	end 'threads'

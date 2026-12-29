@@ -5,10 +5,10 @@
 // containerd-shim's subreapers do: it relays the child's id and the errno of its exec (a START record), then the child's status and
 // usage read with WNOWAIT (a STATUS record), which leaves the child a zombie that keeps its id until the program lets the run go
 // by ending its side of the relay, and it reaps every other child at once. Once let go it reaps the child as soon as it has ended
-// and says so (a REAPED record), with whether it has a child left. A run that waits for its tree asks to be told once no process
-// of it runs (a CHILDLESS record). It exits when the program ends, once it has ended the tree, and once it is let go and has no
-// child left. It leads a session of its own, so that no key of a terminal and no signal to the program's group ends or stops it before it
-// has ended the tree.
+// and says so (a REAPED record), with whether it has a child left and the status that the reap read. A run that waits for its tree asks
+// to be told once no process of it runs (a CHILDLESS record). It exits when the program ends, once it has ended the tree, and once it is
+// let go and has no child left. It leads a session of its own, so that no key of a terminal and no signal to the program's group ends or
+// stops it before it has ended the tree.
 //
 // Of a run whose child is a foreign library's worker the reaper watches the end of the child's first thread too, by a thread of its own
 // (foreignServerWatched, linux_foreign.maxon): nobody would answer the program after it, and the kernel tells of no end of a process whose
@@ -189,8 +189,15 @@
 
 	// The relay's records, one SEQPACKET message each, from the reaper to the program: START is the child's id and the errno of its exec
 	// (0 once it executed), STATUS the child's wait status, encoded as wait4 encodes it, then the struct rusage that waitid filled,
-	// REAPED whether the reaper has no child left once it has reaped the child, set or unset, and CHILDLESS, whose content says
-	// nothing, that no process of the run's tree runs. The run reads each by its length. The program sends requests, a word each:
+	// REAPED whether the reaper has no child left once it has reaped the child, set or unset, then the wait status that the reap read, and
+	// CHILDLESS, whose content says nothing, that no process of the run's tree runs. The run reads each by its length, and START, as long as
+	// REAPED, only before any other record can come.
+	//
+	// STATUS says that the child has ended and REAPED what it ended with: a Linux before 5.17 answers a wait with WNOWAIT by the exit code of
+	// the child's first thread, though that had left alone and a signal, a core dump or another thread's exit ended the process, and nothing
+	// but the reap says it there. The run gives STATUS's where no REAPED comes in time (childReaped).
+	//
+	// The program sends requests, a word each:
 	// REAP (relayAskedReap) asks the reaper to reap the child whose STATUS the run has read, and CHILDLESS (relayAskedChildless)
 	// asks to be told once no child of the reaper runs, the child it holds having ended: at once where none does, after STATUS, and
 	// once for all the requests made before the answer. The program's close or shutdown of its side is the run's release, which
@@ -203,7 +210,9 @@
 
 	let relayTracedBytes = 8 as Count
 
-	let relayReapedBytes = 8 as Count
+	let relayReapedStatusOffset = 8 as Count
+
+	let relayReapedBytes = (relayReapedStatusOffset + wordBytes) as Count
 
 	let relayRequestBytes = 8 as Count
 
@@ -583,6 +592,8 @@
 		var relayed = false
 		// The wait status of a foreign library's worker that the reaper ended because the thread that serves had ended, by that thread's end.
 		var serverStatus = noServerStatus
+		// What the child ended with, as its reap reads it.
+		var reapedStatus = 0 as Count
 		let atOnce = allocUncounted(linuxTimespecBytes)
 		__Raw.storeWord(atOnce, offset: 0, value: 0)
 		__Raw.storeWord(atOnce, offset: wordBytes, value: 0)
@@ -600,7 +611,7 @@
 			if not relayed and childStatusRelayed(scratch, relay: relay, child: child, serverStatus: serverStatus) then relayed = true
 			if (released or reapAsked) and relayed and pinned != 0 'reap'
 				childShown(childReapedShown)
-				_ = reaped(pinned, options: noWaitOptions)
+				if not reaped(pinned, options: noWaitOptions, statusAddress: __Raw.addressOf(reapedStatus)) then panic("maxon-reaper: the run's child, which has ended, was not the reaper's to reap")
 				pinned = 0
 			end 'reap'
 			var taken = 0 as Count
@@ -620,7 +631,7 @@
 				childlessAsked = false
 			end 'childless'
 			if reapAsked or (released and pinned == 0 and not releaseAnswered) 'answer'
-				relayReaped(scratch, relay: relay, childless: childless)
+				relayReaped(scratch, relay: relay, childless: childless, status: statusTold(reapedStatus, serverStatus: serverStatus))
 				reapAsked = false
 				releaseAnswered = released
 			end 'answer'
@@ -702,8 +713,9 @@
 	end 'drainSignals'
 
 	// relayReaped sends REAPED; a run let go before it read STATUS has closed its end, and the send fails.
-	function relayReaped(record Count, relay Count, childless bool)
+	function relayReaped(record Count, relay Count, childless bool, status Count)
 		__Raw.storeWord(record, offset: 0, value: set if childless else unset)
+		__Raw.storeWord(record, offset: relayReapedStatusOffset, value: status)
 		relaySend(relay, record: record, length: relayReapedBytes)
 	end 'relayReaped'
 
@@ -735,14 +747,36 @@
 
 	let noServerStatus = 0xFFFFFFFFFFFFFFFF as Count
 
+	// statusTold is the wait status that the run is told of a child that ended with one: that one, but of a foreign library's worker whose
+	// serving thread had ended alone the status of that thread's end (serverStatus), which the reaper then killed the rest for. An exit of
+	// another thread's may come before that kill, and a kernel may say of it, before the reap, the first thread's own: the worker's end is the
+	// serving thread's in each case. A signal of the process's own is its end, whatever thread had ended.
+	function statusTold(status Count, serverStatus Count) returns Count
+		if serverStatus == noServerStatus then return status
+		return serverStatus if status == killSignal or statusKindOf(status) == resultExited else status
+	end 'statusTold'
+
+	// statusPlanted is the wait status that a test has the reaper take for the one that the kernel says before the reap (reaperStatusVariable),
+	// or the kernel's, where no test does.
+	function statusPlanted(status Count) returns Count
+		let text = __Raw.frameBuffer(plantedStatusBytes)
+		let length = osEnvironmentBytes(reaperStatusVariable, room: text, capacity: plantedStatusBytes - 1)
+		if length == 0 then return status
+		__Raw.storeByte(text, offset: length, value: terminatorByte)
+		var planted = 0 as Count
+		return planted if decimalRead(text, valueAddress: __Raw.addressOf(planted)) else status
+	end 'statusPlanted'
+
+	// Room for a number longer than decimalRead takes, which it then refuses, and its terminator.
+	let plantedStatusBytes = decimalDigitsMax + 2
+
 	// childStatusRelayed relays STATUS where the child has ended, its status and usage read by waitid with WNOWAIT, which leaves it
-	// unreaped, and says whether it did. A kill of the reaper's own reads as the end of the thread that it was sent for (serverStatus).
+	// unreaped, and says whether it did.
 	function childStatusRelayed(record Count, relay Count, child Count, serverStatus Count) returns bool
 		let info = allocUncounted(linuxSiginfoBytes)
 		let ended = childEnded(child, info: info, options: linuxWaitNoWait, usage: fieldAt(record, offset: relayStatusRusageOffset))
 		if ended 'ended'
-			let status = waitStatusOfSiginfo(info)
-			__Raw.storeWord(record, offset: 0, value: serverStatus if status == killSignal and serverStatus != noServerStatus else status)
+			__Raw.storeWord(record, offset: 0, value: statusTold(statusPlanted(waitStatusOfSiginfo(info)), serverStatus: serverStatus))
 			relaySend(relay, record: record, length: relayStatusBytes)
 		end 'ended'
 		freeUncounted(info)
@@ -1212,11 +1246,12 @@
 		freeUncounted(scratch)
 	end 'noteUnreaped'
 
-	// reaped waits for a child of the reaper by its id with wait4's options, and says whether it took it: raw, since the runtime's
-	// waits note a reaped child in the scheduler's tracking, which the reaper has not.
-	function reaped(pid Count, options Count) returns bool
+	// reaped waits for a child of the reaper by its id with wait4's options, its wait status stored in the low half of the zeroed word at an
+	// address (0 for none), and says whether it took it: raw, since the runtime's waits note a reaped child in the scheduler's tracking, which
+	// the reaper has not.
+	function reaped(pid Count, options Count, statusAddress Count = 0) returns bool
 		while true 'wait'
-			let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: options, arg4: noUsage)
+			let result = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: statusAddress, arg3: options, arg4: noUsage)
 			if not interrupted(result) then return result == pid
 		end 'wait'
 		panic("a wait for a child left the loop that only its answer leaves")
