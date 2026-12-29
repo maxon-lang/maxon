@@ -58,10 +58,25 @@ type SeedRun
 	var tally as Tally
 	var batch as ReferenceBatch
 	var host as HostFiles
+	var scratch as FilePath
+	var nextTree as Count
 
 	static function create(consumes reference Option with FilePath) returns Self throws Failure
-		return Self{label: "", faults: StringArray.create(0), tally: Tally.empty(), batch: ReferenceBatch.create(reference), host: try measuredHost()}
+		let scratch = try temporaryPlace()
+		let host = try measuredHost(scratch) otherwise (e) 'cleanup'
+			removeTree(scratch)
+			throw e
+		end 'cleanup'
+		return Self{label: "", faults: StringArray.create(0), tally: Tally.empty(), batch: ReferenceBatch.create(reference), host: host, scratch: scratch, nextTree: 0}
 	end 'create'
+
+	// Fresh numbered subdirectory per check so no extraction meets what an earlier one left behind.
+	function nextPlace(mutates self) returns FilePath throws Failure
+		self.nextTree = sum(self.nextTree, other: 1)
+		let place = self.scratch.join("{self.nextTree}")
+		try makeDirectories(place)
+		return place
+	end 'nextPlace'
 end 'SeedRun'
 
 // The parts of the library that a seed tries, each with random numbers of its own, so that a new one leaves the cases of
@@ -90,6 +105,15 @@ end 'fuzzSeed'
 // runSeeds is a process of a run: it prints each seed before it tries it, what it found, and at the end its counts.
 function runSeeds(first Count, count Count, consumes reference Option with FilePath) returns ExitCode throws Failure
 	var run = try SeedRun.create(reference)
+	let code = try runSeedLoop(first, count: count, run: run) otherwise (e) 'cleanup'
+		removeTree(run.scratch)
+		throw e
+	end 'cleanup'
+	removeTree(run.scratch)
+	return code
+end 'runSeeds'
+
+function runSeedLoop(first Count, count Count, mutates run SeedRun) returns ExitCode throws Failure
 	var found = false
 	for offset in 0 upto count 'seeds'
 		let seed = sum(first, other: offset)
@@ -116,7 +140,7 @@ function runSeeds(first Count, count Count, consumes reference Option with FileP
 	print("{heldWord} {try ownPeakResident()}\n")
 	print("{doneWord}\n")
 	return exitFailed if found else exitPassed
-end 'runSeeds'
+end 'runSeedLoop'
 
 function repeatCommand(seed String) returns String
 	return "probes {Verb.archives.rawValue} --{seedFlag}={seed} --{countFlag}=1"

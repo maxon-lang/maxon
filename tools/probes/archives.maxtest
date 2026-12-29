@@ -205,3 +205,42 @@ test 'a zip with zeros alone behind it is a sound one, and any other byte there 
 		if isPadded(bytes, built: built) != isSound then panic("{Hex.encode(tail)} behind a zip")
 	end 'tails'
 end 'a zip with zeros alone behind it is a sound one, and any other byte there breaks it'
+
+test 'each worker scratch directory gives distinct numbered subdirectories and removes them cleanly'
+	var run = try SeedRun.create(Option.none) otherwise (e) 'failed'
+		panic("SeedRun.create failed: {e.text()}")
+	end 'failed'
+	let scratch = run.scratch.clone()
+	if not Directory.exists(scratch) then panic("worker scratch directory was not created")
+	let first = try run.nextPlace() otherwise (e) 'cleanup1'
+		removeTree(scratch)
+		panic("first nextPlace failed: {e.text()}")
+	end 'cleanup1'
+	let second = try run.nextPlace() otherwise (e) 'cleanup2'
+		removeTree(scratch)
+		panic("second nextPlace failed: {e.text()}")
+	end 'cleanup2'
+	let ok = first.path != second.path and first.filename() == "1" and second.filename() == "2" and Directory.exists(first) and Directory.exists(second)
+	removeTree(first)
+	removeTree(second)
+	let subsGone = not Directory.exists(first) and not Directory.exists(second)
+	let one = ExtractionCase.make(IntoShape.present, items: TreeItems.create(0), bytes: archiveOf(DrawnEntries.create(0)).bytes.clone(), format: DataFormat.tar, listing: Listing.empty(), limits: limitsOf(ampleLimit, entries: ampleLimit))
+	let host = run.host.clone()
+	try checkExtraction(one, existing: ExistingFiles.refuse, host: host, run: run) otherwise (e) 'cleanup3'
+		removeTree(scratch)
+		panic("checkExtraction failed: {e.text()}")
+	end 'cleanup3'
+	let third = scratch.join("3")
+	let thirdGone = run.nextTree == 3 and not Directory.exists(third)
+	let left = try Directory.list(scratch) otherwise (e) 'cleanup4'
+		removeTree(scratch)
+		panic("list scratch failed: {e}")
+	end 'cleanup4'
+	let faults = run.faults.clone()
+	removeTree(scratch)
+	if not ok then panic("expected distinct numbered subdirectories 1 and 2, got {first.path} and {second.path}")
+	if not subsGone then panic("removed subdirectories still exist")
+	if not faults.isEmpty() then panic("checkExtraction reported faults: {faults.joined(separator: "; ")}")
+	if not thirdGone or not left.isEmpty() then panic("checkExtraction left files in scratch directory")
+	if Directory.exists(scratch) then panic("worker scratch directory still exists after removal")
+end 'each worker scratch directory gives distinct numbered subdirectories and removes them cleanly'
