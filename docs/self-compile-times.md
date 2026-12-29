@@ -2161,6 +2161,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 05:39:13 | 582c2904 | Archives of arm64 Mach-O objects are read into the model of a static library's objects | 566811 | 11142 | 11043 | 10593 | 27773568 | 2130.2 | 2245.9 | eric-pc x64-windows | Lint +3.7% since 1860e96c, Instructions +4.12% since f885fe9b | 5516 | 123848 | 10.2 | 1.9 | 1.8 | 34003 | — | 280427830086 (index 98.073772, f885fe9b) |
 | 2026-12-29 05:46:05 | d82b13b3 | The debugger ends a stopped helper and reports the exit it kept as lost | 567857 | 11410 | 10375 | 10604 | 27832576 | 2097.9 | 2210.2 | eric-pc x64-windows | C2 +8.2% since 243a96a5, Lint +3.5% since 1860e96c, Instructions +4.05% since f885fe9b | 5546 | 123868 | 6.1 | 2.1 | 1.3 | 33963 | — | 280342434648 (index 98.012162, f885fe9b) |
 | 2026-12-29 05:56:26 | e7f4e78d | The tests of lint's collisions hold where a program and the working directory are on two drives | 567858 | 10285 | 10257 | 9963 | 27832704 | 2119.2 | 2235.8 | eric-pc x64-windows | Lint +3.9% since 1860e96c, Instructions +3.96% since f885fe9b | 5464 | 123868 | 6.4 | 1.0 | 0.3 | 34092 | — | 280195952897 (index 97.925195, f885fe9b) |
+| 2026-12-29 06:15:59 | 03b2115b | Check group identities and the paths that can still wake a child | 568267 | 10619 | 10030 | 9896 | 27844160 | 2124.8 | 2237.4 | eric-pc x64-windows | Lint +3.5% since 1860e96c, Instructions +3.99% since f885fe9b | 5391 | 123906 | 6.9 | 2.1 | 0.2 | 33990 | — | 280719096469 (index 97.954554, f885fe9b) |
 
 ## Accepted rises
 
@@ -3486,6 +3487,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 05:39:13 | 582c2904 | eric-pc x64-windows | 6 | 51142765 | 11365.4 | 16281 | 1198.0 | 1.998 | 2.33 | 1.83 | — | 31683632 | 2.000 |
 | 2026-12-29 05:46:05 | d82b13b3 | eric-pc x64-windows | 6 | 51143798 | 11365.6 | 15734 | 1199.8 | 1.998 | 2.24 | 1.82 | — | 31683632 | 2.000 |
 | 2026-12-29 05:56:26 | e7f4e78d | eric-pc x64-windows | 6 | 51143798 | 11365.6 | 15953 | 1194.9 | 1.998 | 2.32 | 1.84 | — | 31683632 | 2.000 |
+| 2026-12-29 06:15:59 | 03b2115b | eric-pc x64-windows | 6 | 51145518 | 11365.7 | 15546 | 1194.4 | 1.998 | 1.97 | 1.79 | — | 31683628 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
