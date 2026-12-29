@@ -2184,6 +2184,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 09:54:58 | 680b4699 | fuzz: a call is read as a change where the function value changes its captures, and a record that a static function makes by what it holds | 574697 | 10390 | 10438 | 9902 | 28143424 | 2147.9 | 2259.4 | eric-pc x64-windows | Lint +2.1% since 1860e96c, Instructions +3.82% since f885fe9b | 5379 | 125211 | 2.0 | 2.3 | 1.3 | 33900 | — | 283782248215 (index 97.793433, 43fce284) |
 | 2026-12-29 09:57:52 | 896da819 | A harness's search can start at a function: `searched from <function>` | 574955 | 10512 | 10272 | 10260 | 28155264 | 2136.5 | 2262.8 | eric-pc x64-windows | Lint +2.6% since 1860e96c, Instructions +3.79% since f885fe9b | 5350 | 125211 | 6.3 | 0.7 | 2.8 | 34105 | — | 284197738365 (index 97.758915, 43fce284) |
 | 2026-12-29 10:06:19 | b009d78d | A copy of up to 512 bytes takes vectors, and maxgrep on one thread writes in blocks | 574955 | 10385 | 10546 | 10059 | 28155392 | 2143.1 | 2263.8 | eric-pc x64-windows | Lint +2.4% since 1860e96c, Instructions +3.75% since f885fe9b | 5390 | 125243 | 1.7 | 0.7 | 1.1 | 34033 | — | 284031111025 (index 97.726570, 43fce284) |
+| 2026-12-29 10:14:23 | 81d605fb | Two reds of main: fileOpen has its parameter how again, and each function that a case gives in the place of a stub says it | 574955 | 10427 | 10039 | 10002 | 28155392 | 2150.5 | 2262.4 | eric-pc x64-windows | Lint +2.0% since 1860e96c, Instructions +3.82% since f885fe9b | 5381 | 125243 | 3.8 | 2.2 | 1.4 | 33893 | — | 283900850765 (index 97.793759, 43fce284) |
 
 ## Accepted rises
 
@@ -3533,6 +3534,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 09:54:58 | 680b4699 | eric-pc x64-windows | 6 | 51275705 | 11394.5 | 15484 | 1198.0 | 1.998 | 2.27 | 1.85 | — | 31680902 | 2.000 |
 | 2026-12-29 09:57:52 | 896da819 | eric-pc x64-windows | 6 | 51275705 | 11394.5 | 15125 | 1201.6 | 1.998 | 2.17 | 1.80 | — | 31680902 | 2.000 |
 | 2026-12-29 10:06:19 | b009d78d | eric-pc x64-windows | 6 | 51281546 | 11395.2 | 15218 | 1200.4 | 1.998 | 2.29 | 1.83 | — | 31680902 | 2.000 |
+| 2026-12-29 10:14:23 | 81d605fb | eric-pc x64-windows | 6 | 51281546 | 11395.2 | 15546 | 1203.8 | 1.998 | 2.00 | 1.78 | — | 31680902 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
