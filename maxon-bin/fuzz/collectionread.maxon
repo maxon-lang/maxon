@@ -66,10 +66,13 @@ function methodOf(program ReadProgram, call ast.NodeID) returns String
 	return ast.memberExprName(program.parsed.tree, id: callee).clone()
 end 'methodOf'
 
-// receiverOf is the name that a call of a method is made on.
+// receiverOf is the name that a call of a method is made on, itself or on the public array that a JsonDoc keeps its nodes
+// in.
 function receiverOf(program ReadProgram, call ast.NodeID) returns String
 	let callee = ast.callExprCallee(program.parsed.tree, id: call)
-	return program.nameOf(ast.memberExprObj(program.parsed.tree, id: callee))
+	let object = ast.memberExprObj(program.parsed.tree, id: callee)
+	if program.kindOf(object) == ast.NodeKind.memberExpr and ast.memberExprName(program.parsed.tree, id: object) == "nodes" then return program.nameOf(ast.memberExprObj(program.parsed.tree, id: object))
+	return program.nameOf(object)
 end 'receiverOf'
 
 function argumentValuesOf(program ReadProgram, call ast.NodeID) returns ast.NodeIDList
@@ -111,10 +114,10 @@ function isMadeHere(program ReadProgram, e ast.NodeID) returns bool
 	return false
 end 'isMadeHere'
 
-// collectionHeldOf is what the expression e gives of a collection.
-function collectionHeldOf(program ReadProgram, body HeldBody, e ast.NodeID) returns CollectionHeld throws Unread
+// collectionHeldOf is what the expression e gives of the collection.
+function collectionHeldOf(program ReadProgram, body HeldBody, collection LibraryCollection, e ast.NodeID) returns CollectionHeld throws Unread
 	let kind = program.kindOf(e)
-	if kind == ast.NodeKind.nameExpr then return try collectionHeldOf(program, body: body, e: try body.initOf(program.nameOf(e)))
+	if kind == ast.NodeKind.nameExpr then return try collectionHeldOf(program, body: body, collection: collection, e: try body.initOf(program.nameOf(e)))
 	if kind == ast.NodeKind.castExpr 'cast'
 		if program.kindOf(ast.castExprE(program.parsed.tree, id: e)) == ast.NodeKind.closureExpr then return CollectionHeld.closure
 		throw Unread.unrecognised("a cast of what is no closure is held")
@@ -124,7 +127,8 @@ function collectionHeldOf(program ReadProgram, body HeldBody, e ast.NodeID) retu
 	let method = methodOf(program, call: call)
 	if method == "get" or method == "held" then return CollectionHeld.element
 	if method == "key" or method == "insert" or method == "push" or method == "add" then return CollectionHeld.key
-	if method == "current" then return CollectionHeld.entry
+	// A Map's cursor gives an entry, and any other one an element.
+	if method == "current" then return CollectionHeld.entry if collection == LibraryCollection.map else CollectionHeld.element
 	if method == "slice" or method == "sliceBytes" or method == "keys" then return CollectionHeld.view
 	if method == "createIterator" then return CollectionHeld.cursor
 	if method == "make" then return CollectionHeld.holder
@@ -149,6 +153,21 @@ function changeOfMethod(method String) returns CollectionChange throws Unread
 	if method == "drain" then return CollectionChange.drained
 	throw Unread.unrecognised("the method '{method}' is not one that is known to change its receiver")
 end 'changeOfMethod'
+
+// isLentBy is whether e is a place that the collection target lends.
+function isLentBy(program ReadProgram, e ast.NodeID, target String) returns bool
+	let call = unwrapped(program, e: e)
+	return methodOf(program, call: call) == "get" and receiverOf(program, call: call) == target
+end 'isLentBy'
+
+// isAssigned is whether the function's one statement assigns its parameter name.
+function isAssigned(program ReadProgram, decl ast.FuncDecl, name String) returns bool
+	for statement in program.listed(decl.body) 'body'
+		if program.kindOf(statement) != ast.NodeKind.assignStmt then return false
+		return program.nameOf(ast.assignStmtTarget(program.parsed.tree, id: statement)) == name
+	end 'body'
+	return false
+end 'isAssigned'
 
 // changeAt is the change that a statement makes of the collection target, and none where it meets another.
 function changeAt(program ReadProgram, statement ast.NodeID, target String) returns Option with CollectionChange throws Unread
@@ -176,11 +195,23 @@ function changeAt(program ReadProgram, statement ast.NodeID, target String) retu
 	if program.kindOf(call) != ast.NodeKind.callExpr then throw Unread.unrecognised("the statement before the read calls nothing")
 	let declared = program.calleeOf(call)
 	if not declared.isSome() then throw Unread.unrecognised("the statement before the read calls what is not declared")
-	let params = declared.unwrap().params.clone()
-	if params.count() != 1 or params.get(0).convention != "consumes" then throw Unread.unrecognised("the call before the read consumes nothing")
-	if program.nameOf(try onlyArgument(program, call: call)) != target then return Option.none
-	return Option.some(CollectionChange.movedWhole)
+	return try changeOfDeclared(program, decl: declared.unwrap(), call: call, target: target)
 end 'changeAt'
+
+// changeOfDeclared is the change that a call of a declared function makes: one that consumes the collection moves it, and
+// one that assigns a place given 'mutates' puts another element where the collection lends one.
+function changeOfDeclared(program ReadProgram, decl ast.FuncDecl, call ast.NodeID, target String) returns Option with CollectionChange throws Unread
+	let first = (try decl.params.get(0) otherwise throw Unread.unrecognised("the call before the read takes nothing")).clone()
+	let args = argumentValuesOf(program, call: call)
+	if first.convention == "mutates" and args.count() == 2 'placed'
+		if not isAssigned(program, decl: decl, name: first.name) then throw Unread.unrecognised("the call before the read replaces nothing")
+		if not isLentBy(program, e: args.get(0), target: target) then return Option.none
+		return Option.some(CollectionChange.replacedElement)
+	end 'placed'
+	if args.count() != 1 or first.convention != "consumes" then throw Unread.unrecognised("the call before the read consumes nothing")
+	if program.nameOf(args.get(0)) != target then return Option.none
+	return Option.some(CollectionChange.movedWhole)
+end 'changeOfDeclared'
 
 // changeOf is the change that the statements make of target. A side table grows with its table, which a statement before
 // pushes to.
@@ -231,7 +262,7 @@ end 'nameRead'
 // cellKept is the cell of the value that the statement at declared keeps in the destination until the one at readAt.
 function cellKept(program ReadProgram, body HeldBody, collection LibraryCollection, value ast.NodeID, declared Count, readAt Count, destination CollectionDestination) returns CollectionReading throws Unread
 	let between = try statementsFrom(body, first: declared, finish: readAt)
-	return CollectionReading.cell(collection, held: try collectionHeldOf(program, body: body, e: value), change: try changeBetween(program, between: between, value: value), destination: destination)
+	return CollectionReading.cell(collection, held: try collectionHeldOf(program, body: body, collection: collection, e: value), change: try changeBetween(program, between: between, value: value), destination: destination)
 end 'cellKept'
 
 // readPrinted reads a case whose last statement, at readAt, reads a name or awaits a promise.
@@ -251,7 +282,7 @@ function readArgument(program ReadProgram, body HeldBody, collection LibraryColl
 	let args = argumentValuesOf(program, call: call)
 	if args.count() != 2 then throw Unread.unrecognised("the last statement calls with {args.count()} arguments")
 	let value = args.get(0)
-	let held = try collectionHeldOf(program, body: body, e: value)
+	let held = try collectionHeldOf(program, body: body, collection: collection, e: value)
 	let changing = args.get(1)
 	if program.kindOf(changing) != ast.NodeKind.callExpr 'none'
 		let change = try changeBetween(program, between: ast.NodeIDList.create(0), value: value)
@@ -295,14 +326,14 @@ function handedBy(program ReadProgram, collection LibraryCollection, variable St
 end 'handedBy'
 
 // handedSource is what is held where the loop hands it: a view that is walked, or what the print reads of the variable.
-function handedSource(program ReadProgram, body HeldBody, source ast.NodeID, handed CollectionHeld) returns CollectionHeld throws Unread
+function handedSource(program ReadProgram, body HeldBody, collection LibraryCollection, source ast.NodeID, handed CollectionHeld) returns CollectionHeld throws Unread
 	let call = unwrapped(program, e: source)
 	if program.kindOf(call) != ast.NodeKind.callExpr then return handed
 	if methodOf(program, call: call) == "side" then return handed
 	let declared = program.calleeOf(call)
 	// A call that lends nothing makes the collection.
 	if declared.isSome() and declared.unwrap().resultMode != "borrowed" then return handed
-	return try collectionHeldOf(program, body: body, e: source)
+	return try collectionHeldOf(program, body: body, collection: collection, e: source)
 end 'handedSource'
 
 // readWalked reads a case whose last statement is a for, whose body reads what the loop hands it or what it binds itself.
@@ -331,7 +362,7 @@ function readWalked(program ReadProgram, body HeldBody, collection LibraryCollec
 		between.push(inner.get(at))
 	end 'between'
 	let handed = try handedBy(program, collection: collection, variable: ast.forStmtVar(program.parsed.tree, id: loop), read: inner.get(readAt))
-	let held = try handedSource(program, body: body, source: source, handed: handed)
+	let held = try handedSource(program, body: body, collection: collection, source: source, handed: handed)
 	return CollectionReading.cell(collection, held: held, change: try changeBetween(program, between: between, value: source), destination: CollectionDestination.walked)
 end 'readWalked'
 

@@ -159,19 +159,19 @@ type CollectionCell
 		let none = Option.some(HeldAnswer.unwritable(Unwritable.noSuchHold))
 		return match held 'held'
 			element gives match collection 'ofElement'
+				// A Set and a String have no method that lends one: their cursor's current() does.
 				array or
 				fixedArray or
 				list or
 				map or
+				set or
 				slots or
 				slotMap or
 				cell or
 				table or
 				sideTable or
+				text or
 				jsonDoc gives Option.none
-				// The loop of a for hands an element of these out, and no method does.
-				set or
-				text gives Option.none if destination == CollectionDestination.walked else Option.some(HeldAnswer.unwritable(Unwritable.walkAloneLends))
 			end 'ofElement'
 			key gives match collection 'ofKey'
 				map or
@@ -205,15 +205,15 @@ type CollectionCell
 				array or
 				fixedArray or
 				table or
-				text gives Option.none
+				text or
+				jsonDoc gives Option.none
 				list or
 				map or
 				set or
 				slots or
 				slotMap or
 				cell or
-				sideTable or
-				jsonDoc gives none
+				sideTable gives none
 			end 'ofView'
 			cursor gives match collection 'ofCursor'
 				array or
@@ -221,13 +221,13 @@ type CollectionCell
 				map or
 				set or
 				slotMap or
-				text gives Option.none
+				text or
+				jsonDoc gives Option.none
 				fixedArray or
 				slots or
 				cell or
 				table or
-				sideTable or
-				jsonDoc gives none
+				sideTable gives none
 			end 'ofCursor'
 			holder gives match collection 'ofHolder'
 				array or
@@ -237,11 +237,11 @@ type CollectionCell
 				set or
 				slotMap or
 				table or
-				text gives Option.none
+				text or
+				jsonDoc gives Option.none
 				slots or
 				cell or
-				sideTable or
-				jsonDoc gives none
+				sideTable gives none
 			end 'ofHolder'
 			closure gives Option.none
 		end 'held'
@@ -273,17 +273,18 @@ type CollectionCell
 				set or
 				slots or
 				slotMap or
-				cell gives Option.none
+				cell or
+				jsonDoc gives Option.none
 				fixedArray or
 				table or
 				sideTable or
-				text or
-				jsonDoc gives none
+				text gives none
 			end 'ofRemove'
 			cleared gives match collection 'ofClear'
 				array or
 				list or
-				cell gives Option.none
+				cell or
+				jsonDoc gives Option.none
 				fixedArray or
 				map or
 				set or
@@ -291,25 +292,26 @@ type CollectionCell
 				slotMap or
 				table or
 				sideTable or
-				text or
-				jsonDoc gives none
+				text gives none
 			end 'ofClear'
 			replacedElement gives match collection 'ofReplace'
 				array or
 				fixedArray or
+				list or
 				map or
 				slots or
+				slotMap or
 				cell or
 				table or
-				sideTable gives Option.none
-				list or
+				sideTable or
+				jsonDoc gives Option.none
+				// What a Set and a String lend is only read.
 				set or
-				slotMap or
-				text or
-				jsonDoc gives none
+				text gives none
 			end 'ofReplace'
 			reordered gives match collection 'ofReorder'
-				array gives Option.none
+				array or
+				jsonDoc gives Option.none
 				fixedArray or
 				list or
 				map or
@@ -319,13 +321,13 @@ type CollectionCell
 				cell or
 				table or
 				sideTable or
-				text or
-				jsonDoc gives none
+				text gives none
 			end 'ofReorder'
 			grown gives match collection 'ofGrow'
 				array or
 				table or
-				sideTable gives Option.none
+				sideTable or
+				jsonDoc gives Option.none
 				fixedArray or
 				list or
 				map or
@@ -333,12 +335,12 @@ type CollectionCell
 				slots or
 				slotMap or
 				cell or
-				text or
-				jsonDoc gives none
+				text gives none
 			end 'ofGrow'
 			drained gives match collection 'ofDrain'
 				array or
-				slots gives Option.none
+				slots or
+				jsonDoc gives Option.none
 				fixedArray or
 				list or
 				map or
@@ -347,8 +349,7 @@ type CollectionCell
 				cell or
 				table or
 				sideTable or
-				text or
-				jsonDoc gives none
+				text gives none
 			end 'ofDrain'
 			replacedWhole or
 			movedWhole or
@@ -369,8 +370,9 @@ type CollectionCell
 			table or
 			text gives Option.none
 			slots or
-			cell or
-			jsonDoc gives Option.some(HeldAnswer.impossible(diag.errUnsupportedFeature))
+			cell gives Option.some(HeldAnswer.impossible(diag.errUnsupportedFeature))
+			// A view of a JsonDoc is one of its nodes, which a for walks as it walks an array's.
+			jsonDoc gives Option.none if held == CollectionHeld.view else Option.some(HeldAnswer.impossible(diag.errUnsupportedFeature))
 			// A side table has no element to hand out, and is told so where its type is judged.
 			sideTable gives Option.some(HeldAnswer.impossible(diag.errTypeMismatch))
 		end 'collection'
@@ -483,6 +485,7 @@ type CollectionCell
 
 	// namesCursor is whether the case binds a cursor to read what is held from.
 	function namesCursor() returns bool
+		if held == CollectionHeld.element and (collection == LibraryCollection.set or collection == LibraryCollection.text) then return true
 		return self.isHeldOf(LibraryCollection.map, first: CollectionHeld.key, second: CollectionHeld.entry)
 	end 'namesCursor'
 end 'CollectionCell'
@@ -535,6 +538,52 @@ type CollectionText
 		end 'collection'
 	end 'typeName'
 
+	// holdsRecords is whether the elements are records: a List and a SlotMap replace one only through a place that they
+	// lend, which a String's is not.
+	function holdsRecords() returns bool
+		return match cell.collection 'collection'
+			list or
+			slotMap gives true
+			array or
+			fixedArray or
+			map or
+			set or
+			slots or
+			cell or
+			table or
+			sideTable or
+			text or
+			jsonDoc gives false
+		end 'collection'
+	end 'holdsRecords'
+
+	// item is an element that holds the text.
+	function item(text String) returns String
+		if self.holdsRecords() then return "{helper}Row.make({text})"
+		if cell.collection == LibraryCollection.jsonDoc then return "JsonNode.stringNode({text})"
+		return text.clone()
+	end 'item'
+
+	// textOf is the text that the element holds.
+	function textOf(element String) returns String
+		if self.holdsRecords() then return "{element}.text"
+		if cell.collection == LibraryCollection.jsonDoc then return "{element}.stringValue"
+		return element.clone()
+	end 'textOf'
+
+	// lentText is the text of the element that call lends, and of one that holds instead where it lends none.
+	function lentText(call String, instead String) returns String
+		let lent = tried(call, fallback: self.item(quoted(instead)))
+		if not self.holdsRecords() and cell.collection != LibraryCollection.jsonDoc then return lent
+		return self.textOf("({lent})")
+	end 'lentText'
+
+	// elements is the place of the collection source that holds its elements: the public field of a JsonDoc is an array.
+	function elements(source String) returns String
+		if cell.collection == LibraryCollection.jsonDoc then return "{source}.nodes"
+		return source.clone()
+	end 'elements'
+
 	// aliases declare the types of the collection.
 	function aliases() returns Blocks
 		let key = "{helper}K"
@@ -543,11 +592,11 @@ type CollectionText
 		return match cell.collection 'collection'
 			array gives [["{coll} Array {kwWith} String"]]
 			fixedArray gives [["{coll} FixedArray {kwWith} String"]]
-			list gives [["{coll} List {kwWith} String"]]
+			list gives [self.row(), ["{coll} List {kwWith} {helper}Row"]]
 			map gives [["{coll} Map {kwWith} (String, String)"]]
 			set gives [["{coll} Set {kwWith} String"]]
 			slots gives [["{coll} Slots {kwWith} String"]]
-			slotMap gives [["{coll} SlotMap {kwWith} String"]]
+			slotMap gives [self.row(), ["{coll} SlotMap {kwWith} {helper}Row"]]
 			cell gives [["{coll} Cell {kwWith} String"]]
 			table gives [keyed, ["{coll} Table {kwWith} ({key}, String)"]]
 			sideTable gives [keyed, ["{kwTypealias} {helper}Tab = Table {kwWith} ({key}, String)"], ["{coll} SideTable {kwWith} ({key}, String)"]]
@@ -556,11 +605,15 @@ type CollectionText
 		end 'collection'
 	end 'aliases'
 
+	function row() returns StringList
+		return fieldRecord("{helper}Row", field: "text", kind: "String")
+	end 'row'
+
 	// making are the statements of the function that makes a collection of Strings made of the pick. A Map and a Set hold one,
 	// since the order of more differs between the interpreter's hashes and an executable's.
 	function making() returns StringList
-		let first = made("first")
-		let second = made("second")
+		let first = self.item(made("first"))
+		let second = self.item(made("second"))
 		let create = "{kwVar} c = {self.typeName()}.create"
 		let back = "{kwReturn} c"
 		return match cell.collection 'collection'
@@ -575,7 +628,7 @@ type CollectionText
 			table gives ["{create}()", "_ = c.push({first})", back]
 			sideTable gives StringList.create(0)
 			text gives ["{kwReturn} {first}"]
-			jsonDoc gives ["{create}()", "_ = c.add(JsonNode.stringNode({first}))", back]
+			jsonDoc gives ["{create}()", "_ = c.add({first})", "_ = c.add({second})", back]
 		end 'collection'
 	end 'making'
 
@@ -589,9 +642,9 @@ type CollectionText
 	function setup(name String) returns StringList
 		let coll = self.typeName()
 		return match cell.collection 'collection'
-			slotMap gives ["{kwVar} {name} = {coll}.create()", "{kwLet} {name}k = {name}.insert({made("first")})"]
+			slotMap gives ["{kwVar} {name} = {coll}.create()", "{kwLet} {name}k = {name}.insert({self.item(made("first"))})"]
 			table gives ["{kwVar} {name} = {coll}.create()", "{kwLet} {name}k = {name}.push({made("first")})"]
-			jsonDoc gives ["{kwVar} {name} = {coll}.create()", "{kwLet} {name}k = {name}.add(JsonNode.stringNode({made("first")}))"]
+			jsonDoc gives ["{kwVar} {name} = {coll}.create()", "{kwLet} {name}k = {name}.add({self.item(made("first"))})", "_ = {name}.add({self.item(made("second"))})"]
 			sideTable gives ["{kwVar} {name}t = {helper}Tab.create()", "{kwLet} {name}tk = {name}t.push({made("first")})", "{kwVar} {name} = {self.fresh(name)}"]
 			// A cell that is filled takes no second value.
 			cell gives ["{kwVar} {name} = {coll}.create({quoted(name)})"] if cell.change == CollectionChange.inserted and name == "b" else ["{kwVar} {name} = {self.fresh(name)}"]
@@ -605,7 +658,7 @@ type CollectionText
 		end 'collection'
 	end 'setup'
 
-	// lend is the element that a method of the collection source lends.
+	// lend is the element that the collection source lends.
 	function lend(source String) returns String
 		let empty = panicking("empty")
 		return match cell.collection 'collection'
@@ -621,7 +674,7 @@ type CollectionText
 			sideTable gives "{source}.get(atk)"
 			jsonDoc gives "{source}.get(ak)"
 			set or
-			text gives panic("fuzz: {cell.text()}: no method lends an element")
+			text gives "({self.walker(source)}).current()" if self.ends() else "ai.current()"
 		end 'collection'
 	end 'lend'
 
@@ -630,9 +683,9 @@ type CollectionText
 		if cell.collection == LibraryCollection.map then return "ai.key()" if not self.ends() else "({self.walker(source)}).key()"
 		if not self.ends() then return "ak"
 		return match cell.collection 'collection'
-			slotMap gives "{source}.insert({made("third")})"
+			slotMap gives "{source}.insert({self.item(made("third"))})"
 			table gives "{source}.push({made("third")})"
-			jsonDoc gives "{source}.add(JsonNode.stringNode({made("third")}))"
+			jsonDoc gives "{source}.add({self.item(made("third"))})"
 			array or
 			fixedArray or
 			list or
@@ -652,7 +705,8 @@ type CollectionText
 	// viewOf is a view of the collection source, or the run of a table's keys.
 	function viewOf(source String) returns String
 		return match cell.collection 'collection'
-			array gives slice(source, count: 1)
+			array or
+			jsonDoc gives slice(self.elements(source), count: 1)
 			fixedArray gives "{helper}Whole({source})"
 			table gives "{source}.keys()"
 			text gives "{source}.sliceBytes(0, endPos: 3)"
@@ -662,8 +716,7 @@ type CollectionText
 			slots or
 			slotMap or
 			cell or
-			sideTable or
-			jsonDoc gives panic("fuzz: {cell.text()}: no method gives a view")
+			sideTable gives panic("fuzz: {cell.text()}: no method gives a view")
 		end 'collection'
 	end 'viewOf'
 
@@ -692,7 +745,7 @@ type CollectionText
 			key gives self.keyOf(source)
 			entry gives "({self.walker(source)}).current()" if self.ends() else "ai.current()"
 			view gives self.viewOf(source)
-			cursor gives self.walker(source)
+			cursor gives self.walker(self.elements(source))
 			holder gives "{helper}Holder.make({self.value(self.recorded(), source: source)})"
 			closure gives "(({kwFunction}() {kwGives} {helper}Scan(pa)) {kwAs} Reader)"
 		end 'held'
@@ -713,7 +766,7 @@ type CollectionText
 
 	function heldType(held CollectionHeld) returns String
 		return match held 'held'
-			element gives "JsonNode" if cell.collection == LibraryCollection.jsonDoc else "String"
+			element gives self.elementType()
 			key gives self.keyType()
 			entry gives "(String, String)"
 			view gives self.viewType()
@@ -723,10 +776,15 @@ type CollectionText
 		end 'held'
 	end 'heldType'
 
+	function elementType() returns String
+		if self.holdsRecords() then return "{helper}Row"
+		return "JsonNode" if cell.collection == LibraryCollection.jsonDoc else "String"
+	end 'elementType'
+
 	function keyType() returns String
 		return match cell.collection 'collection'
 			map gives "String"
-			slotMap gives "SlotKey {kwWith} String"
+			slotMap gives "SlotKey {kwWith} {helper}Row"
 			table gives "{helper}K"
 			jsonDoc gives "JsonNodeId"
 			array or
@@ -744,6 +802,7 @@ type CollectionText
 		return match cell.collection 'collection'
 			array or
 			fixedArray gives "ArrayView {kwWith} String"
+			jsonDoc gives "ArrayView {kwWith} JsonNode"
 			table gives "KeyRange {kwWith} {helper}K"
 			text gives "String"
 			list or
@@ -752,36 +811,35 @@ type CollectionText
 			slots or
 			slotMap or
 			cell or
-			sideTable or
-			jsonDoc gives panic("fuzz: {cell.text()}: no method gives a view")
+			sideTable gives panic("fuzz: {cell.text()}: no method gives a view")
 		end 'collection'
 	end 'viewType'
 
 	function cursorType() returns String
 		return match cell.collection 'collection'
 			array gives "ArrayIterator {kwWith} String"
-			list gives "ListIterator {kwWith} String"
+			list gives "ListIterator {kwWith} {helper}Row"
 			map gives "MapIterator {kwWith} (String, String)"
 			set gives "SetIterator {kwWith} String"
-			slotMap gives "SlotMapIterator {kwWith} String"
+			slotMap gives "SlotMapIterator {kwWith} {helper}Row"
 			text gives "StringIterator"
+			jsonDoc gives "ArrayIterator {kwWith} JsonNode"
 			fixedArray or
 			slots or
 			cell or
 			table or
-			sideTable or
-			jsonDoc gives panic("fuzz: {cell.text()}: no method gives a cursor")
+			sideTable gives panic("fuzz: {cell.text()}: no method gives a cursor")
 		end 'collection'
 	end 'cursorType'
 
 	// reads are the statements of a function that gives a digest of what is held in v.
 	function reads(held CollectionHeld, v String) returns StringList
 		return match held 'held'
-			element gives digested("{v}.stringValue" if cell.collection == LibraryCollection.jsonDoc else v.clone())
+			element gives digested(self.textOf(v))
 			key gives ["{kwReturn} 1"] if cell.keyIsValue() else digested(v)
 			entry gives digested("{v}.1")
 			view gives self.viewReads(v)
-			cursor gives digested("{v}.current().1" if cell.collection == LibraryCollection.map else "{v}.current()")
+			cursor gives digested("{v}.current().1" if cell.collection == LibraryCollection.map else self.textOf("{v}.current()"))
 			holder gives self.reads(self.recorded(), v: "{v}.walk")
 			closure gives ["{kwReturn} {v}()"]
 		end 'held'
@@ -789,7 +847,7 @@ type CollectionText
 
 	function viewReads(v String) returns StringList
 		if cell.collection == LibraryCollection.text then return digested(v)
-		if cell.collection != LibraryCollection.table then return digested(tried("{v}.get(0)", fallback: quoted("emptied")))
+		if cell.collection != LibraryCollection.table then return digested(self.lentText("{v}.get(0)", instead: "emptied"))
 		var out = ["{kwVar} n = 0 {kwAs} Tag"]
 		out.append(labelled("{kwFor} _ {kwIn} {v}", label: "keys", body: ["n = (n + 1) mod 997"]))
 		out.push("{kwReturn} n")
@@ -798,16 +856,15 @@ type CollectionText
 
 	// scanning are the statements of the function that the closure calls, which reads the collection v.
 	function scanning() returns StringList
-		let gone = quoted("gone")
 		return match cell.collection 'collection'
 			array or
 			fixedArray or
 			list or
-			slots gives digested(tried("v.get(0)", fallback: gone))
-			map gives digested(tried("v.get({quoted("a")})", fallback: gone))
+			slots gives digested(self.lentText("v.get(0)", instead: "gone"))
+			map gives digested(self.lentText("v.get({quoted("a")})", instead: "gone"))
 			set gives ["{kwReturn} 1 {kwIf} v.contains({quoted("first")}) {kwElse} 0"]
 			slotMap or
-			table gives walkedDigest("v")
+			table gives walkedDigest("v", text: self.textOf("x"))
 			cell gives digested("v.held()")
 			sideTable gives ["{kwReturn} 1 {kwIf} v.count() > 0 {kwElse} 0"]
 			text gives digested("v")
@@ -820,9 +877,9 @@ type CollectionText
 		return match cell.change 'change'
 			inserted gives [self.inserting(place)]
 			removed gives [self.removing(place)]
-			cleared gives ["{place}.clear()"]
+			cleared gives ["{self.elements(place)}.clear()"]
 			replacedElement gives [self.replacing(place)]
-			reordered gives ["{place}.swap(0, j: 1)"]
+			reordered gives ["{self.elements(place)}.swap(0, j: 1)"]
 			grown gives self.growing(place)
 			replacedWhole gives ["{place} = {self.fresh(place)}"]
 			movedWhole gives ["_ = {helper}End({place})"]
@@ -832,7 +889,7 @@ type CollectionText
 	end 'changes'
 
 	function inserting(place String) returns String
-		let new = made("changed")
+		let new = self.item(made("changed"))
 		let full = panicking("full")
 		return match cell.collection 'collection'
 			array gives "{place}.push({new})"
@@ -843,7 +900,7 @@ type CollectionText
 			slotMap gives "_ = {place}.insert({new})"
 			cell gives "{place}.fill({new})"
 			table gives "_ = {place}.push({new})"
-			jsonDoc gives "_ = {place}.add(JsonNode.stringNode({new}))"
+			jsonDoc gives "_ = {place}.add({new})"
 			fixedArray or
 			sideTable or
 			text gives panic("fuzz: {cell.text()}: no method inserts")
@@ -853,7 +910,8 @@ type CollectionText
 	function removing(place String) returns String
 		let empty = panicking("empty")
 		return match cell.collection 'collection'
-			array gives "_ = {tried("{place}.pop()", fallback: empty)}"
+			array or
+			jsonDoc gives "_ = {tried("{self.elements(place)}.pop()", fallback: empty)}"
 			list gives "_ = {tried("{place}.removeLast()", fallback: empty)}"
 			map gives "_ = {place}.remove({quoted("a")})"
 			set gives "_ = {place}.remove({made("first")})"
@@ -863,39 +921,38 @@ type CollectionText
 			fixedArray or
 			table or
 			sideTable or
-			text or
-			jsonDoc gives panic("fuzz: {cell.text()}: no method removes")
+			text gives panic("fuzz: {cell.text()}: no method removes")
 		end 'collection'
 	end 'removing'
 
 	function replacing(place String) returns String
-		let new = made("changed")
+		let new = self.item(made("changed"))
 		let full = panicking("absent")
 		return match cell.collection 'collection'
 			array or
-			fixedArray gives tried("{place}.set(0, value: {new})", fallback: full)
+			fixedArray or
+			jsonDoc gives tried("{self.elements(place)}.set(0, value: {new})", fallback: full)
+			list gives "{helper}Put(({tried("{place}.get(0)", fallback: full)}), value: {made("changed")})"
+			slotMap gives "{helper}Put(({tried("{place}.get({place}k)", fallback: full)}), value: {made("changed")})"
 			map gives "{place}.upsert({quoted("a")}, value: {new})"
 			slots gives tried("{place}.replace(0, value: {new})", fallback: full)
 			cell gives "{place}.replace({new})"
 			table gives "{place}.set({place}k, value: {new})"
 			sideTable gives "{place}.set({place}tk, value: {new})"
-			list or
 			set or
-			slotMap or
-			text or
-			jsonDoc gives panic("fuzz: {cell.text()}: no method replaces an element")
+			text gives panic("fuzz: {cell.text()}: nothing replaces an element")
 		end 'collection'
 	end 'replacing'
 
 	// growing grows the room of the collection, and a side table with the table that it shadows.
 	function growing(place String) returns StringList
-		if cell.collection != LibraryCollection.sideTable then return ["{place}.reserve(64)"]
+		if cell.collection != LibraryCollection.sideTable then return ["{self.elements(place)}.reserve(64)"]
 		return ["_ = {place}t.push({made("changed")})", "{place}.extend({kwTo}: {place}t)"]
 	end 'growing'
 
 	function draining(place String) returns StringList
 		if cell.collection == LibraryCollection.slots then return ["_ = {place}.drain()"]
-		return labelled("{kwFor} d {kwIn} {place}.drain()", label: "drain", body: [printed("digestText(d)")])
+		return labelled("{kwFor} d {kwIn} {self.elements(place)}.drain()", label: "drain", body: [printed("digestText({self.textOf("d")})")])
 	end 'draining'
 
 	// target is the collection that the change meets.
@@ -906,7 +963,7 @@ type CollectionText
 	// changeParameters are what the function that changes the collection is given beside it, as its declaration writes them
 	// and as a call for the collection place does.
 	function changeParameters() returns ChangeParameters
-		if cell.collection == LibraryCollection.slotMap and cell.change == CollectionChange.removed then return ChangeParameters.make(", vk SlotKey {kwWith} String", given: ["vk k"])
+		if cell.collection == LibraryCollection.slotMap and (cell.change == CollectionChange.removed or cell.change == CollectionChange.replacedElement) then return ChangeParameters.make(", vk SlotKey {kwWith} {helper}Row", given: ["vk k"])
 		if cell.collection == LibraryCollection.table and cell.change == CollectionChange.replacedElement then return ChangeParameters.make(", vk {helper}K", given: ["vk k"])
 		if cell.collection == LibraryCollection.sideTable 'side'
 			if cell.change == CollectionChange.replacedElement then return ChangeParameters.make(", {kwMutates} vt {helper}Tab, vtk {helper}K", given: ["vt t", "vtk tk"])
@@ -933,9 +990,10 @@ type CollectionText
 	// lookup reads the element of a key that is a value.
 	function lookup(key String) returns String
 		return match cell.collection 'collection'
-			slotMap gives printed("digestText({tried("a.get({key})", fallback: quoted("gone"))})")
+			slotMap gives printed("digestText({self.lentText("a.get({key})", instead: "gone")})")
 			table gives printed("digestText(a.get({key}))")
-			jsonDoc gives printed("digestText(a.get({key}).stringValue)")
+			// A change that leaves no node at the key is kept, since the key borrows nothing.
+			jsonDoc gives printed("digestText({self.lentText("a.nodes.get({key})", instead: "gone")})")
 			array or
 			fixedArray or
 			list or
@@ -993,10 +1051,10 @@ type CollectionText
 		let walked = self.viewOf(self.source()) if cell.held == CollectionHeld.view else self.source()
 		// The text tells an entry from a part of it.
 		let part = match cell.held 'held'
-			element gives printed("x.1" if cell.collection == LibraryCollection.map else "x")
+			element gives printed("x.1" if cell.collection == LibraryCollection.map else self.textOf("x"))
 			key gives printed("x.0")
 			entry gives printedText("{braced("x.0")}{braced("x.1")}")
-			view gives printed("x")
+			view gives printed(self.textOf("x"))
 			cursor or
 			holder or
 			closure gives panic("fuzz: {cell.text()}: no loop hands it")
@@ -1020,6 +1078,7 @@ type CollectionText
 		let coll = self.typeName()
 		var all = self.aliases()
 		if cell.held == CollectionHeld.holder and cell.offeredHeld().isSome() == false then all.push(fieldRecord("{helper}Holder", field: "walk", kind: self.heldType(self.recorded())))
+		if self.holdsRecords() and cell.change == CollectionChange.replacedElement then all.push(block("{kwFunction} {helper}Put({kwMutates} v {helper}Row, {kwConsumes} value String)", label: "{helper}Put", body: ["v = {helper}Row.make(value)"]))
 		if cell.collection != LibraryCollection.sideTable then all.push(block("{kwFunction} {helper}Make(pick Tag) {kwReturns} {coll}", label: "{helper}Make", body: self.making()))
 		if cell.collection == LibraryCollection.table 'table'
 			var walk = labelled("{kwFor} x {kwIn} v", label: "first", body: ["{kwReturn} x"])
@@ -1068,10 +1127,10 @@ function digested(text String) returns StringList
 	return ["{kwReturn} digestText({text})"]
 end 'digested'
 
-// walkedDigest is the digest of the last element of the collection named.
-function walkedDigest(name String) returns StringList
+// walkedDigest is the digest of the last element of the collection named, text being what its variable x holds.
+function walkedDigest(name String, text String) returns StringList
 	var out = ["{kwVar} d = 0 {kwAs} Tag"]
-	out.append(labelled("{kwFor} x {kwIn} {name}", label: "scan", body: ["d = digestText(x)"]))
+	out.append(labelled("{kwFor} x {kwIn} {name}", label: "scan", body: ["d = digestText({text})"]))
 	out.push("{kwReturn} d")
 	return out
 end 'walkedDigest'
