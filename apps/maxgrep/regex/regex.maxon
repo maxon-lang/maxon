@@ -55,6 +55,8 @@ export type Regex
 	export var isNeedle as bool
 	// startsAtNeedle is whether every match starts where a needle lies.
 	export var startsAtNeedle as bool
+	// isWordNeedle is whether a match is the one needle with no character of a word beside it.
+	let isWordNeedle as bool
 	export var groups as Count
 	export var names as GroupNames
 
@@ -72,6 +74,7 @@ export type Regex
 			let either = tree.add(Node.alternate(branches))
 			tree.root = either
 		end 'either'
+		let isWord = options.whole == Whole.word and not hasLook(tree)
 		let whole = held(tree, whole: options.whole)
 		tree.root = whole
 		if options.terminator.isSome() then try heldToLines(tree, byte: options.terminator.clone().unwrap(), options: options)
@@ -83,7 +86,8 @@ export type Regex
 		let hasLooks = hasLook(tree)
 		let forwards = try compiled(tree, backwards: false, saves: false)
 		let needles = needed.needles()
-		return Regex{ends: Dfa.make(freeze(forwards), backwards: false, keepsAll: false), tree: freeze(tree.clone()), starts: Option.none, pike: Option.none, needles: ByteNeedleList.create(0) if worth(needles) == 0 else needles, isNeedle: needed.isExact and not hasLooks and not isTracked, startsAtNeedle: needed.leads and not isTracked, tracker: tracker, isPcre: isPcre, groups: tree.groups, names: tree.names.clone()}
+		let isWordNeedle = isWord and needed.isExact and not isTracked and needles.count() == 1
+		return Regex{isWordNeedle: isWordNeedle, ends: Dfa.make(freeze(forwards), backwards: false, keepsAll: false), tree: freeze(tree.clone()), starts: Option.none, pike: Option.none, needles: ByteNeedleList.create(0) if worth(needles) == 0 else needles, isNeedle: needed.isExact and not hasLooks and not isTracked, startsAtNeedle: needed.leads and not isTracked, tracker: tracker, isPcre: isPcre, groups: tree.groups, names: tree.names.clone()}
 	end 'compile'
 
 	// prepare makes what a search for the places of matches needs, and for those of groups where withGroups, so that the clones share it.
@@ -137,8 +141,18 @@ export type Regex
 		end 'reached'
 	end 'earliestEnd'
 
-	// endFrom is the first place where a match that starts at from ends.
+	// endFrom is the first place where a match that starts at from ends. A needle lies at from.
 	export function endFrom(mutates self, bytes ByteArray, from Count, to Count) returns End
+		if isWordNeedle and needles.count() > 0 'word'
+			let stop = try from + needles.get(0).count() otherwise to
+			let before = besideOf(try bytes.get(from - 1) otherwise 0) if from > 0 else Beside.edge
+			let behind = besideOf(try bytes.get(stop) otherwise 0) if stop < to else Beside.edge
+			// Whether a character beyond ASCII is one of a word is for the automaton to say.
+			if before != Beside.beyondAscii and behind != Beside.beyondAscii 'ascii'
+				ends.readTo = from
+				return End.none if before == Beside.word or behind == Beside.word else End.matched(stop)
+			end 'ascii'
+		end 'word'
 		return ends.forward(bytes, from: from, to: to, anywhere: false, until: Until.earliest)
 	end 'endFrom'
 

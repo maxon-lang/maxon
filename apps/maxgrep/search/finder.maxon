@@ -42,8 +42,13 @@ type Lines
 
 	// blockOf is the line that holds the place.
 	function blockOf(bytes ByteArray, at Count) returns Block
-		return Block.make(self.startOf(bytes, at: at), stop: min(after(self.stopOf(bytes, at: at)), bytes.count()))
+		return Block.make(self.startOf(bytes, at: at), stop: self.nextFrom(bytes, at: at))
 	end 'blockOf'
+
+	// nextFrom is the start of the line after the one that holds the place, or the end of the bytes.
+	function nextFrom(bytes ByteArray, at Count) returns Count
+		return min(after(self.stopOf(bytes, at: at)), bytes.count())
+	end 'nextFrom'
 
 	// textStop is the end of a block's text, without the terminator of its last line.
 	function textStop(bytes ByteArray, block Block) returns Count
@@ -120,17 +125,43 @@ type Finder
 		end 'needles'
 	end 'needleFrom'
 
-	// nextByNeedle looks for the bytes that every match has and asks the pattern of the lines that have them.
+	// nextByNeedle is the next line that matches, found by the bytes that every match has.
 	function nextByNeedle(mutates self, bytes ByteArray, from Count) returns Option with Block
+		let (place, isStart) = try self.hitFrom(bytes, from: from) otherwise return Option.none
+		return Option.some(Block.make(place, stop: lines.nextFrom(bytes, at: place)) if isStart else lines.blockOf(bytes, at: place))
+	end 'nextByNeedle'
+
+	// count is how many lines are selected from the start of a line on. Where a needle finds them, no line's start is looked for.
+	export function count(mutates self, bytes ByteArray, from Count) returns Count
+		var found = 0 as Count
+		var at = from
+		let isByNeedle = not invert and not multiline and not pattern.needles.isEmpty()
+		while isByNeedle 'hits'
+			let (place, _) = try self.hitFrom(bytes, from: at) otherwise return found
+			found = plus(found, other: 1)
+			at = lines.nextFrom(bytes, at: place)
+		end 'hits'
+		while true 'lines'
+			let next = self.next(bytes, from: at)
+			if not next.isSome() then return found
+			found = plus(found, other: 1)
+			at = next.unwrap().stop
+		end 'lines'
+	end 'count'
+
+	// hitFrom is a place on the next line that matches, and whether the line starts there. It looks for the bytes that every match has and
+	// asks the pattern of the lines that have them.
+	function hitFrom(mutates self, bytes ByteArray, from Count) returns (Count, bool) throws ByteSearchError
 		var at = from
 		// readTo is how far the pattern was read from the needles before. From a needle in there it is not read on its own, since many of
 		// them in a long line would each read the rest of it.
 		var readTo = from
 		while at < bytes.count() 'candidates'
-			let found = (try self.needleFrom(bytes, from: at) otherwise return Option.none) as Count
-			if pattern.startsAtNeedle and not pattern.isNeedle and found >= readTo 'held'
+			let found = (try self.needleFrom(bytes, from: at)) as Count
+			if pattern.isNeedle then return (found, false)
+			if pattern.startsAtNeedle and found >= readTo 'held'
 				let (place, isSure) = placeOf(pattern.endFrom(bytes, from: found, to: bytes.count()))
-				if isSure and place < u64.max then return Option.some(lines.blockOf(bytes, at: found))
+				if isSure and place < u64.max then return (found, false)
 				if isSure 'elsewhere'
 					at = after(found)
 					readTo = pattern.readTo()
@@ -138,12 +169,11 @@ type Finder
 				end 'elsewhere'
 			end 'held'
 			let block = lines.blockOf(bytes, at: found)
-			if pattern.isNeedle then return Option.some(block)
-			if self.matchesLine(bytes, block: block) then return Option.some(block)
+			if self.matchesLine(bytes, block: block) then return (block.start, true)
 			at = block.stop
 		end 'candidates'
-		return Option.none
-	end 'nextByNeedle'
+		throw ByteSearchError.notFound
+	end 'hitFrom'
 
 	function matchesLine(mutates self, bytes ByteArray, block Block) returns bool
 		let stop = lines.textStop(bytes, block: block)
