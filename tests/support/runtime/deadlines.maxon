@@ -19,6 +19,9 @@
 	// The rest after a callback of C that never returns.
 	export let neverReturns = 0xFFFFFFFFFFFFFFFF as Count
 
+	// So little time that no wait for C ends within it.
+	export let nextToNothing = 1 as Count
+
 	// The argument words of restsAroundACallback.
 	let beforeArgument = 0 as Count
 
@@ -73,15 +76,15 @@
 	end 'restedThenGiven'
 
 	// calledBack makes a call of a C function that rests, calls a function of the test, which gets bench as its library value, and rests
-	// again, for good where after is neverReturns, and says how the call ended.
-	export function calledBack(worker Count, bench Count, callbackType Count, before Count, after Count) returns String
+	// again, for good where after is neverReturns, and says how the call ended. Another C function that takes the same words has another index.
+	export function calledBack(worker Count, bench Count, callbackType Count, before Count, after Count, index Count = callsBackIndex) returns String
 		let box = boxOf(0, captured: 0)
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
 		done(worker, status: foreignBegin(worker, arguments: aroundArguments, places: 0), step: "the begin of a call")
 		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(addressArgument), box: box, library: bench, callbackType: callbackType), step: "the binding of a callback")
 		foreignWord(worker, at: foreignArgumentOffset(beforeArgument), value: before)
 		foreignWord(worker, at: foreignArgumentOffset(afterArgument), value: after)
-		let outcome = outcomeName(worker, status: foreignCall(worker, index: callsBackIndex, givesText: 0))
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: index, givesText: 0))
 		foreignLeave(worker)
 		freeUncounted(box)
 		return outcome
@@ -150,6 +153,74 @@
 		restedInWorker(after)
 		return given
 	end 'restsAroundACallback'
+
+	// stopWorker holds every thread of the worker's, so that no reply comes, and letWorkerGoOn lets them go on.
+	#if os(Windows)
+		export function stopWorker(worker Count)
+			workerTold(worker, call: "NtSuspendProcess")
+		end 'stopWorker'
+
+		export function letWorkerGoOn(worker Count)
+			workerTold(worker, call: "NtResumeProcess")
+		end 'letWorkerGoOn'
+
+		function workerTold(worker Count, call String)
+			let status = __Raw.callHost1(libraryFunction(libraryLoad("ntdll.dll"), name: call), arg1: wordAt(worker, offset: foreignProcess))
+			if dword(status) != 0 then panic("{call} failed")
+		end 'workerTold'
+	#else
+		#if os(macOS)
+			let workerStopSignal = macosSigstop
+
+			let workerGoOnSignal = macosSigcont
+		#else
+			let workerStopSignal = linuxSigstop
+
+			let workerGoOnSignal = linuxSigcont
+		#endif
+
+		export function stopWorker(worker Count)
+			workerSignalled(worker, signal: workerStopSignal)
+		end 'stopWorker'
+
+		export function letWorkerGoOn(worker Count)
+			workerSignalled(worker, signal: workerGoOnSignal)
+		end 'letWorkerGoOn'
+
+		function workerSignalled(worker Count, signal Count)
+			if failed(signalProcess(workerPid(worker), signal: signal)) then panic("the worker got no signal")
+		end 'workerSignalled'
+	#endif
+
+	// stoppedForAWhile stops the worker and gives the green thread that lets it go on after a time.
+	export function stoppedForAWhile(worker Count, ms Count) returns Count
+		stopWorker(worker)
+		let later = greenSpawn(__Raw.codeAddress("goesOnLater"))
+		greenSetArgument(later, index: 0, value: worker)
+		greenSetArgument(later, index: 1, value: ms)
+		greenReady(later)
+		return later
+	end 'stoppedForAWhile'
+
+	function goesOnLater(g Count) returns Count
+		greenSleep(sleepNanos(greenArgument(g, index: 1)))
+		letWorkerGoOn(greenArgument(g, index: 0))
+		return 0
+	end 'goesOnLater'
+
+	// goneIsOfC is whether of a call's time, as a function that C calls finds it, all that is gone since C last went on went by in C: no more than the
+	// clock says, however late the host is, and no less than C rested. The call had was left at a reading of the clock from before that.
+	export function goneIsOfC(worker Count, was Count, since Count, restedMs Count) returns bool
+		let gone = __Raw.wrappingSub(was, right: wordAt(worker, offset: foreignLeft))
+		return gone <= __Raw.wrappingSub(monotonicNanos(), right: since) and __Raw.wrappingAdd(gone, right: sleepNanos(earlyMs)) >= sleepNanos(restedMs)
+	end 'goneIsOfC'
+
+	#if os(Windows)
+		// How much sooner than it was asked to a sleep of C's may end: a tick of the system's clock.
+		let earlyMs = 16 as Count
+	#else
+		let earlyMs = 0 as Count
+	#endif
 
 	// millisSince is how long ago a reading of the monotonic clock was.
 	export function millisSince(begun Count) returns Count

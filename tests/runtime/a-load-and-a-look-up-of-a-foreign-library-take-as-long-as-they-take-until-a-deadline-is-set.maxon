@@ -18,37 +18,9 @@
 
 	#if os(Linux)
 		let library = "libm.so.6"
-
-		let stopSignal = linuxSigstop
-
-		let goOnSignal = linuxSigcont
 	#else
 		let library = "/usr/lib/libSystem.B.dylib"
-
-		let stopSignal = macosSigstop
-
-		let goOnSignal = macosSigcont
 	#endif
-
-	// goesOnLater lets a stopped process go on after a time.
-	function goesOnLater(g Count) returns Count
-		greenSleep(sleepNanos(stoppedMs))
-		return signalProcess(greenArgument(g, index: 0), signal: goOnSignal)
-	end 'goesOnLater'
-
-	function stop(pid Count)
-		if failed(signalProcess(pid, signal: stopSignal)) then panic("the worker was not stopped")
-	end 'stop'
-
-	// stopped stops the worker and gives the green thread that lets it go on.
-	function stopped(worker Count) returns Count
-		let pid = workerPid(worker)
-		stop(pid)
-		let later = greenSpawn(__Raw.codeAddress("goesOnLater"))
-		greenSetArgument(later, index: 0, value: pid)
-		greenReady(later)
-		return later
-	end 'stopped'
 
 	function doneOrEnded(worker Count, status Count) returns String
 		return "done" if status == foreignOk else endingName(worker, status: status)
@@ -56,16 +28,16 @@
 
 	function harness() returns ExitCode
 		let worker = sleepingWorker()
-		var later = stopped(worker)
+		var later = stoppedForAWhile(worker, ms: stoppedMs)
 		let loaded = foreignLoad(worker, library: library)
 		print("a load that waits for {stoppedMs} ms, before a deadline is set: {doneOrEnded(worker, status: loaded)}\n")
 		_ = greenAwait(later)
-		later = stopped(worker)
+		later = stoppedForAWhile(worker, ms: stoppedMs)
 		let looked = lookUpNamed(worker, index: restsIndex, name: "getpid", stub: stubOf(0))
 		print("a look up that waits for {stoppedMs} ms: {doneOrEnded(worker, status: looked)}\n")
 		_ = greenAwait(later)
 		foreignDeadlineSet(worker, millis: deadlineMs)
-		stop(workerPid(worker))
+		stopWorker(worker)
 		let missed = lookUpNamed(worker, index: restsIndex, name: "getpid", stub: stubOf(0))
 		print("a look up of a worker that is stopped for good, with a deadline of {deadlineMs} ms: {doneOrEnded(worker, status: missed)}\n")
 		foreignClose(worker)

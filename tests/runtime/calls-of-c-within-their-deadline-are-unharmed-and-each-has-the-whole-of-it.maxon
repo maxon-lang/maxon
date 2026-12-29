@@ -1,46 +1,74 @@
 // A call of a C function that returns within its deadline is as one without: it gives its result, and the next call has the whole
 // deadline again, however many went before it. A deadline that is taken back is none for the calls after.
+//
+// The host may be late for any time, so the deadline is one that nothing here comes near: a function that C calls after the others reads what is gone of its
+// call's time, which would have all that they took in it.
 // with: runtime/deadlines
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
 // unsupported-targets: wasm32-wasi
-//> sleeps of 10 ms with 500 ms each: 60 of 60 done, past that together: true
+//> rests of 10 ms with 60000 ms each: 60 of 60 done
+//> a call after them, which calls back: of its time only its own is gone: true, returned 7
 //> a sleep of 300 ms once a deadline of 100 ms is taken back: done
 //> a function with a deadline: returned 42
 //> and one without: returned 43
 
 #if os(Windows) or os(Linux) or os(macOS)
-	let deadlineMs = 500 as Count
+	let deadlineMs = forGoodMs
 
-	let sleeps = 60 as Count
+	let rests = 60 as Count
 
-	let sleepMsEach = 10 as Count
+	let restMsEach = 10 as Count
 
 	let shortDeadlineMs = 100 as Count
 
 	let longSleepMs = 300 as Count
 
+	// What the callback gets as the library value: the worker, a reading of the clock from before the call, and whether of the call's time only its own is gone.
+	let benchWorker = 0 as Count
+
+	let benchBegun = 8 as Count
+
+	let benchOwn = 16 as Count
+
+	let benchBytes = 24 as Count
+
+	function looks(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let isOwn = goneIsOfC(wordAt(bench, offset: benchWorker), was: sleepNanos(deadlineMs), since: wordAt(bench, offset: benchBegun), restedMs: restMsEach)
+		__Raw.storeWord(bench, offset: benchOwn, value: 1 if isOwn else 0)
+		gives(area, result: 7)
+		return foreignOk
+	end 'looks'
+
 	function harness() returns ExitCode
+		let resting = restingWorker()
+		foreignDeadlineSet(resting, millis: deadlineMs)
+		var rested = 0 as Count
+		for _ in 0 upto rests 'rests'
+			if restedThenGiven(resting, ms: restMsEach, word: 42) == "returned 42" then rested = __Raw.wrappingAdd(rested, right: 1)
+		end 'rests'
+		print("rests of {restMsEach} ms with {deadlineMs} ms each: {rested} of {rests} done\n")
+		let bench = allocUncounted(benchBytes)
+		__Raw.storeWord(bench, offset: benchWorker, value: resting)
+		__Raw.storeWord(bench, offset: benchOwn, value: 0)
+		let callbackType = callbackTypeOf(__Raw.codeAddress("looks"), name: "Looks")
+		__Raw.storeWord(bench, offset: benchBegun, value: monotonicNanos())
+		let outcome = calledBack(resting, bench: bench, callbackType: callbackType, before: restMsEach, after: 0)
+		print("a call after them, which calls back: of its time only its own is gone: {wordAt(bench, offset: benchOwn) != 0}, {outcome}\n")
 		let worker = sleepingWorker()
-		foreignDeadlineSet(worker, millis: deadlineMs)
-		let begun = monotonicNanos()
-		var slept = 0 as Count
-		for _ in 0 upto sleeps 'sleeps'
-			if sleptInC(worker, ms: sleepMsEach) == foreignOk then slept = __Raw.wrappingAdd(slept, right: 1)
-		end 'sleeps'
-		print("sleeps of {sleepMsEach} ms with {deadlineMs} ms each: {slept} of {sleeps} done, past that together: {millisSince(begun) > deadlineMs}\n")
 		foreignDeadlineSet(worker, millis: shortDeadlineMs)
 		foreignDeadlineSet(worker, millis: 0)
 		let status = sleptInC(worker, ms: longSleepMs)
 		print("a sleep of {longSleepMs} ms once a deadline of {shortDeadlineMs} ms is taken back: {"done" if status == foreignOk else endingName(worker, status: status)}\n")
 		foreignClose(worker)
-		let resting = restingWorker()
-		foreignDeadlineSet(resting, millis: deadlineMs)
-		print("a function with a deadline: {restedThenGiven(resting, ms: sleepMsEach, word: 42)}\n")
+		print("a function with a deadline: {restedThenGiven(resting, ms: restMsEach, word: 42)}\n")
 		foreignDeadlineSet(resting, millis: 0)
-		print("and one without: {restedThenGiven(resting, ms: sleepMsEach, word: 43)}\n")
+		print("and one without: {restedThenGiven(resting, ms: restMsEach, word: 43)}\n")
 		foreignClose(resting)
+		callbackTypeDropped(callbackType)
+		freeUncounted(bench)
 		return 0
 	end 'harness'
 #else

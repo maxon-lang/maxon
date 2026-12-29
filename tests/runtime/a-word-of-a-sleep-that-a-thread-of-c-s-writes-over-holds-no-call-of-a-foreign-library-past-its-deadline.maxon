@@ -7,6 +7,9 @@
 //
 // A side says that it sleeps before it looks for its message a last time, and one whose message is there by then does not sleep. So each word is
 // written over only once the system says that the thread waits.
+//
+// The host may be late for any deadline. A call that is to sleep to its own is held once that has passed (testHoldForeignDeadline) until the reply is there, and
+// a call around a callback has a short time only from the callback's end on.
 // with: runtime/foreigners
 // with: runtime/foreignsleepers
 // with: runtime/handcallbacks
@@ -64,6 +67,11 @@
 
 	let benchBytes = 32 as Count
 
+	// sleepsOn is whether a word that is written over asks for no wake.
+	function sleepsOn(written Count) returns bool
+		return written == Written.awake.rawValue as Count or written == Written.another.rawValue as Count
+	end 'sleepsOn'
+
 	// wordFor is what is written over the word of a side that sleeps until the message of a number.
 	function wordFor(written Count, number Count) returns Count
 		let which = try Written.fromRawValue(written) otherwise 'unknown'
@@ -112,7 +120,7 @@
 	function callsIn(bench Count)
 		let worker = wordAt(bench, offset: benchWorker)
 		let written = wordAt(bench, offset: benchWritten)
-		let toItsDeadline = written == Written.awake.rawValue as Count or written == Written.another.rawValue as Count
+		let toItsDeadline = sleepsOn(written)
 		foreignDeadlineSet(worker, millis: shortMs if toItsDeadline else ampleMs)
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
 		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call in a callback")
@@ -141,6 +149,7 @@
 			__Raw.spinPause()
 		end 'unwritten'
 		__Raw.storeWord(bench, offset: benchRuns, value: __Raw.wrappingAdd(wordAt(bench, offset: benchRuns), right: 1))
+		if sleepsOn(wordAt(bench, offset: benchWritten)) then __Raw.storeWord(wordAt(bench, offset: benchWorker), offset: foreignLeft, value: sleepNanos(shortMs))
 		gives(area, result: 7)
 		return foreignOk
 	end 'waitsForTheWordThunk'
@@ -158,6 +167,24 @@
 		freeUncounted(box)
 		return outcome
 	end 'calledWith'
+
+	function heldCall(g Count) returns Count
+		return cStringOf(calledWith(greenArgument(g, index: 0), index: callsIndex))
+	end 'heldCall'
+
+	// calledPastItsDeadline is calledWith whose function makes a call that sleeps to its deadline, which goes on from there once its reply is there.
+	function calledPastItsDeadline(bench Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		let call = startHeld(__Raw.codeAddress("heldCall"), argument: bench, holds: testHoldForeignDeadline, step: "the call in the callback")
+		while __Raw.loadAcquire(wordAt(worker, offset: foreignView), offset: foreignReplyNumberOffset) != wordAt(worker, offset: foreignLastNumber) 'unanswered'
+			__Raw.spinPause()
+		end 'unanswered'
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		let outcome = greenAwait(call)
+		let said = stringOfBytes(outcome, length: terminatedLength(outcome))
+		freeUncounted(outcome)
+		return said
+	end 'calledPastItsDeadline'
 
 	function benchMade(written Written, thunk Count) returns Count
 		let bench = allocUncounted(benchBytes)
@@ -191,15 +218,14 @@
 		for written in Written.allCases 'programs'
 			let bench = benchMade(written, thunk: __Raw.codeAddress("calledThunk"))
 			print("the program's word {nameOf(written)}: ")
-			let around = calledWith(bench, index: callsIndex)
+			let around = calledPastItsDeadline(bench) if sleepsOn(written.rawValue as Count) else calledWith(bench, index: callsIndex)
 			print("the call around it {around}\n")
 			benchEnded(bench)
 		end 'programs'
 		for written in Written.allCases 'workers'
 			let bench = benchMade(written, thunk: __Raw.codeAddress("waitsForTheWordThunk"))
 			let worker = wordAt(bench, offset: benchWorker)
-			let wakes = written == Written.woken or written == Written.other
-			foreignDeadlineSet(worker, millis: ampleMs if wakes else shortMs)
+			foreignDeadlineSet(worker, millis: ampleMs)
 			let outcome = calledWith(bench, index: overwritesIndex + 1)
 			let ended = wordAt(worker, offset: foreignState) != foreignOk
 			print("the worker's word {nameOf(written)}: the function ran {wordAt(bench, offset: benchRuns)} time, then {outcome}; the worker has ended: {ended}\n")

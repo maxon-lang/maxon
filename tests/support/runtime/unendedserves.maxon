@@ -1,5 +1,5 @@
 // What a test of a serve that its foreign worker does not end (runtime/foreign.maxon) has: a bench, which a serve on a green thread is told and
-// tells by, a stop of the worker, and how the serve ended and when. A test names the files below too.
+// tells by, and how the serve ended and when. A test names the files below too.
 // with: runtime/deadlines
 // with: runtime/foreigners
 // with: runtime/handcallbacks
@@ -12,7 +12,7 @@
 	export let graceMs = 300 as Count
 
 	// The deadline of the worker's calls.
-	let callMillis = 100 as Count
+	export let callMillis = 100 as Count
 
 	// What a serve on a green thread is told and tells.
 	export let benchWorker = 0 as Count
@@ -26,44 +26,6 @@
 	export let benchType = 32 as Count
 
 	let benchBytes = 40 as Count
-
-	#if os(Windows)
-		// stop and goOn hold every thread of the worker's and let them go on.
-		export function stop(worker Count)
-			told(worker, call: "NtSuspendProcess")
-		end 'stop'
-
-		export function goOn(worker Count)
-			told(worker, call: "NtResumeProcess")
-		end 'goOn'
-
-		function told(worker Count, call String)
-			let status = __Raw.callHost1(libraryFunction(libraryLoad("ntdll.dll"), name: call), arg1: wordAt(worker, offset: foreignProcess))
-			if dword(status) != 0 then panic("{call} failed")
-		end 'told'
-	#else
-		#if os(macOS)
-			let holdsWorkerSignal = macosSigstop
-
-			let freesWorkerSignal = macosSigcont
-		#else
-			let holdsWorkerSignal = linuxSigstop
-
-			let freesWorkerSignal = linuxSigcont
-		#endif
-
-		export function stop(worker Count)
-			signalled(worker, signal: holdsWorkerSignal)
-		end 'stop'
-
-		export function goOn(worker Count)
-			signalled(worker, signal: freesWorkerSignal)
-		end 'goOn'
-
-		function signalled(worker Count, signal Count)
-			if failed(signalProcess(workerPid(worker), signal: signal)) then panic("the worker got no signal")
-		end 'signalled'
-	#endif
 
 	export function serves(bench Count)
 		let worker = wordAt(bench, offset: benchWorker)
@@ -108,7 +70,7 @@
 		let worker = wordAt(bench, offset: benchWorker)
 		let view = wordAt(worker, offset: foreignView)
 		let number = __Raw.loadAcquire(view, offset: foreignNumberOffset)
-		stop(worker)
+		stopWorker(worker)
 		let g = started(__Raw.codeAddress("servesAlone"), bench: bench)
 		while __Raw.loadAcquire(view, offset: foreignNumberOffset) == number 'posted'
 			__Raw.spinPause()

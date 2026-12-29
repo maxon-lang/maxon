@@ -1,6 +1,6 @@
 // A request about the worker's memory keeps to the deadline that is set, as a call of C does. One that a function makes which C called has the
 // whole of it, however little is left of the call around, whose time stands still until the request is done: what is left of it is the same
-// before and after.
+// before and after. The worker is stopped as the request is made and goes on after a while, so that no reply is there before the program looks at the time.
 // with: runtime/deadlines
 // with: runtime/foreigners
 // with: runtime/handcallbacks
@@ -12,8 +12,7 @@
 #if os(Windows) or os(Linux) or os(macOS)
 	let deadlineMs = 30000 as Count
 
-	// A nanosecond, which any wait for a worker takes longer than.
-	let nextToNothing = 1 as Count
+	let stoppedMs = 100 as Count
 
 	let allocationBytes = 64 as Count
 
@@ -25,9 +24,11 @@
 		let left = wordAt(worker, offset: foreignLeft)
 		__Raw.storeWord(worker, offset: foreignLeft, value: nextToNothing)
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let later = stoppedForAWhile(worker, ms: stoppedMs)
 		let status = foreignAllocate(worker, bytes: allocationBytes)
 		let how = "done" if status == foreignOk else endingName(worker, status: status)
 		foreignLeave(worker)
+		_ = greenAwait(later)
 		print("  the request with next to nothing left of the call around: {how}, as much left after it: {wordAt(worker, offset: foreignLeft) == nextToNothing}\n")
 		__Raw.storeWord(worker, offset: foreignLeft, value: left)
 		gives(area, result: 7)
