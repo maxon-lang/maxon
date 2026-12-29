@@ -2207,6 +2207,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 14:39:29 | 452b7980 | A function value or a float without an alias in a generic call takes the alias of where the result goes | 577150 | 10531 | 10167 | 9883 | 28264960 | 2153.6 | 2270.7 | eric-pc x64-windows | Lint +2.6% since 1860e96c, Instructions +4.34% since f885fe9b | 5399 | 125258 | 1.6 | 2.2 | 0.2 | 34190 | — | 285876111315 (index 98.282167, 201d02f6) |
 | 2026-12-29 14:40:52 | 9076ad52 | A breakpoint stops once in a statement whose first code stands ahead of its anchor | 577245 | 10462 | 10194 | 10166 | 28268736 | 2159.1 | 2272.5 | eric-pc x64-windows | Lint +4.4% since 1860e96c, Instructions +4.28% since f885fe9b | 5410 | 125258 | 2.1 | 0.8 | 0.8 | 34793 | — | 285963145742 (index 98.223783, 201d02f6) |
 | 2026-12-29 14:52:58 | e4bf135b | A jump of the machine model's clock reaches a deadline no sooner than 750 us after the last one | 577259 | 10365 | 10507 | 9837 | 28269120 | 2156.2 | 2270.7 | eric-pc x64-windows | Lint +5.3% since 1860e96c, Instructions +4.30% since f885fe9b | 5392 | 125258 | 3.4 | 0.1 | 0.1 | 35105 | — | 285965428602 (index 98.244910, 201d02f6) |
+| 2026-12-29 14:57:06 | 0193a9bc | Prepare 0.8.0 release notes in Unreleased | 577259 | 10545 | 10578 | 10058 | 28269120 | 2157.1 | 2274.1 | eric-pc x64-windows | Lint +3.1% since 1860e96c, Instructions +4.20% since f885fe9b | 5442 | 125258 | 0.7 | 1.8 | 1.8 | 34372 | — | 286105715872 (index 98.145003, 201d02f6) |
 
 ## Accepted rises
 
@@ -3579,6 +3580,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 14:39:29 | 452b7980 | eric-pc x64-windows | 6 | 51306425 | 11395.3 | 15687 | 1189.0 | 1.998 | 2.56 | 1.85 | — | 31707669 | 2.000 |
 | 2026-12-29 14:40:52 | 9076ad52 | eric-pc x64-windows | 6 | 51490555 | 11420.1 | 15718 | 1203.4 | 1.998 | 2.21 | 1.83 | — | 31707669 | 2.000 |
 | 2026-12-29 14:52:58 | e4bf135b | eric-pc x64-windows | 6 | 51490555 | 11420.1 | 16171 | 1201.6 | 1.998 | 1.71 | 1.73 | — | 31707669 | 2.000 |
+| 2026-12-29 14:57:06 | 0193a9bc | eric-pc x64-windows | 6 | 51490555 | 11420.1 | 15531 | 1200.9 | 1.998 | 2.17 | 1.83 | — | 31707669 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
