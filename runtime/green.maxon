@@ -244,12 +244,16 @@ end 'isSelector'
 // wakeWaiter is what a finish does for the waiter it exchanged greenFinished for, and a cancel for the selector it exchanged
 // cancelled for (asyncCancel): a green thread is readied, and a selector's green thread is, by the finish or the cancel that
 // claims it first (Go's selectDone, which a case's wake claims before its goready); each then lets the selector go.
-function wakeWaiter(context Count, waiter Count)
+function wakeWaiter(context Count, waiter Count, finishingStrand Count = noGreen)
 	if waiter == noGreen then return
 	if isSelector(waiter) 'selector'
 		let selector = __Raw.wrappingSub(waiter, right: selectorTag)
 		if __Raw.compareExchange(selector, offset: selectorDoneOffset, expected: unset, desired: set) == unset 'first'
-			ready(context, g: __Raw.loadWord(selector, offset: selectorGreenOffset))
+			let g = __Raw.loadWord(selector, offset: selectorGreenOffset)
+			let single = finishingStrand != noGreen and __Raw.loadWord(selector, offset: selectorArrayOffset) == onePromise
+			let waiting = single and __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
+			let awaits = waiting and __Raw.loadWord(g, offset: greenParkReasonOffset) == awaitsWaitReason
+			ready(context, g: g, handoff: awaits and __Raw.loadWord(g, offset: greenStrandOffset) == finishingStrand)
 		end 'first'
 		releaseSelector(selector)
 		return
@@ -355,16 +359,19 @@ function greenTake(g Count) returns Count
 end 'greenTake'
 
 // ready is Go's goready: a parked or new green thread goes to runnext of the running thread's processor, and a thread is
-// woken for an idle processor; a running one is notified instead.
+// woken for an idle processor except at a lone strand handoff; a running one is notified instead.
 //
 // The thread that ends the process may have no processor (leaveProcForGood): its green thread goes on the global run queue. No deadlock is
 // found meanwhile (exitUnderWay), so it counts nothing, as readyUnowned does.
-function ready(context Count, g Count)
-	if __Raw.loadWord(context, offset: contextProcOffset) == noProc 'ends'
-		_ = queueUnowned(__Raw.loadWord(context, offset: contextSchedulerOffset), g: g)
+function ready(context Count, g Count, handoff bool = false)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	if proc == noProc 'ends'
+		_ = queueUnowned(scheduler, g: g)
 		return
 	end 'ends'
-	if queueReady(context, g: g) then wakeProc(__Raw.loadWord(context, offset: contextSchedulerOffset))
+	if not queueReady(context, g: g) then return
+	if not handoff or handoffNeedsWake(scheduler, proc: proc) then wakeProc(scheduler)
 end 'ready'
 
 // readyUnowned is ready by a thread that holds no processor: the green thread goes on the global run queue, as what the monitor's take
@@ -440,7 +447,8 @@ function park(context Count, reason Count, subject Count)
 		parkGreen(context, g: g, reason: reason, subject: subject)
 		return
 	end 'alone'
-	strandRelease(context, root: root, g: g)
+	let direct = reason == awaitsWaitReason and __Raw.loadWord(g, offset: greenHandedOffset) == noBehaviour
+	strandRelease(context, root: root, g: g, awaited: subject if direct else noGreen)
 	parkGreen(context, g: g, reason: reason, subject: subject)
 	strandAcquire(root, g: g)
 end 'park'
@@ -929,7 +937,8 @@ function finished(context Count, g Count)
 	if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour 'behaviour'
 		putFreeGreen(scheduler, proc: proc, g: g)
 	end 'behaviour' else 'awaited'
-		wakeWaiter(context, waiter: __Raw.atomicExchange(g, offset: greenWaiterOffset, value: greenFinished))
+		let waiter = __Raw.atomicExchange(g, offset: greenWaiterOffset, value: greenFinished)
+		wakeWaiter(context, waiter: waiter, finishingStrand: root if root != g else noGreen)
 	end 'awaited'
 	if root != noGreen and root != g then strandRelease(context, root: root, g: g)
 	stepLive(context, change: stepDown)

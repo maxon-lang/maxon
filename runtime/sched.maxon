@@ -518,7 +518,12 @@ function findRunnable(context Count) returns Count
 			lock(scheduler, offset: schedLockOffset)
 			let fair = globalGet(scheduler, proc: proc, most: 1)
 			unlock(scheduler, offset: schedLockOffset)
-			if fair != noGreen then return fair
+			if fair != noGreen 'takenFirst'
+				// A global yield can arrive after a strand handoff's last look. Go's findRunnable may
+				// take it first, but here it could block with an unwoken handoff still in runnext.
+				if __Raw.loadAcquire(proc, offset: procRunNextOffset) != noGreen then wakeProc(scheduler)
+				return fair
+			end 'takenFirst'
 		end 'fair'
 		// The held schedule fires a timer only once the processor has stopped.
 		if taken or not scheduleHeld(scheduler) 'timers'
@@ -1516,6 +1521,17 @@ function takeThreadFor(scheduler Count, proc Count, spinning bool) returns bool
 	wakeThread(thread)
 	return true
 end 'takeThreadFor'
+
+// Go's ready calls wakep after runqput. A coroutine and its waiting caller share a strand, so only one can run.
+// Check after publication: only this processor puts on its ring, including what runnext displaced, and a later
+// arrival on the global queue has its own wake or a processor that will take it.
+function handoffNeedsWake(scheduler Count, proc Count) returns bool
+	if procCount(scheduler) == 1 or not onlyBusyProc(scheduler) or anyPinned(scheduler) then return true
+	let head = __Raw.loadAcquire(proc, offset: procRunqHeadOffset)
+	if head != __Raw.loadWord(proc, offset: procRunqTailOffset) then return true
+	if globalQueued(scheduler) then return true
+	return __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) != 0 or timersNext(scheduler) != noTimer
+end 'handoffNeedsWake'
 
 // wakeProc is Go's wakep: when no thread spins, a thread starts spinning on an idle processor, which steals what was just
 // readied or finds it on the global queue, or, with no processor idle, the wake asks for a spinning thread (takeThreadFor).

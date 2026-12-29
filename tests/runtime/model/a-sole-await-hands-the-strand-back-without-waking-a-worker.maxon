@@ -1,0 +1,120 @@
+//> the sole child and its caller kept one worker
+//> work on either queue ran beside the strand
+// with: runtime/watches
+// with: runtime/calls
+// model-harness: processors 4, steps 255377
+// model-target: x64-windows, steps 242667
+
+let oneWorker = 1 as Count
+
+function child() returns Count
+	return schedCounter(schedCounterMaxActiveWorkers)
+end 'child'
+
+enum Arrival
+	beforeChild
+	inChild
+	beforeReturn
+end 'Arrival'
+
+function independent(g Count) returns Count
+	if greenCurrent() != g then panic("the independent thread ran on the wrong record")
+	return g
+end 'independent'
+
+// Leave the first ready between its publication and its wake. The handoff must see the competing work.
+function publish(g Count, global bool)
+	if global 'shared'
+		let scheduler = schedulerOfThread()
+		if not markReady(g) then panic("the independent thread was already runnable")
+		lock(scheduler, offset: schedLockOffset)
+		globalPut(scheduler, g: g)
+		unlock(scheduler, offset: schedLockOffset)
+	end 'shared' else 'local'
+		if not queueReady(__Raw.threadContext(), g: g) then panic("the local thread was already runnable")
+	end 'local'
+end 'publish'
+
+// Keep this processor busy. A park here would let the owner take the work itself and hide a missing wake.
+function requireWorker(g Count, lost String)
+	let scheduler = schedulerOfThread()
+	while __Raw.loadAcquire(g, offset: greenWaiterOffset) != greenFinished 'running'
+		if threadsRunning(scheduler) == oneWorker and __Raw.loadAcquire(g, offset: greenWaiterOffset) != greenFinished 'alone'
+			panic("{lost}")
+		end 'alone'
+		__Raw.spinPause()
+	end 'running'
+end 'requireWorker'
+
+function arriveAfterHandoff(g Count, global bool)
+	if global 'shared'
+		if not queueUnowned(schedulerOfThread(), g: g) then panic("the unowned ready failed")
+	end 'shared' else 'local'
+		greenReady(g)
+	end 'local'
+	requireWorker(g, lost: "the later global ready woke nobody" if global else "the later local ready woke nobody")
+end 'arriveAfterHandoff'
+
+function beside(g Count, global bool, arrival Arrival) returns Count
+	match arrival 'order'
+		beforeChild then requireWorker(g, lost: "global work was left without a worker" if global else "local work was left without a worker")
+		inChild then arriveAfterHandoff(g, global: global)
+		beforeReturn then publish(g, global: global)
+	end 'order'
+	return g
+end 'beside'
+
+function checkArrival(global bool, arrival Arrival)
+	awaitRunning(oneWorker)
+	let g = greenSpawn(__Raw.codeAddress("independent"))
+	if arrival == Arrival.beforeChild then publish(g, global: global)
+	let result = await async beside(g, global: global, arrival: arrival)
+	if arrival == Arrival.beforeReturn then requireWorker(g, lost: "the return left work without a worker")
+	if result != g or greenAwait(g) != g then panic("the wrong thread ran")
+end 'checkArrival'
+
+// A global yield can arrive after the local ready decided to leave the handoff to this processor.
+// Hold the global thread on the processor until another worker has taken runnext.
+function checkFairTurn()
+	awaitRunning(oneWorker)
+	let context = __Raw.threadContext()
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	while not globalsTurn(proc) 'turn'
+		stepCount(proc, offset: procSchedTickOffset)
+	end 'turn'
+	let next = greenSpawn(__Raw.codeAddress("independent"))
+	let other = greenSpawn(__Raw.codeAddress("fairTurn"))
+	greenSetArgument(other, index: 0, value: next)
+	ready(context, g: next, handoff: true)
+	publish(other, global: true)
+	_ = greenAwait(other)
+	_ = greenAwait(next)
+end 'checkFairTurn'
+
+function fairTurn(g Count) returns Count
+	requireWorker(greenArgument(g, index: 0), lost: "a fairness turn stranded the handoff")
+	return 0
+end 'fairTurn'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let workers = await async child()
+	if workers != oneWorker then panic("the sole child woke an idle worker")
+	if schedCounter(schedCounterMaxActiveWorkers) != oneWorker then panic("the sole waiter woke an idle worker")
+	if procCount(scheduler) > oneWorker 'competing'
+		holdMonitor(scheduler)
+		for order in [Arrival.beforeChild, Arrival.inChild, Arrival.beforeReturn] 'orders'
+			checkArrival(false, arrival: order)
+			checkArrival(true, arrival: order)
+		end 'orders'
+		checkFairTurn()
+		releaseMonitor(scheduler)
+	end 'competing'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("the sole child and its caller kept one worker\n")
+	print("work on either queue ran beside the strand\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

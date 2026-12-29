@@ -1,0 +1,42 @@
+// with: runtime/calls
+// with: runtime/watches
+// with: runtime/companions
+// unsupported-targets: wasm32-wasi
+// model-target: x64-windows
+//> a processor took the timer
+
+let farNanos = 3600000000000 as Count
+
+function main() returns ExitCode
+	let done = beginCompanion()
+	let sleeper = greenSpawn(__Raw.codeAddress("woken"))
+	greenSetArgument(sleeper, index: 0, value: done)
+	let due = eventDeadline(farNanos)
+	let scheduler = schedulerOfThread()
+	let context = __Raw.threadContext()
+	// The arm sees a spinner, so it starts nobody itself. Leave the timer to the next search for work.
+	markSpinning(context, scheduler: scheduler)
+	if not greenTimerArm(context, g: sleeper, due: due, checkCancel: false) then panic("the timer was not armed")
+	stopSpinning(context, scheduler: scheduler)
+	_ = await async expire(sleeper, due: due, done: done)
+	_ = greenAwait(sleeper)
+	finishCompanion(done)
+	print("a processor took the timer\n")
+	return 0
+end 'main'
+
+function expire(sleeper Count, due Count, done Count) returns Count
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) > 1 then awaitCount(scheduler, offset: schedTakeUntilOffset, count: due, keepsProc: true)
+	let now = nanotime(__Raw.threadContext())
+	lockEntry(sleeper)
+	_ = modifyEntry(sleeper, due: now)
+	unlockEntry(sleeper)
+	if procCount(scheduler) > 1 then breakLateWait(scheduler, at: now)
+	return keepUntilCompanion(done)
+end 'expire'
+
+function woken(g Count) returns Count
+	countTold(greenArgument(g, index: 0), offset: 0)
+	return 0
+end 'woken'

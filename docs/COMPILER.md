@@ -12015,8 +12015,14 @@ so the code at `run` must have released and freed what the behaviour holds by th
   same predicates that its start asks (`postedOnlyDropped`, `postedSocketClosed`, `stoppedAtOnce`, `markedShed`), each of which stays true once it
   is, so a message let through runs no handler; two more bits of the owner word say that the record is a posted message (`requestPosted`) and
   that a policy shed it (`requestShed`). Nothing is pending for it once the drain's end is due (`eventsPending`, `drainDue`), so
-  a sleep or an event to come never holds the end off. A green thread readied while a processor is idle and no thread spins starts one. The green
-  threads a take of the event queue readies go through Go's injectglist (`injectGreenList`), but for the first, which a search
+  a sleep or an event to come never holds the end off. A green thread readied while a processor is idle and no thread spins
+  normally starts one, as Go's `ready` calls `wakep`. A coroutine shares its caller's strand, so only one of the pair can
+  run. When the caller awaits the strand's sole queued child and when the child finishes back to its waiting caller,
+  the processor can take the handoff from `runnext` without waking a worker. It does so only when every other processor
+  is idle, no machine is pinned, no timer or event wait is pending and the local ring and global queue are empty
+  (`handoffNeedsWake`). A thief can still take the handoff. If a fairness turn takes a later global arrival
+  ahead of the handoff, it wakes a worker for the remaining `runnext` before running the global entry.
+  The green threads a take of the event queue readies go through Go's injectglist (`injectGreenList`), but for the first, which a search
   for work that holds a processor, whether its take waited or not, runs itself at once, as Go's findRunnable does: a thread that
   holds no processor puts them all on the global run queue in one batch and starts a thread on an idle processor for each while
   one is idle, and one that holds a processor puts as many as there are idle processors there, with a thread started for each,

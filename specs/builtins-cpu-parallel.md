@@ -27,7 +27,9 @@ the caller parks in `await`, the next member becomes the strand holder. The sche
 in the processor's `runnext` slot and can wake a worker for an idle processor. On its last round a thief
 can take the runnable holder from that slot. The strand still runs one member at a time.
 
-The two-processor case below observes the worker started by this handoff. A program can also wake workers
+For a sole queued child awaited directly and for its handoff back to its waiting caller, the processor can
+run the next member without waking another worker. The two-processor case below queues two children and
+observes the worker started at the first handoff. A program can also wake workers
 for service work, for a processor retaken from a blocking call or for an overdue timer. The monitor itself
 never runs a green thread and does not count as a worker.
 
@@ -324,7 +326,7 @@ end 'main'
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-passes-one-at-an-await-s-handoff-at-two-processors -->
 <!-- tier: stdlib -->
 <!-- procs: 2 -->
-**The handoff at `await` wakes a worker for an idle processor, as Go's `wakep` does.** An `async` call wakes nobody, so
+**With two children queued, the handoff at `await` wakes a worker for an idle processor, as Go's `wakep` does.** An `async` call wakes nobody, so
 `main` reads 1 before its first `await`. That `await` hands the strand to the first coroutine: its ready finds the second
 processor idle and no machine spinning, and starts and counts a machine for it on `main`'s own thread, before `main` parks.
 No other machine exists that could run the coroutine sooner, so the coroutine reads at least 2, whether or not the new
