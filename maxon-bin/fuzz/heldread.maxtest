@@ -134,6 +134,35 @@ test 'the text of every impossible cell of the table of forms is read as that ce
 	everyHeldMisreading(HeldSort.impossible)
 end 'the text of every impossible cell of the table of forms is read as that cell'
 
+test 'changing the owner of a promised result awaits the second call in both cases'
+	let cell = HeldCell.make(HeldKind.promise, source: HeldOrigin.calledOwner, destination: HeldDestination.bound, conflict: HeldConflict.changed, lender: HeldLender.variable)
+	let library = ownershipLibraryText()
+	var rng = Rand.new(0)
+	var draw = CaseDraw.draw(rng, door: OwnershipDoor.heldForm)
+	draw.form = Option.some(DrawnForm.make(FormCell.ofHeld(cell.clone()), neighbour: true))
+	var gen = OwnershipGen.new(0, library: library, calmed: project.CountList.create(0), form: OwnershipForm.direct, unformed: project.CountList.create(0))
+	gen.draws.push(draw)
+	var twin = gen.clone()
+	twin.calmed.push(1)
+	let direct = gen.write(library)
+	let other = twin.write(library)
+	for unit in [direct.cases.get(0).clone(), other.cases.get(0).clone()] 'cases'
+		if not unit.refusedText or unit.expectedCode() != diag.errTiedPromise or unit.also.contains(diag.errPromiseDropped) then panic("fuzz: the case must refuse the tied promise without dropping another")
+	end 'cases'
+	let change = "_ = await a()"
+	if not direct.source.contains(change) or direct.source.replace(change, with: "_ = await b()") != other.source then panic("fuzz: only the owner called a second time should differ")
+	let name = caseFunction(1)
+	let reading = heldReading(ReadProgram.of(direct.source), name: name)
+	if heldCellText(reading) != cell.text() then panic("fuzz: read '{heldCellText(reading)}' instead of '{cell.text()}'")
+	for invalid in ["_ = a()", "a.clear()"] 'changes'
+		let altered = direct.source.replace(change, with: invalid)
+		match heldReading(ReadProgram.of(altered), name: name) 'reading'
+			unrecognised(_) then continue 'changes'
+			cell(_, _, _, _, _) then panic("fuzz: read '{invalid}' as a change that awaits the second promise")
+		end 'reading'
+	end 'changes'
+end 'changing the owner of a promised result awaits the second call in both cases'
+
 test 'the written cell that a seed writes into its program is the one read there'
 	let library = ownershipLibraryText()
 	for seed in seedsOf(FormTable.held, last: heldReadSeeds) 'seeds'

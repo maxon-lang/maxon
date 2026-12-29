@@ -42,10 +42,17 @@ end 'HeldPlaced'
 type HeldConflictRead
 	var conflict as HeldConflict
 	var place as String
+	var callsOwner as bool
 
-	static function make(conflict HeldConflict, consumes place String) returns HeldConflictRead
-		return HeldConflictRead{conflict: conflict, place: place}
+	static function make(conflict HeldConflict, consumes place String, callsOwner bool = false) returns HeldConflictRead
+		return HeldConflictRead{conflict: conflict, place: place, callsOwner: callsOwner}
 	end 'make'
+
+	function conflictFor(source HeldOrigin, borrowed StringList) returns HeldConflict throws Unread
+		if not borrowed.contains(place) then throw Unread.unrecognised("the conflict meets '{place}', and the value borrows '{borrowed.joined(separator: "', '")}'")
+		if conflict == HeldConflict.changed and callsOwner != (source == HeldOrigin.calledOwner) then throw Unread.unrecognised("the change of '{place}' does not match the source of the value")
+		return conflict
+	end 'conflictFor'
 end 'HeldConflictRead'
 
 // HeldType is a type as a declaration writes it, and whether what has it is borrowed.
@@ -230,6 +237,7 @@ function readHeldCell(program ReadProgram, name String) returns HeldReading thro
 	end 'between'
 	var borrowed = StringList.create(0)
 	try traceRoots(program, body: body, e: placed.value, roots: borrowed)
+	let source = try sourceOf(program, body: body, e: placed.value)
 	var conflict = HeldConflict.ended
 	var lender = HeldLender.variable
 	if between.count() == 0 'none'
@@ -237,12 +245,10 @@ function readHeldCell(program ReadProgram, name String) returns HeldReading thro
 	end 'none' else 'met'
 		if between.count() > 1 then throw Unread.unrecognised("{between.count()} statements stand between the value and its read")
 		let met = try conflictOf(program, body: body, statement: between.get(0))
-		if not borrowed.contains(met.place) then throw Unread.unrecognised("the conflict meets '{met.place}', and the value borrows '{borrowed.joined(separator: "', '")}'")
-		conflict = met.conflict
+		conflict = try met.conflictFor(source, borrowed: borrowed)
 		lender = try lenderOf(program, body: body, place: met.place, lent: lent)
 	end 'met'
 	let held = try heldKind(program, body: body, e: placed.value)
-	let source = try sourceOf(program, body: body, e: placed.value)
 	return HeldReading.cell(held, source: source, destination: placed.destination, conflict: conflict, lender: lender)
 end 'readHeldCell'
 
@@ -413,14 +419,16 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 		return HeldConflictRead.make(HeldConflict.replaced, place: target)
 	end 'assigned'
 	if kind == ast.NodeKind.discardStmt 'discarded'
-		let call = ast.discardStmtValue(program.parsed.tree, id: statement)
+		let value = ast.discardStmtValue(program.parsed.tree, id: statement)
+		let awaited = program.kindOf(value) == ast.NodeKind.awaitExpr
+		let call = ast.awaitExprE(program.parsed.tree, id: value) if awaited else value
 		if program.kindOf(call) == ast.NodeKind.callExpr 'call'
-			let callee = heldPlaceText(program, node: ast.callExprCallee(program.parsed.tree, id: call))
-			if isPlace(callee, place: "exchange") then return HeldConflictRead.make(HeldConflict.exchanged, place: try writtenPlace(try placeGiven(program, call: call, at: 0), otherwise: "an exchange of no place"))
-			// A call of a function value changes its lender only where the value changes what it captured.
+			let called = ast.callExprCallee(program.parsed.tree, id: call)
+			let callee = heldPlaceText(program, node: called)
+			if not awaited and isPlace(callee, place: "exchange") then return HeldConflictRead.make(HeldConflict.exchanged, place: try writtenPlace(try placeGiven(program, call: call, at: 0), otherwise: "an exchange of no place"))
 			if callee.isSome() 'value'
-				if not try changesCaptures(program, body: body, called: ast.callExprCallee(program.parsed.tree, id: call)) then throw Unread.unrecognised("the statement before the read calls a function value that changes nothing")
-				return HeldConflictRead.make(HeldConflict.changed, place: callee.unwrap())
+				try checkChangingCall(program, body: body, called: called, awaited: awaited)
+				return HeldConflictRead.make(HeldConflict.changed, place: callee.unwrap(), callsOwner: true)
 			end 'value'
 		end 'call'
 		throw Unread.unrecognised("the statement before the read drops the value of no call of a place")
@@ -445,8 +453,7 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 	throw Unread.unrecognised("the call before the read is of no declared function and of no method")
 end 'conflictOf'
 
-// changesCaptures is whether the function type of what is called says that a call changes what it captured.
-function changesCaptures(program ReadProgram, body HeldBody, called ast.NodeID) returns bool throws Unread
+function checkChangingCall(program ReadProgram, body HeldBody, called ast.NodeID, awaited bool) throws Unread
 	// The function that meets its lender states the type on its parameter.
 	var slot as Count
 	var typeRef = 0 as ast.NodeID
@@ -457,8 +464,12 @@ function changesCaptures(program ReadProgram, body HeldBody, called ast.NodeID) 
 		typeRef = value.typeRef
 	end 'local'
 	let funcType = try funcTypeOf(program, typeRef: typeRef)
-	return ast.funcTypeCapturesRef(program.parsed.tree, id: funcType) != 0
-end 'changesCaptures'
+	if ast.funcTypeCapturesRef(program.parsed.tree, id: funcType) == 0 then throw Unread.unrecognised("the statement before the read calls a function value that changes nothing")
+	let result = ast.funcTypeReturns(program.parsed.tree, id: funcType)
+	let promise = ast.typeRefName(program.parsed.tree, id: result) == "Promise"
+	if promise and not awaited then throw Unread.unrecognised("the statement before the read drops a promise")
+	if awaited and not promise then throw Unread.unrecognised("the statement before the read awaits a value that is no promise")
+end 'checkChangingCall'
 
 // placeGiven is the place that the argument of a call at a position names.
 function placeGiven(program ReadProgram, call ast.NodeID, at Count) returns Option with String throws Unread
@@ -487,19 +498,18 @@ end 'HeldFound'
 function readingOf(program ReadProgram, found HeldFound, outer HeldBody) returns HeldReading throws Unread
 	var borrowed = StringList.create(0)
 	try traceRoots(program, body: found.body, e: found.value, roots: borrowed)
+	let source = try sourceOf(program, body: found.body, e: found.value)
 	var conflict = HeldConflict.ended
 	var lender = HeldLender.variable
 	if found.met.isSome() 'met'
 		let met = found.met.clone().unwrap()
-		if not borrowed.contains(met.place) then throw Unread.unrecognised("the conflict meets '{met.place}', and the value borrows '{borrowed.joined(separator: "', '")}'")
-		conflict = met.conflict
+		conflict = try met.conflictFor(source, borrowed: borrowed)
 		if conflict != HeldConflict.scopeEnded then lender = try lenderOf(program, body: outer, place: met.place, lent: false)
 		if conflict == HeldConflict.scopeEnded and met.place.contains(".") then lender = HeldLender.localField
 	end 'met' else 'none'
 		if borrowed.count() > 0 then throw Unread.unrecognised("no statement meets '{borrowed.joined(separator: "', '")}', which outlives the statement of the value")
 	end 'none'
 	let held = try heldKind(program, body: found.body, e: found.value)
-	let source = try sourceOf(program, body: found.body, e: found.value)
 	return HeldReading.cell(held, source: source, destination: found.destination, conflict: conflict, lender: lender)
 end 'readingOf'
 
@@ -526,10 +536,10 @@ function calledMet(program ReadProgram, body HeldBody, call ast.NodeID) returns 
 		let param = try paramOf(program.parsed.tree, decl: decl, arg: arg, at: at as Count)
 		if param.name != "a" then continue 'args'
 		let inside = HeldBody.of(program, decl: decl, given: NameNodes.new())
-		let met = try conflictOf(program, body: inside, statement: try inside.statementAt(0))
+		var met = try conflictOf(program, body: inside, statement: try inside.statementAt(0))
 		if met.place != "a" then throw Unread.unrecognised("the function meets '{met.place}', which it is not given to meet")
-		let passed = try writtenPlace(heldPlaceText(program, node: ast.argValue(program.parsed.tree, id: arg)), otherwise: "the call passes no place to be met")
-		return Option.some(HeldConflictRead.make(met.conflict, place: passed))
+		met.place = try writtenPlace(heldPlaceText(program, node: ast.argValue(program.parsed.tree, id: arg)), otherwise: "the call passes no place to be met")
+		return Option.some(met)
 	end 'args'
 	return Option.none
 end 'calledMet'
