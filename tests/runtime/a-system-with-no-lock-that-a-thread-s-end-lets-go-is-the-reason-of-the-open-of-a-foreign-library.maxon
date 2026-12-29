@@ -1,0 +1,40 @@
+// The end of the thread that serves a library is told by a lock that the kernel takes from it then. A system that refuses such a lock, as a kernel
+// built without them or a sandbox does, could tell nothing of an end of that thread alone, and the call that it served would wait for good: so the
+// open fails there, with the system's errno, and the program goes on. The refusal is a filter of the program's (denials), and is looked at once
+// for each worker: an open after it, from a thread that the filter does not bind, starts its worker. A system that has no memory for the lock is asked
+// again, and one that has none for a second refuses the open too, which would wait for good else.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> with the locks refused: 38, the worker process did not start: the system refused the lock that tells when the thread that serves the library ends (FUTEX_LOCK_PI): os error 38
+//> with no memory for them: 12, the worker process did not start: the system refused the lock that tells when the thread that serves the library ends (FUTEX_LOCK_PI): os error 12
+//> of a thread that has them: started
+
+function main() returns ExitCode
+	for errno in [linuxEnosys, linuxEnomem] 'refusals'
+		_ = greenAwait(startHelper(__Raw.codeAddress("opensRefused"), argument: errno))
+	end 'refusals'
+	print("of a thread that has them: {reasonOfOpen()}\n")
+	return 0
+end 'main'
+
+// The filter binds the OS thread for its life, which the pin that is never let go keeps for this green thread, and ends with it.
+function opensRefused(g Count) returns Count
+	if not schedPin() then panic("the green thread cannot keep its thread")
+	let errno = greenArgument(g, index: 0)
+	for operation in [linuxFutexLockPi, linuxFutexTrylockPi] 'operations'
+		callRefusedWhere(linuxSysFutex, argument: 1, value: operation, errno: errno)
+	end 'operations'
+	let said = "with no memory for them" if errno == linuxEnomem else "with the locks refused"
+	print("{said}: {reasonOfOpen()}\n")
+	return 0
+end 'opensRefused'
+
+function reasonOfOpen() returns String
+	let worker = foreignOpen()
+	let status = foreignBegin(worker, arguments: 0, places: 0)
+	let told = "started" if status == foreignOk else "{foreignDetail(worker)}, {foreignResultText(worker)}"
+	foreignClose(worker)
+	return told
+end 'reasonOfOpen'

@@ -1,0 +1,71 @@
+# The faults that a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message.maxon must find.
+# docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
+
+# The program looks whether the worker sleeps by a load alone, which x64 lets pass the store of the request's number before it: it finds the
+# worker awake, and the worker finds no request.
+row a-program-that-looks-by-a-load-whether-the-worker-sleeps
+file runtime/foreign.maxon
+red the livelock oracle failed
+seeds 700
+-		var seen = foreignAsleepFor(number)
++		var seen = __Raw.loadAcquire(view, offset: sleeper) if sleeper == foreignWorkerSleepOffset else foreignAsleepFor(number)
+
+# The worker looks so whether the program sleeps, past the number of its reply.
+row a-worker-that-looks-by-a-load-whether-the-program-sleeps
+file runtime/foreign.maxon
+red the livelock oracle failed
+seeds 300
+-		var seen = foreignAsleepFor(number)
++		var seen = __Raw.loadAcquire(view, offset: sleeper) if sleeper == foreignProgramSleepOffset else foreignAsleepFor(number)
+
+# The program wakes the worker for a request whose number it has not written, which the worker refuses.
+row a-wake-before-the-number-that-it-is-for
+file runtime/foreign.maxon
+red the wait for an answer ended without one
+seeds 40
+-		__Raw.storeRelease(view, offset: foreignNumberOffset, value: number)
+-		if foreignWakeOwed(view, sleeper: foreignWorkerSleepOffset, number: number) then foreignWoken(worker)
++		if foreignWakeOwed(view, sleeper: foreignWorkerSleepOffset, number: number) then foreignWoken(worker)
++		__Raw.storeRelease(view, offset: foreignNumberOffset, value: number)
+
+# The number of a reply goes out before its status.
+row a-number-before-the-rest-of-its-message
+file runtime/foreign.maxon
+red runtime::requestRepliedPlain
+seeds 20
+-		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
+-		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
++		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
++		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
+
+# A side looks for its message before it says that it sleeps, and sleeps though the message came between the two.
+row a-side-that-looks-before-it-says-that-it-sleeps
+file runtime/foreign.maxon
+red the livelock oracle failed
+seeds 50
+-		if foreignSleepBegun(view, sleeper: sleeper, number: number) or __Raw.loadAcquire(view, offset: message) != number then return true
++		let found = __Raw.loadAcquire(view, offset: message)
++		if foreignSleepBegun(view, sleeper: sleeper, number: number) or found != number then return true
+
+# So does the program in the wait that a deadline bounds.
+row a-wait-with-a-deadline-that-looks-before-it-says-that-it-sleeps
+file runtime/foreign.maxon
+red the livelock oracle failed
+seeds 60
+-		let hadWake = foreignSleepBegun(view, sleeper: foreignProgramSleepOffset, number: number)
+-		// A wake is owed only where the program's word said so as the program changed it, and is waited for past the deadline. A message that comes
+-		// after this look says nothing of a wake: a library may have written over the word, and the worker then sends none.
+-		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number 'there'
++		let found = __Raw.loadAcquire(view, offset: foreignReplyNumberOffset)
++		let hadWake = foreignSleepBegun(view, sleeper: foreignProgramSleepOffset, number: number)
++		// A wake is owed only where the program's word said so as the program changed it, and is waited for past the deadline. A message that comes
++		// after this look says nothing of a wake: a library may have written over the word, and the worker then sends none.
++		if found == number 'there'
+
+# The reaper looks by a plain load whether the thread that watches the program's thread has seen its end.
+row a-look-at-the-watch-that-nothing-orders
+file runtime/linux_foreign.maxon
+red runtime::foreignServerLooked
+seeds 40
+-		if __Raw.loadAcquire(watch, offset: serverWatchEndedOffset) == unset then return
++		if __Raw.loadWord(watch, offset: serverWatchEndedOffset) == unset then return

@@ -283,12 +283,16 @@ end 'getrandom gives the bytes that the seed names'
 // breakingRig is the rig under a search of the seed that has the one knob broken calls on, at its likeliest rates.
 function breakingRig(input String, seed Count) returns Machine
 	var m = kernelRig(input.toByteArray(), seed: interp.seedOf(seed))
+	breaksCalls(m, seed: seed)
+	return m
+end 'breakingRig'
+
+function breaksCalls(mutates m Machine, seed Count)
 	var search = Search.make(interp.seedOf(seed), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false, brokenCalls: true, lateLooks: false))
 	search.selfEndRate = likeliestOneIn
 	search.cutRate = likeliestOneIn
 	m.system.scheduler = search
-	return m
-end 'breakingRig'
+end 'breaksCalls'
 
 test 'a read of standard input may be cut at each byte but gives at least one, and the next goes on where it stopped'
 	let input = "a line that a pipe gives in parts"
@@ -372,18 +376,15 @@ test 'a transfer of each call whose row says that it may be short is cut now and
 	end 'calls'
 end 'a transfer of each call whose row says that it may be short is cut now and then'
 
-// waitingArgs are arguments of a call whose row says what a wait of it may answer by itself, with which it waits with no end.
+// waitingArgs are arguments of a call with which it waits with no end, in a wait that may end by itself.
 function waitingArgs(mutates m Machine, call SystemCall) returns Words
 	if call == SystemCall.futex then return [scratch, linuxFutexWait or linuxFutexPrivateFlag, 0, 0] as Words
 	if call == SystemCall.epollWait then return [callOn(m, number: linuxSysEpollCreate1, args: [0] as Words), scratch, 8, 0xffffffff] as Words
-	panic("the row of {call.name} says what its wait answers by itself, and the test makes none of it")
+	panic("the test makes no wait of {call.name}")
 end 'waitingArgs'
 
-test 'a wait of each call whose row says what it answers by itself ends so now and then, at its switch point and not before'
-	for call in SystemCall.allCases 'calls'
-		let answer = itselfOf(call)
-		if not answer.isSome() then continue 'calls'
-		let expected = answer.unwrap()
+test 'a wait of each kind that may end by itself ends so now and then, at its switch point and not before'
+	for (call, expected) in [(SystemCall.futex, 0 as Count), (SystemCall.epollWait, errnoWord(linuxEintr))] 'calls'
 		var ends = 0 as Count
 		for seed in 0 upto 32 'seeds'
 			var m = breakingRig("", seed: seed)
@@ -400,7 +401,7 @@ test 'a wait of each call whose row says what it answers by itself ends so now a
 		end 'seeds'
 		Expect.isTrue(ends > 0 and ends < 32, message: "{ends} of 32 waits of {call.name} end by themselves")
 	end 'calls'
-end 'a wait of each call whose row says what it answers by itself ends so now and then, at its switch point and not before'
+end 'a wait of each kind that may end by itself ends so now and then, at its switch point and not before'
 
 // expectEnded holds the wait of the rig's thread to be over, with an answer.
 function expectEnded(m Machine, answer Count, message String) throws TestFailure

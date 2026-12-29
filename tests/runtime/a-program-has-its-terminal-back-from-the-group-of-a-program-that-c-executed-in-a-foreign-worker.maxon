@@ -1,0 +1,54 @@
+// C executes a program in the worker that leads a group of its own and leaves a process in it, which puts that group in front of the terminal again and
+// again, until the close ends it. The call of the program's end has it reaped for its status, so no process holds the group's number any more, and the
+// program has its terminal back from that group all the same.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/terminals
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+// model-gap: files
+//> the program that C executed: exited 5, its id held: false, its group in front again: true, and after the close: false
+
+#if os(Linux)
+	let atTerminalMode = "at-terminal"
+
+	// The program leads its group and ends once the process that it leaves there has put that in front.
+	let leaves = "use POSIX; setpgrp(0, 0); $SIG\{TTOU\} = \"IGNORE\"; open(T, \"+<\", \"/dev/tty\"); if (!fork) \{ tcsetpgrp(fileno(T), getpgrp()) while 1 \} select(undef, undef, undef, 0.001) until tcgetpgrp(fileno(T)) == getpgrp(); POSIX::_exit(5)"
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		if streq(ownArgument(1), right: atTerminalMode) then return atTerminal()
+		print(terminalOutput(atTerminalMode))
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function atTerminal() returns ExitCode
+		terminalMade()
+		var refused = 0 as Count
+		let script = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-leaves-{osProcessId()}"
+		let worker = clibrary()
+		if shellOf(worker, command: "printf '%s\\n' '#!/usr/bin/perl' '{leaves}' > {script} && chmod 700 {script}") != 0 then panic("the shell of the test failed")
+		known(worker, index: calledIndex, name: "strdup", words: 1)
+		let path = wordOfText(worker, index: calledIndex, word: 0, text: script)
+		let noArguments = resultOf(worker, name: "calloc", words: 2, first: 1, second: wordBytes)
+		let status = calledOf(worker, name: "execv", words: 2, first: path, second: noArguments)
+		osDelete(script, takesLink: false, errorAddress: __Raw.addressOf(refused))
+		let again = lookedUntil(__Raw.codeAddress("isBehind"), subject: 0, deadline: boundAfter(monotonicNanos(), ms: memberWithinMs), greenThread: true)
+		print("the program that C executed: {endingName(worker, status: status)}, its id held: {isThere(workerPid(worker))}, its group in front again: {again}, ")
+		foreignClose(worker)
+		print("and after the close: {not inFront()}\n")
+		return 0
+	end 'atTerminal'
+
+	function isThere(pid Count) returns bool
+		return not failed(signalProcess(pid, signal: 0))
+	end 'isThere'
+
+	function isBehind(subject Count) returns Count
+		return unset if inFront() else set
+	end 'isBehind'
+#endif

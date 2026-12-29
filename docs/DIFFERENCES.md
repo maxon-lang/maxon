@@ -2697,7 +2697,8 @@
   tree after the wait still reaches every process of it. The status of that answer is the run's, as Go's is that of its `wait4` and
   not of the `waitid` with `WNOWAIT` before it (`blockUntilWaitable`): a kernel before 5.17 says of an unreaped child whose first
   thread had left alone that thread's own exit code, whatever ended the child. The status relayed first stands only where no answer
-  comes, and for a foreign library's worker, which is reaped as it is closed and whose first thread is the one that serves.
+  comes, and for a foreign library's worker, which is reaped as it is closed and whose first thread is the one that serves, unless
+  C has executed another program there: the call asks for that one's reap.
   A wait for the tree to end by itself (a launcher route's transport, and the wait after an end of the tree)
   asks the reaper on the same pair to say once no process of the tree runs, and parks until it does or the bound passes; macOS has
   no such word of a process group and looks again every millisecond. A run whose status was read is let go by a shutdown of its end of the pair for writing; the reaper answers

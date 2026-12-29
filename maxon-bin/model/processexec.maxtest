@@ -1,6 +1,7 @@
 test 'the vfork parent can read its pipe between memory release and close on exec'
 	var run = reacherTakingAt(backend.AreaTakePlace.prologue)
 	run.enter()
+	run.m.system.execClosesFirst = false
 	run.m.memory.map(scratch, length: 4 * linuxPageBytes, protection: linuxProtReadWrite)
 	let pipe = newPipe(run.m, flags: linuxOpenNonblock or linuxOpenCloseOnExec)
 	putTreePath(run.m, path: programPath)
@@ -27,13 +28,21 @@ function execPart(mutates m Machine)
 	m.execStep()
 end 'execPart'
 
-test 'the parent can read that its child has executed while a file that the execve closes is still open'
-	var m = newRig()
+// execAsked has the running thread, whose process counts as only forked, ask for an execve of a program, with the parts of the call in one of
+// their two orders, and gives a file that the execve closes.
+function execAsked(mutates m Machine, closesFirst bool) returns Count
+	m.system.execClosesFirst = closesFirst
 	let kept = newEventfd(m, flags: linuxOpenCloseOnExec)
 	putTreePath(m, path: programPath)
 	_ = m.outcomeOfCall(linuxSysExecve, args: [treePath, 0, 0] as Words)
+	(try m.system.children.get(m.processAt as ElementIndex) otherwise panic("the machine has no process")).execed = false
+	return kept
+end 'execAsked'
+
+test 'the parent can read that its child has executed while a file that the execve closes is still open'
+	var m = newRig()
+	let kept = execAsked(m, closesFirst: false)
 	let at = m.processAt as ElementIndex
-	m.system.children.get(at).execed = false
 	execPart(m)
 	Expect.isTrue(m.system.children.get(at).execed)
 	Expect.isTrue(m.process.fds.at(kept).isSome())
@@ -42,3 +51,19 @@ test 'the parent can read that its child has executed while a file that the exec
 	Expect.isFalse(m.process.fds.at(kept).isSome())
 	Expect.isTrue(m.process.execPending.isSome())
 end 'the parent can read that its child has executed while a file that the execve closes is still open'
+
+test 'an execve may close its files while it has its old memory and counts as one that has only forked'
+	var m = newRig()
+	let kept = execAsked(m, closesFirst: true)
+	let at = m.processAt as ElementIndex
+	Expect.isFalse(m.process.fds.at(kept).isSome())
+	Expect.isFalse(m.process.execReleased())
+	Expect.isFalse(m.locksGone(m.current))
+	execPart(m)
+	Expect.isTrue(m.process.execReleased())
+	Expect.isTrue(m.locksGone(m.current))
+	Expect.isFalse(m.system.children.get(at).execed)
+	execPart(m)
+	Expect.isTrue(m.system.children.get(at).execed)
+	Expect.isFalse(m.locksGone(m.current))
+end 'an execve may close its files while it has its old memory and counts as one that has only forked'

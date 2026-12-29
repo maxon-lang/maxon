@@ -1,15 +1,18 @@
 // bprm_stack_limits counts the pointers and the terminating zeros. The model uses the default stack limit.
 let execArgumentBytes = initialStackBytes / 4
 
-// ExecPart is how far an execve is, past the release of the old memory, as another process sees it (begin_new_exec of fs/exec.c): the flag that says
-// that the process has only forked is gone before its files are closed, and they are closed before it has its new name and actions.
+// ExecPart is how far an execve is that no longer fails, as another process sees it (begin_new_exec of fs/exec.c): the flag that says that the
+// process has only forked is gone before it has its new name and actions. The files that it closes are closed between the two up to v7.2, and
+// before the old memory is given up in v7.3 (System.execClosesFirst), so that there the end of a pipe tells nothing of the memory or the flag.
 enum ExecPart
+	filesClosedFirst
 	memoryReleased
 	forkForgotten
 	filesClosed
 end 'ExecPart'
 
 type ExecImage
+	var image as EntryIndex
 	var path as String
 	var args as Texts
 	var env as Texts
@@ -18,8 +21,8 @@ type ExecImage
 	var byLoader = false
 	var part = ExecPart.memoryReleased
 
-	static function make(consumes path String, consumes args Texts, consumes env Texts) returns ExecImage
-		return ExecImage{path: path, args: args, env: env}
+	static function make(image EntryIndex, consumes path String, consumes args Texts, consumes env Texts) returns ExecImage
+		return ExecImage{image: image, path: path, args: args, env: env}
 	end 'make'
 end 'ExecImage'
 
@@ -84,16 +87,24 @@ extension Machine
 		end 'empty'
 		let environment = self.readVector(argumentAt(args, at: 2), parts: env, room: room)
 		if environment.isSome() then return environment.unwrap()
-		var pending = ExecImage.make(path, args: argv, env: env)
+		var pending = ExecImage.make(image, path: path, args: argv, env: env)
 		pending.steps = steps
 		pending.byLoader = byLoader
 		let unloadable = self.loaderGap(pending)
 		if byLoader and unloadable.isSome() then return gapOf(GapKind.processes, what: "execve of {pending.path}, the system's loader, {unloadable.unwrap()}")
-		self.executeImage(image, pending: pending)
+		if not system.execClosesFirst 'memoryFirst'
+			self.releaseForImage(pending)
+			return SyscallOutcome.restored
+		end 'memoryFirst'
+		self.closeProcessFiles(true)
+		pending.part = ExecPart.filesClosedFirst
+		process.execPending = Option.some(pending)
 		return SyscallOutcome.restored
 	end 'execveCall'
 
-	function executeImage(mutates self, image EntryIndex, consumes pending ExecImage)
+	function releaseForImage(mutates self, consumes given ExecImage)
+		let image = given.image
+		var pending = given
 		memory.drains(current as Count)
 		self.releaseFrames()
 		self.releaseAddressSpace()
@@ -111,13 +122,18 @@ extension Machine
 		process.image = image
 		system.tree.setsImage(process.id, entry: Option.some(image))
 		process.hasOwnRuntime = false
+		pending.part = ExecPart.memoryReleased
 		process.execPending = Option.some(pending)
-	end 'executeImage'
+	end 'releaseForImage'
 
 	function execStep(mutates self)
 		// The parent woken by mm_release can still find a writer that do_close_on_exec will close.
 		if self.switchesAt(SwitchPoint.syscall(linuxSysExecve)) then return
 		var pending = exchange(process.execPending, value: Option.none as Option with ExecImage).unwrap()
+		if pending.part == ExecPart.filesClosedFirst 'released'
+			self.releaseForImage(pending)
+			return
+		end 'released'
 		if pending.part == ExecPart.filesClosed 'entered'
 			self.imageEntered(pending)
 			return

@@ -592,6 +592,8 @@
 		var relayed = false
 		// The wait status of a foreign library's worker that the reaper ended because the thread that serves had ended, by that thread's end.
 		var serverStatus = noServerStatus
+		// How long until the thread that serves is looked at again without a signal (foreignServerLooked).
+		var serverPause = noServerPause
 		// What the child ended with, as its reap reads it.
 		var reapedStatus = 0 as Count
 		let atOnce = allocUncounted(linuxTimespecBytes)
@@ -608,7 +610,7 @@
 		let unreaped = allocUncounted(unreapedBytes)
 		var endedBefore = 0 as Count
 		while true 'serve'
-			if not relayed and childStatusRelayed(scratch, relay: relay, child: child, serverStatus: serverStatus) then relayed = true
+			if not relayed and childStatusRelayed(scratch, relay: relay, child: child, serverWatch: serverWatch, serverStatus: serverStatus) then relayed = true
 			if (released or reapAsked) and relayed and pinned != 0 'reap'
 				childShown(childReapedShown)
 				if not reaped(pinned, options: noWaitOptions, statusAddress: __Raw.addressOf(reapedStatus)) then panic("maxon-reaper: the run's child, which has ended, was not the reaper's to reap")
@@ -660,6 +662,10 @@
 					timeout = shortly
 				end 'unsaid'
 			end 'awaited'
+			if timeout == noTimeout and serverPause != noServerPause 'serverUnsettled'
+				__Raw.storeWord(sliced, offset: wordBytes, value: serverPause)
+				timeout = sliced
+			end 'serverUnsettled'
 			pollSet(polls, index: reaperPollChild, fd: watch)
 			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
 			if watch != unpolledFd then closeFd(watch)
@@ -668,10 +674,10 @@
 					_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false)
 					exitProcess(0)
 				end 'programEnded'
-				if pollAnswered(polls, index: reaperPollSignals) 'signalled'
-					drainSignals(signals, buffer: scratch)
-					if not relayed then foreignServerLooked(serverWatch, child: child, statusAddress: __Raw.addressOf(serverStatus))
-				end 'signalled'
+				let signalled = pollAnswered(polls, index: reaperPollSignals)
+				if signalled then drainSignals(signals, buffer: scratch)
+				if relayed then serverPause = noServerPause
+				if not relayed and (signalled or serverPause != noServerPause) then foreignServerLooked(serverWatch, child: child, statusAddress: __Raw.addressOf(serverStatus), pauseAddress: __Raw.addressOf(serverPause))
 				if pollAnswered(polls, index: reaperPollRelay) 'asked'
 					let asked = relayAsked(relay, buffer: scratch)
 					if asked == relayAskedReap then reapAsked = true
@@ -772,11 +778,11 @@
 
 	// childStatusRelayed relays STATUS where the child has ended, its status and usage read by waitid with WNOWAIT, which leaves it
 	// unreaped, and says whether it did.
-	function childStatusRelayed(record Count, relay Count, child Count, serverStatus Count) returns bool
+	function childStatusRelayed(record Count, relay Count, child Count, serverWatch Count, serverStatus Count) returns bool
 		let info = allocUncounted(linuxSiginfoBytes)
 		let ended = childEnded(child, info: info, options: linuxWaitNoWait, usage: fieldAt(record, offset: relayStatusRusageOffset))
 		if ended 'ended'
-			__Raw.storeWord(record, offset: 0, value: statusTold(statusPlanted(waitStatusOfSiginfo(info)), serverStatus: serverStatus))
+			__Raw.storeWord(record, offset: 0, value: statusTold(statusPlanted(waitStatusOfSiginfo(info)), serverStatus: serverStatus) or (serverStatusMark(serverWatch, child: child) if serverStatus == noServerStatus else 0))
 			relaySend(relay, record: record, length: relayStatusBytes)
 		end 'ended'
 		freeUncounted(info)

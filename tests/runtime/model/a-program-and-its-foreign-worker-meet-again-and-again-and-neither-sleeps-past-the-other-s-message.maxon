@@ -1,0 +1,49 @@
+// A program opens a foreign library's worker, a process of its own, has it call a function that stands for C again and again, and closes it. Each of
+// the two sleeps while the other has nothing for it, and the one that writes a message wakes the other only where that is owed. The program waits
+// by turns as a call without a deadline does and as one with a deadline does, whose deadline never comes here, since a wake that is lost
+// would else be a late answer alone. The search holds either side anywhere: a wake that is lost leaves both asleep.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3, steps 1796422, share 4
+//> 256 calls of C, each with its answer
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+
+let functionIndex = 0 as Count
+
+let meetings = 256 as Count
+
+// One meeting of so many is waited for as with a deadline.
+let timedOf = 2 as Count
+
+function main() returns ExitCode
+	let worker = foreignOpen()
+	done(worker, status: foreignLoad(worker, library: "libc.so.6"), step: "the load")
+	handKnown(worker, index: functionIndex, code: __Raw.codeAddress("twice"))
+	for number in 1 to meetings 'meetings'
+		let answer = answerOf(worker, given: number, timed: number mod timedOf == 0)
+		if answer != __Raw.wrappingAdd(number, right: number) then panic("C gave {answer} for {number}")
+	end 'meetings'
+	foreignClose(worker)
+	print("{meetings} calls of C, each with its answer\n")
+	return 0
+end 'main'
+
+// answerOf calls C with a word and gives what it answers.
+function answerOf(worker Count, given Count, timed bool) returns Count
+	done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of a call")
+	foreignWord(worker, at: foreignArgumentOffset(0), value: given)
+	foreignPostedPlain(worker, kind: foreignKindCallWord, index: functionIndex)
+	let view = wordAt(worker, offset: foreignView)
+	let number = foreignRequestWord(worker, offset: foreignRequestNumberOffset)
+	let wait = foreignAwaitedUntil(worker, view: view, number: number, deadline: eventNoDeadline) if timed else foreignAwaitedPlain(worker)
+	if wait != ForeignWait.replied then panic("the wait for an answer ended without one")
+	done(worker, status: foreignReplied(worker, kind: foreignKindCallWord), step: "the call")
+	return foreignResult(worker)
+end 'answerOf'
+
+// twice is the function that stands for C.
+function twice(call Count) returns Count
+	__Raw.standsForC()
+	return __Raw.wrappingAdd(handArgument(call, index: 0), right: handArgument(call, index: 0))
+end 'twice'

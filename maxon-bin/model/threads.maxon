@@ -169,6 +169,15 @@ end 'switchIn'
 // is in rt.moveStack, with the address of the pc of its system record while it is there and 0 otherwise; and the record of the green thread
 // that it left last whose code is over, with the address of the word of its context that names it until it lets go of it, and 0 then; and its
 // own mask of signals while a poll has put another in its place (Machine.ppollCall).
+// Leaving is how far the exit of the first thread of a process is where the others go on (do_exit of kernel/exit.c): it has been asked for with
+// a status (leavesWith), and has given up its locks and its memory; then the thread ends. Another reads it in /proc meanwhile. Each other thread leaves in one step,
+// since nothing here reads the directory of a thread that has begun to.
+enum Leaving
+	stays
+	asked
+	memoryReleased
+end 'Leaving'
+
 type ModelThread
 	var regs as Registers
 	var pc as Count
@@ -186,11 +195,19 @@ type ModelThread
 	var born as Count
 	var process as ProcessIndex
 	var locals as ThreadLocals
+	// borrowsContext is whether the thread has the thread pointer and the stack of the thread that made it, and uses neither.
+	var borrowsContext = false
 	var lastError as Count
 	var suspendCount as Count
 	var suspendAt as Count
 	var suspended as bool
 	var jobStopped = false
+	// exiting and signalled are the flags PF_EXITING and PF_SIGNALED of the task: its exit has begun, and it began as a signal ended the process, by
+	// this thread or another, or as another thread did (get_signal of kernel/signal.c).
+	var exiting = false
+	var signalled = false
+	var leaving = Leaving.stays
+	var leavesWith = 0 as Count
 	var raisedPriority as bool
 	var windowsReserve as StackSpan
 	var stackGuarantee as Count
@@ -292,6 +309,11 @@ type ModelThread
 		end 'state'
 	end 'waits'
 
+	// hasMemory is whether the thread has not given its memory up at its end (exit_mm of kernel/exit.c).
+	function hasMemory() returns bool
+		return self.live() and leaving != Leaving.memoryReleased
+	end 'hasMemory'
+
 	function live() returns bool
 		return match state 'state'
 			runnable or
@@ -308,6 +330,23 @@ type ModelThread
 			exited gives false
 		end 'state'
 	end 'waitsOnFutex'
+
+	function waitsOnLock(address Count) returns bool
+		return match state 'state'
+			blocked(wait) gives wait.on.isLockAt(address)
+			runnable or
+			exited gives false
+		end 'state'
+	end 'waitsOnLock'
+
+	// lockOf is the word of the lock that the thread waits for, where the thread at a place holds it.
+	function lockOf(holder ThreadIndex) returns Option with Count
+		return match state 'state'
+			blocked(wait) gives wait.on.lockOf(holder)
+			runnable or
+			exited gives Option.none
+		end 'state'
+	end 'lockOf'
 
 	// allPending is the signals pending for the thread, those of its timers among them.
 	function allPending() returns Count
@@ -680,10 +719,10 @@ extension Machine
 		end 'signalled'
 		let call = try SystemCall.fromRawValue(number) otherwise panic("model: a wait in the call {number}, which the table has no row of")
 		var begun = wait
-		let itself = itselfOf(call)
-		if itself.isSome() 'mayEnd'
-			if system.scheduler.spurious(call) then return itself
-			begun.selfEnd = self.selfEndOf(call, answer: itself.unwrap())
+		let own = begun.on.ownEnd()
+		if own.isSome() 'mayEnd'
+			if system.scheduler.spurious(call) then return own
+			begun.selfEnd = self.selfEndOf(call, answer: own.unwrap())
 		end 'mayEnd'
 		self.block(begun)
 		return Option.none
@@ -806,24 +845,28 @@ extension Machine
 		table.setItemAt(system.threads, at: at as Count, value: given)
 	end 'putThread'
 
-	// liveStackPointers are the stack pointers of the threads of the running process that have not ended, the running one's among them.
+	// liveStackPointers are the stack pointers of the threads of the running process that have not ended, the running one's among them,
+	// but for a thread that has its maker's.
 	function liveStackPointers() returns Words
 		var sps = Words.create(0)
 		for at in 0 upto system.threads.count() 'threads'
 			let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
-			if t.live() and t.process == processAt then sps.push(t.regs.sp())
+			if t.live() and not t.borrowsContext and t.process == processAt then sps.push(t.regs.sp())
 		end 'threads'
 		return sps
 	end 'liveStackPointers'
 
-	// A worker resumes in intrinsic code on the stack and TLS it is given. A process starts on a copy of the caller's IR frames.
+	// A worker resumes in intrinsic code on the stack and TLS it is given, and a watch of another thread's end (rt.threadEndWatch) on its maker's. A
+	// process starts on a copy of the caller's IR frames.
 	function cloneCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: backend.cloneFlagsArg)
 		if flags == linuxCloneChildFlags or flags == target.linuxSignalNumber("SIGCHLD") 'process'
 			if argumentAt(args, at: backend.cloneStackArg) != 0 then return gapOf(GapKind.processes, what: "clone of a process with a new stack")
 			return self.cloneProcess(flags == linuxCloneChildFlags)
 		end 'process'
-		if flags != linuxCloneWorkerFlags then return gapOf(GapKind.processes, what: "clone with the flags {flags:x}")
+		let watches = flags == linuxCloneWatchFlags
+		if flags != linuxCloneWorkerFlags and not watches then return gapOf(GapKind.processes, what: "clone with the flags {flags:x}")
+		if watches and argumentAt(args, at: backend.cloneStackArg) != 0 then return gapOf(GapKind.unmodelled, what: "clone with the flags {flags:x} and a stack")
 		let ofIr = match thread.running 'running'
 			irRunning gives true
 			routineRunning or
@@ -834,10 +877,15 @@ extension Machine
 		let index = placeOf(system.threads.count())
 		let tid = idOfThread(index)
 		var child = self.clonedThread(tid, pc: thread.pc)
-		child.regs.setSp(argumentAt(args, at: backend.cloneStackArg))
-		child.locals = ThreadLocals.atFs(argumentAt(args, at: backend.cloneTlsArg))
+		if watches 'borrows'
+			child.locals = thread.locals.clone()
+			child.borrowsContext = true
+		end 'borrows' else 'own'
+			child.regs.setSp(argumentAt(args, at: backend.cloneStackArg))
+			child.locals = ThreadLocals.atFs(argumentAt(args, at: backend.cloneTlsArg))
+		end 'own'
 		self.addThread(child, index: index)
-		system.tree.namesThread(process.id, thread: tid)
+		system.tree.namesThread(process.id, thread: tid, entry: Option.some(process.image))
 		return SyscallOutcome.returned(tid)
 	end 'cloneCall'
 
@@ -872,6 +920,8 @@ extension Machine
 		if operation == argumentAt(args, at: futexOperationArg) and not memory.viewsIn(argumentAt(args, at: futexAddressArg), length: futexWordBytes).isEmpty() then return gapOf(GapKind.unmodelled, what: "futex of a word that processes share")
 		if operation == linuxFutexWait then return self.futexWaitCall(args)
 		if operation == linuxFutexWake then return self.futexWakeCall(args)
+		if argumentAt(args, at: futexOperationArg) == linuxFutexLockPi then return self.futexLockPiCall(args)
+		if argumentAt(args, at: futexOperationArg) == linuxFutexTrylockPi then return self.futexTrylockPiCall(args)
 		return gapOf(GapKind.unmodelled, what: "futex of the operation {argumentAt(args, at: futexOperationArg)}")
 	end 'futexCall'
 
@@ -894,6 +944,82 @@ extension Machine
 		return SyscallOutcome.returned(woken)
 	end 'futexWakeCall'
 
+	// futexLockPiCall is futex(address, FUTEX_LOCK_PI, value, 0) of a lock that the thread named by the word holds, as Linux v6.12 has it
+	// (kernel/futex/pi.c, futex_lock_pi_atomic and attach_to_pi_owner): the word says that a thread waits, the call then fails with ESRCH where
+	// the holder is no thread or has let go of all its locks at its end, and else waits until it lets go. Before all that it fails with ENOMEM where the
+	// kernel has no memory for the state of a wait (refill_pi_state_cache), which it may lack at one call and have at the next.
+	function futexLockPiCall(mutates self, args Words) returns SyscallOutcome
+		let address = argumentAt(args, at: futexAddressArg)
+		if argumentAt(args, at: futexTimeoutArg) != 0 then return gapOf(GapKind.unmodelled, what: "FUTEX_LOCK_PI with a timeout")
+		if address mod futexWordBytes != 0 then return failure(linuxEinval)
+		for at in 0 upto system.threads.count() 'threads'
+			let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
+			if t.waitsOnLock(address) and self.sharesSpace(t.process) then return gapOf(GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that another thread waits for")
+		end 'threads'
+		if self.lacksLockState() then return failure(linuxEnomem)
+		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
+		let holder = word and lockHolderMask
+		if holder == 0 or holder == thread.tid then return gapOf(GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that {"no thread" if holder == 0 else "the caller"} holds")
+		try memory.storeWordAs(address, value: word or lockWaited, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
+		let owner = self.taskById(holder)
+		if not owner.isSome() or self.locksGone(owner.clone().unwrap()) then return failure(linuxEsrch)
+		return SyscallOutcome.blocked(Wait.make(WaitOn.lockPi(address, owner: owner.unwrap()), deadline: Deadline.none, restart: RestartRule.remade))
+	end 'futexLockPiCall'
+
+	// futexTrylockPiCall is futex(address, FUTEX_TRYLOCK_PI) of a lock that no thread holds, which the caller then does (futex_lock_pi_atomic): the word
+	// has its id, and the kernel keeps nothing of it.
+	function futexTrylockPiCall(mutates self, args Words) returns SyscallOutcome
+		let address = argumentAt(args, at: futexAddressArg)
+		if address mod futexWordBytes != 0 then return failure(linuxEinval)
+		if self.lacksLockState() then return failure(linuxEnomem)
+		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
+		if word != 0 then return gapOf(GapKind.unmodelled, what: "FUTEX_TRYLOCK_PI of a lock whose word is {word:x}")
+		try memory.storeWordAs(address, value: thread.tid, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'futexTrylockPiCall'
+
+	function lacksLockState(mutates self) returns bool
+		return system.scheduler.cutAt(1).isSome()
+	end 'lacksLockState'
+
+	// locksGone is whether the thread at a place is past the release of its locks at its end (FUTEX_STATE_DEAD). After that of an execve it
+	// takes and holds locks as before: at once in v6.12, whose futex_exec_release leaves FUTEX_STATE_OK, and in v7.3, which the seed draws as
+	// often, only once it has the new memory, up to which it counts as dead there ("futex/pi: Plug private futex exec() race":
+	// futex_exec_release of kernel/futex/core.c, and futex_exec_done, the last step of exec_mmap of fs/exec.c).
+	function locksGone(index ThreadIndex) returns bool
+		let t = threadAt(thread, slots: system.threads, current: current, index: index)
+		if not t.hasMemory() then return true
+		if system.execClosesFirst and self.taskProcess(t.process).execReleased() then return true
+		return match table.itemAt(system.children, at: t.process as Count).step 'step'
+			memoryReleased or
+			filesClosed gives true
+			running or
+			stopping gives false
+		end 'step'
+	end 'locksGone'
+
+	// locksLetGo has each thread that waits for a lock of the running thread's take it. The holder writes nothing (exit_pi_state_list of
+	// kernel/futex/pi.c): the word becomes the waiter's own, marked as of a holder that died, by the waiter as it goes on (fixup_pi_state_owner).
+	// The kernel comes here before it gives the thread's memory up, at its end and at an execve alike (exit_mm_release and exec_mm_release of
+	// kernel/fork.c), so before a vfork's parent goes on.
+	function locksLetGo(mutates self)
+		let from = processAt
+		for at in 0 upto system.threads.count() 'threads'
+			let index = placeOf(at)
+			let address = threadAt(thread, slots: system.threads, current: current, index: index).lockOf(current)
+			if not address.isSome() then continue 'threads'
+			memory.races.wakes(index)
+			var waiter = self.takeThread(index)
+			self.entersProcess(waiter.process)
+			let acting = memory.races.actsAs(index, from: waiter.callPlace)
+			try memory.storeWordAs(address.unwrap(), value: waiter.tid or lockWaited or lockHolderDied, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise panic("model: a lock whose word its waiter has unmapped")
+			memory.races.actsAgain(acting)
+			self.entersProcess(from)
+			_ = waiter.woken(0)
+			self.putThread(index, given: waiter)
+		end 'threads'
+	end 'locksLetGo'
+
 	// schedYieldCall is sched_yield(): the scheduler is told, which a fair one runs the others first after, and the thread's turn
 	// ends, since it gives up the processor.
 	function schedYieldCall(mutates self, args Words) returns SyscallOutcome
@@ -904,12 +1030,13 @@ extension Machine
 
 	// exitCall is exit(code): the calling thread ends, and the process with it, with the code, where it is the last.
 	function exitCall(mutates self, args Words) returns SyscallOutcome
-		if current == process.main 'leader'
-			let status = (argumentAt(args, at: 0) and exitStatusMask) shl waitExitShift
-			(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing leader")).leaderStatus = status
-		end 'leader'
-		if othersLive(thread, slots: system.threads, current: current) then return SyscallOutcome.threadEnded
-		return self.exitGroupCall(args)
+		if not othersStay(thread, slots: system.threads, current: current) then return self.exitGroupCall(args)
+		thread.exiting = true
+		if current == process.main 'first'
+			thread.leaving = Leaving.asked
+			thread.leavesWith = (argumentAt(args, at: 0) and exitStatusMask) shl waitExitShift
+		end 'first'
+		return SyscallOutcome.threadEnded
 	end 'exitCall'
 
 	// gettidCall is gettid().
@@ -1138,6 +1265,14 @@ function boundedNice(asked Count) returns ir.Word
 	return nice
 end 'boundedNice'
 
+// The word of a lock that FUTEX_LOCK_PI takes: its holder's thread id, whether a thread waits for it, and whether its holder died with it
+// (include/uapi/linux/futex.h).
+let lockHolderMask = 0x3FFFFFFF as Count
+
+let lockHolderDied = 0x40000000 as Count
+
+let lockWaited = 0x80000000 as Count
+
 // SignalSent is what tgkill does with a signal: refuses it with an errno, answers that the thread is there (signal 0), or sends
 // it to the thread at a place.
 union SignalSent
@@ -1184,6 +1319,15 @@ function liveThreadOf(running ModelThread, slots ThreadSlots, current ThreadInde
 	end 'threads'
 	return Option.none
 end 'liveThreadOf'
+
+// othersStay is whether a thread of the running one's process but itself has neither ended nor begun its exit. The last to begin it ends the process with
+// its own code (synchronize_group_exit of kernel/exit.c).
+function othersStay(running ModelThread, slots ThreadSlots, current ThreadIndex) returns bool
+	for index in liveInProcess(running, slots: slots, current: current) 'threads'
+		if index != current and not threadAt(running, slots: slots, current: current, index: index).exiting then return true
+	end 'threads'
+	return false
+end 'othersStay'
 
 // othersLive is whether a thread of the running one's process but itself has not ended.
 function othersLive(running ModelThread, slots ThreadSlots, current ThreadIndex) returns bool

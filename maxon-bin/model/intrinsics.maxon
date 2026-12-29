@@ -31,7 +31,7 @@ function runIntrinsic(mutates m Machine, lowered opt.LoweredLists, symbol String
 		return
 	end 'thread'
 	if symbol == ir.rtSymbol(ir.Rt.rtThreadEndWatch) 'watch'
-		m.gap(GapKind.processes, what: "rt.threadEndWatch, a thread that waits for the end of another process's")
+		threadEndWatch(m, step: step, start: start)
 		return
 	end 'watch'
 	if symbol == ir.rtSymbol(ir.Rt.rtGreenStart) 'green'
@@ -259,6 +259,7 @@ end 'ownStack'
 // of the return from a signal's handler, and a thread's exit, before which another thread may take its stack.
 function switchPointOf(symbol String, step Count) returns Option with SwitchPoint
 	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) and step == threadGone then return Option.some(SwitchPoint.syscall(linuxSysExit))
+	if symbol == ir.rtSymbol(ir.Rt.rtThreadEndWatch) then return watchPointOf(step)
 	if step != stubStart then return Option.none
 	if symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.some(SwitchPoint.stackSwitch)
 	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) then return Option.some(SwitchPoint.threadStart)
@@ -291,12 +292,7 @@ function threadStart(mutates m Machine, step Count, start Count)
 		table.setItemAt(args, at: backend.cloneFlagsArg, value: linuxCloneWorkerFlags)
 		table.setItemAt(args, at: backend.cloneStackArg, value: stack)
 		table.setItemAt(args, at: backend.cloneTlsArg, value: ir.wrapAdd(top, b: threadPointerOffset))
-		m.thread.pc = ir.wrapAdd(start, b: threadChildStep)
-		match consumes m.syscall(linuxSysClone, args: args) 'made'
-			some(tid) then m.thread.regs.setWord(resultNumber(false), value: tid)
-			none then return
-		end 'made'
-		m.returnFrom()
+		threadMade(m, args: args, child: ir.wrapAdd(start, b: threadChildStep))
 		return
 	end 'start'
 	if step == threadChildStep 'child'
@@ -321,6 +317,87 @@ function threadStart(mutates m Machine, step Count, start Count)
 	end 'exit'
 	m.gap(GapKind.unmodelled, what: "a jump into rt.threadStart past its steps")
 end 'threadStart'
+
+// threadMade clones a thread that goes on at child, and returns to the caller with the kernel's answer.
+function threadMade(mutates m Machine, args Words, child Count)
+	m.thread.pc = child
+	match consumes m.syscall(linuxSysClone, args: args) 'made'
+		some(tid) then m.thread.regs.setWord(resultNumber(false), value: tid)
+		none then return
+	end 'made'
+	m.returnFrom()
+end 'threadMade'
+
+// The steps of rt.threadEndWatch: its start, where it makes the thread; the thread's asking for the lock, the call, what it makes of the answer,
+// and the calls that send the signal and end it.
+let watchAsks = 1 as Count
+
+let watchLocks = 2 as Count
+
+let watchAnswered = 3 as Count
+
+let watchKills = 4 as Count
+
+let watchExits = 5 as Count
+
+let watchStepBytes = 1 as Count
+
+// The registers in which the watch has the address of its word and the signal, which no system call changes.
+let watchWord = target.X64Register.r9.rawValue as Count
+
+let watchSignal = target.X64Register.r8.rawValue as Count
+
+function watchPointOf(step Count) returns Option with SwitchPoint
+	if step == stubStart then return Option.some(SwitchPoint.threadStart)
+	if step == watchLocks then return Option.some(SwitchPoint.syscall(linuxSysFutex))
+	if step == watchKills then return Option.some(SwitchPoint.syscall(linuxSysKill))
+	if step == watchExits then return Option.some(SwitchPoint.syscall(linuxSysExit))
+	return Option.none
+end 'watchPointOf'
+
+// threadEndWatch is rt.threadEndWatch (emitLinuxThreadEndWatch). Its thread keeps all that it has in registers, so it takes a signal at any step.
+function threadEndWatch(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		m.thread.regs.setWord(watchWord, value: m.thread.regs.word(argNumber(0)))
+		m.thread.regs.setWord(watchSignal, value: m.thread.regs.word(argNumber(1)))
+		threadMade(m, args: [linuxCloneWatchFlags, 0] as Words, child: ir.wrapAdd(start, b: watchAsks))
+		return
+	end 'start'
+	if m.signalTaken(watchStepBytes) then return
+	if step == watchAsks 'asks'
+		for (at, word) in ([m.thread.regs.word(watchWord), linuxFutexLockPi, 0, 0] as Words).enumerated() 'registers'
+			m.thread.regs.setWord(syscallArg(at as Count), value: word)
+		end 'registers'
+		m.thread.pc = ir.wrapAdd(start, b: watchLocks)
+		return
+	end 'asks'
+	if step == watchLocks 'locks'
+		m.callStep(linuxSysFutex, bytes: watchStepBytes)
+		return
+	end 'locks'
+	if step == watchAnswered 'answered'
+		let answer = m.thread.regs.word(syscallResult())
+		if answer == errnoWord(linuxEintr) 'again'
+			m.thread.pc = ir.wrapAdd(start, b: watchAsks)
+			return
+		end 'again'
+		m.storeAs(wordsPast(m.thread.regs.word(watchWord), words: 1), value: m.thread.regs.word(watchSignal), width: ir.RawWidth.width64, how: AccessClass.release)
+		m.thread.pc = ir.wrapAdd(start, b: watchKills)
+		return
+	end 'answered'
+	if step == watchKills 'kills'
+		let own = m.syscall(linuxSysGetpid, args: Words.create(0))
+		if not own.isSome() then return
+		let sent = m.syscall(linuxSysKill, args: [own.unwrap(), m.thread.regs.word(watchSignal)] as Words)
+		if sent.isSome() then m.thread.pc = ir.wrapAdd(start, b: watchExits)
+		return
+	end 'kills'
+	if step == watchExits 'exits'
+		_ = m.syscall(linuxSysExit, args: [backend.workerExitCode as Count] as Words)
+		return
+	end 'exits'
+	m.gap(GapKind.unmodelled, what: "a jump into rt.threadEndWatch past its steps")
+end 'threadEndWatch'
 
 // The steps of a door to the worker's stack, rt.onWorkerStack or rt.hostCall: its start, and the return of the function it calls.
 export let doorFunctionReturned = 1 as Count

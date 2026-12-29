@@ -41,6 +41,8 @@ type LibcState
 	var textAt as Count
 	var environment = 0 as Count
 	var failure = Option.none as Option with LoaderFailure
+	// told is whether dlerror has given the text of the last failure, which the next call of the loader's frees.
+	var told = false
 
 	static function make(errnoAt Count, textAt Count) returns LibcState
 		return LibcState{errnoAt: errnoAt, textAt: textAt}
@@ -153,18 +155,32 @@ extension Machine
 		return thread.regs.word(hostArg(index))
 	end 'cArgument'
 
+	// cReturns returns from a function that did what it was asked. It may have set errno all the same, but never to 0 (POSIX.1-2024, errno).
 	function cReturns(mutates self, value Count)
+		self.errnoChanges()
+		self.cReturnsKeeping(value)
+	end 'cReturns'
+
+	function errnoChanges(mutates self)
+		self.setErrno(ir.wrapAdd(system.foreignRandom.uint64() mod largestErrno, b: 1))
+	end 'errnoChanges'
+
+	// cReturnsKeeping returns with errno as it stands: from a function that failed, or that keeps it.
+	function cReturnsKeeping(mutates self, value Count)
 		if self.halted() then return
 		self.returnFrom()
 		self.cDestroys()
 		thread.regs.setWord(handlerResult(), value: value)
-	end 'cReturns'
+	end 'cReturnsKeeping'
 
 	// cReturnsInt returns an int, whose upper half in the register has any bits.
 	function cReturnsInt(mutates self, value Count)
-		let upper = system.foreignRandom.uint64() and not intArgumentMask
-		self.cReturns((value and intArgumentMask) or upper)
+		self.cReturns(self.cIntResult(value))
 	end 'cReturnsInt'
+
+	function cIntResult(mutates self, value Count) returns Count
+		return (value and intArgumentMask) or (system.foreignRandom.uint64() and not intArgumentMask)
+	end 'cIntResult'
 
 	// cDestroys leaves other words wherever a function of C's need keep nothing for the code that it goes on in.
 	function cDestroys(mutates self)
@@ -184,7 +200,7 @@ extension Machine
 
 	function cFails(mutates self, errno Count, result Count)
 		self.setErrno(errno)
-		self.cReturns(result)
+		self.cReturnsKeeping(result)
 	end 'cFails'
 
 	function setErrno(mutates self, errno Count)
@@ -201,8 +217,7 @@ extension Machine
 	// cAnswers returns what a system call answered as C does: -1 for an error, whose number is in errno.
 	function cAnswers(mutates self, answer Count)
 		if isErrno(answer) 'failed'
-			self.setErrno(ir.wrapSub(0, b: answer))
-			self.cReturnsInt(cErrorResult)
+			self.cFails(ir.wrapSub(0, b: answer), result: self.cIntResult(cErrorResult))
 			return
 		end 'failed'
 		self.cReturnsInt(answer)
@@ -302,7 +317,7 @@ extension Machine
 	end 'cExits'
 
 	function cErrnoLocation(mutates self)
-		self.cReturns(self.libcState().errnoAt)
+		self.cReturnsKeeping(self.libcState().errnoAt)
 	end 'cErrnoLocation'
 
 	function cDlopen(mutates self)
@@ -357,8 +372,15 @@ extension Machine
 		self.cReturns(0)
 	end 'cDlsym'
 
+	// loaderAnswered notes how a call of the loader ended, which frees the text that dlerror gave before it (_dlerror_run and dlerror of dlfcn/dlerror.c).
 	function loaderAnswered(mutates self, consumes failure Option with LoaderFailure)
 		var state = self.libcState()
+		if state.told 'freed'
+			for at in 0 upto loaderTextBytes / bytesPerWord 'words'
+				self.storeWord(wordsPast(state.textAt, words: at), value: system.foreignRandom.uint64())
+			end 'words'
+			state.told = false
+		end 'freed'
 		state.failure = failure
 		process.libc = Option.some(state)
 	end 'loaderAnswered'
@@ -366,6 +388,7 @@ extension Machine
 	function cDlerror(mutates self)
 		let state = self.libcState()
 		if not state.failure.isSome() 'none'
+			self.loaderAnswered(Option.none)
 			self.cReturns(0)
 			return
 		end 'none'
@@ -388,7 +411,10 @@ extension Machine
 			return
 		end 'unwritten'
 		self.loaderAnswered(Option.none)
-		self.cReturns(state.textAt)
+		var told = self.libcState()
+		told.told = true
+		process.libc = Option.some(told)
+		self.cReturnsKeeping(state.textAt)
 	end 'cDlerror'
 
 	// cSignal is signal(signal, handler) with BSD's rules.
@@ -457,6 +483,7 @@ extension Machine
 		return Option.none
 	end 'noBlock'
 
+	// cFree is free(block), which keeps errno (POSIX.1-2024, free).
 	function cFree(mutates self)
 		let block = self.cArgument(0)
 		if block != 0 'block'
@@ -472,7 +499,7 @@ extension Machine
 			end 'other'
 			_ = self.cSystem([start, length] as Words)
 		end 'block'
-		self.cReturns(0)
+		self.cReturnsKeeping(0)
 	end 'cFree'
 
 	function cAbs(mutates self)
@@ -669,6 +696,7 @@ extension Machine
 
 	function cFabs(mutates self)
 		let value = thread.regs.of(backend.stubFloatArg(ast.TargetSystem.linux, number: 0))
+		self.errnoChanges()
 		self.returnFrom()
 		self.cDestroys()
 		thread.regs.set(backend.stubResultFloat(ast.TargetSystem.linux, number: 0), value: value and not signBit)

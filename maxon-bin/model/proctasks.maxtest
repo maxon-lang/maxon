@@ -167,3 +167,71 @@ test 'a parent reads a forked child s private argv and keeps its own address spa
 	Expect.equal(m.processAt, expected: firstProcess)
 	Expect.equal(storedText(m, address: scratch, count: args.byteLength()), expected: "other\0")
 end 'a parent reads a forked child s private argv and keeps its own address space'
+
+let statStateField = 2 as Count
+
+let statFlagsField = 8 as Count
+
+let statSizeField = 22 as Count
+
+let statCodeField = 51 as Count
+
+// expectTask holds the fields of a stat that tell of an exit to be these: the state, the flags, whether it has memory, and the code.
+function expectTask(mutates m Machine, path String, state String, flags Count, hasMemory bool, code Count) throws TestFailure
+	let fields = readWhole(m, path: path, step: listRoom).trim().split(" ")
+	let size = table.itemAt(fields, at: statSizeField)
+	try Expect.equal("{table.itemAt(fields, at: statStateField)} {table.itemAt(fields, at: statFlagsField)} {size != "0"} {table.itemAt(fields, at: statCodeField)}", expected: "{state} {flags} {hasMemory} {code}", message: path)
+end 'expectTask'
+
+// leavingChild is a rig whose child has a second thread, and whose first has asked for its end alone with the code 3. The main thread runs.
+function leavingChild() returns Machine
+	var m = newRig()
+	let id = signalChild(m)
+	let index = m.childById(id).unwrap()
+	m.addThread(runner(idOfThread(other)), index: other, owner: Option.some(index))
+	m.system.tree.namesThread(idOfThread(worker), thread: idOfThread(other))
+	m.switchTo(worker)
+	match m.outcomeOfCall(linuxSysExit, args: [3] as Words) 'outcome'
+		threadEnded then m.leavesAlone()
+		default panic("an exit beside another thread ended the process")
+	end 'outcome'
+	m.switchTo(mainThread)
+	return m
+end 'leavingChild'
+
+function leavesFurther(mutates m Machine)
+	m.switchTo(worker)
+	m.thread.resume = Resume.decided
+	m.leaveStep()
+	m.switchTo(mainThread)
+end 'leavesFurther'
+
+test 'the exit of the first thread alone is seen in its steps, and its code by its own task alone'
+	var m = leavingChild()
+	let whole = "/proc/{idOfThread(worker)}/stat"
+	let own = "/proc/{idOfThread(worker)}/task/{idOfThread(worker)}/stat"
+	let code = (3 as Count) shl waitExitShift
+	let begun = pfForkNoExec or pfExiting
+	try expectTask(m, path: own, state: "R", flags: begun, hasMemory: true, code: 0)
+	Expect.isFalse(m.locksGone(worker))
+	leavesFurther(m)
+	try expectTask(m, path: own, state: "R", flags: begun, hasMemory: false, code: code)
+	Expect.isTrue(m.locksGone(worker))
+	leavesFurther(m)
+	try expectTask(m, path: own, state: "Z", flags: begun, hasMemory: false, code: code)
+	try expectTask(m, path: whole, state: "Z", flags: begun, hasMemory: false, code: code)
+end 'the exit of the first thread alone is seen in its steps, and its code by its own task alone'
+
+test 'a thread that a signal ended has the flag that says so, and one that ended by its own call has not'
+	var m = leavingChild()
+	leavesFurther(m)
+	leavesFurther(m)
+	m.switchTo(other)
+	m.memory.users = 2
+	m.signalled(target.linuxSignalNumber("SIGKILL"))
+	m.thread.resume = Resume.decided
+	m.exitStep(ExitStep.stopping)
+	Expect.isTrue(m.thread.exiting and m.thread.signalled)
+	m.switchTo(mainThread)
+	try expectTask(m, path: "/proc/{idOfThread(worker)}/task/{idOfThread(worker)}/stat", state: "Z", flags: pfForkNoExec or pfExiting, hasMemory: false, code: (3 as Count) shl waitExitShift)
+end 'a thread that a signal ended has the flag that says so, and one that ended by its own call has not'

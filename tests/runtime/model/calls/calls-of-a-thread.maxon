@@ -34,6 +34,7 @@
 //> futex: a wait with a deadline that a handler with SA_RESTART broke off: 1 handler, EINTR
 //> futex: a wait with a deadline that a handler without SA_RESTART broke off: 1 handler, EINTR
 //> futex: a wait that an ignored signal was sent to goes on to its deadline: ETIMEDOUT, after the time asked: true
+//> futex: a lock that no thread holds, by FUTEX_TRYLOCK_PI: 0, and its word is the id of the thread: true
 // with: runtime/modelcalls
 // with: runtime/looks
 // with: runtime/machinemodel
@@ -120,6 +121,7 @@ function main() returns ExitCode
 	handleOnThreads(linuxSigusr1, restarts: false)
 	broken("with a deadline that a handler without SA_RESTART", nanos: longNanos, made: false)
 	leftAlone()
+	freeLock()
 	return 0
 end 'main'
 
@@ -396,3 +398,15 @@ function leftAlone()
 	free(record)
 	free(word)
 end 'leftAlone'
+
+function freeLock()
+	let word = alloc(wordBytes)
+	__Raw.storeWord(word, offset: 0, value: 0)
+	var taken = futex(word, operation: linuxFutexTrylockPi, value: 0, deadline: 0)
+	// The system may lack the memory at one call and have it at the next.
+	while failed(taken) and errnoOf(taken) == linuxEnomem 'again'
+		taken = futex(word, operation: linuxFutexTrylockPi, value: 0, deadline: 0)
+	end 'again'
+	print("futex: a lock that no thread holds, by FUTEX_TRYLOCK_PI: {answerName(taken)}, and its word is the id of the thread: {__Raw.loadWord(word, offset: 0) == __Raw.syscall0(linuxSysGettid)}\n")
+	free(word)
+end 'freeLock'

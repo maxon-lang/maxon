@@ -490,8 +490,8 @@ let wayArea = 32 as Count
 
 let wayStack = 48 as Count
 
-// workerOfTest is the image of a Linux worker and of a function that takes so much and says notes.
-function workerOfTest(area Count, stack Count, notes SectionNotes) returns CodeUnit
+// workerOfTest is the image of a Linux worker and of a function that takes so much, says notes and names the functions given.
+function workerOfTest(area Count, stack Count, notes SectionNotes, named StringArray = StringArray.create(0)) returns CodeUnit
 	var u = CodeUnit.new()
 	addSection(u, symbol: roleEntry, stack: 0, returns: true, calls: [foreignRoleSymbol.clone(), standIn])
 	addSection(u, symbol: foreignRoleSymbol, stack: 0, returns: true, calls: [foreignRoleMainSymbol.clone()])
@@ -503,7 +503,7 @@ function workerOfTest(area Count, stack Count, notes SectionNotes) returns CodeU
 	u.noteSection(SectionNote.callsRegister)
 	addSection(u, symbol: workerAside, stack: 100 * wayStack, returns: true, calls: StringArray.create(0))
 	u.setSectionArea(100 * wayArea)
-	addSection(u, symbol: standIn, stack: stack, returns: true, calls: StringArray.create(0))
+	addSection(u, symbol: standIn, stack: stack, returns: true, calls: named)
 	u.setSectionArea(area)
 	for note in notes 'notes'
 		u.noteSection(note)
@@ -536,6 +536,16 @@ test 'a function that stands for C has what the worker leaves of its areas and o
 	expectWorker(0, stack: stack + 16, notes: marked, expected: "a function that stands for C takes {stack + 16} bytes of stack from {standIn}, past the {stack} that it has", label: "16 bytes of stack more")
 	expectWorker(areas + 16, stack: stack + 16, notes: SectionNotes.create(0), expected: "", label: "a function that does not say it")
 end 'a function that stands for C has what the worker leaves of its areas and of its stack where it calls a stub, and no more'
+
+test 'a function that stands for C may start the thread that waits for the end of another, which is held to what a worker has'
+	for reads in [false, true] 'routines'
+		let routine = ir.rtSymbol(ir.Rt.rtThreadEndWatch).clone()
+		var u = workerOfTest(0, stack: 0, notes: [SectionNote.standsForC, SectionNote.callsRegister] as SectionNotes, named: [routine.clone()])
+		addSection(u, symbol: routine, stack: 0, returns: true, calls: StringArray.create(0))
+		if reads then u.noteSection(SectionNote.readsContext)
+		table.assertEqStr(workerProblems(u), expected: "a function that stands for C reaches the thread context: {standIn} -> {routine}" if reads else "", label: "reads {reads}")
+	end 'routines'
+end 'a function that stands for C may start the thread that waits for the end of another, which is held to what a worker has'
 
 test 'a function that stands for C is refused a read of the context by a link for Linux, whose worker alone has none'
 	let reading = [SectionNote.standsForC, SectionNote.readsContext] as SectionNotes

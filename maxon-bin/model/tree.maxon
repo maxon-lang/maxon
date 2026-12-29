@@ -22,6 +22,9 @@ let workingName = "run"
 
 let workingPath = "/maxon/run"
 
+// The link of a process and of a thread to the file that it runs.
+let imageName = "exe"
+
 let processesName = "proc"
 
 // The programs of the system, whose bytes a run may not ask for.
@@ -545,26 +548,40 @@ type Tree
 	// namesProcess gives /proc the directory of a process, with that of its main thread.
 	function namesProcess(mutates self, process Count)
 		let own = self.directoryIn(self.entryAt("/{processesName}"), name: "{process}", permissions: listedMode, owner: modelUserId, listing: Listing.ofProcess)
-		self.namesTaskFiles(own, tid: process, whole: true)
-		_ = self.madeIn(own, name: "exe", body: NodeBody.image(process, entry: Option.none, ended: false), permissions: everyonesMode, owner: modelUserId, now: realtimeEpochNanos)
+		self.namesTaskFiles(own, tid: process, whole: true, image: NodeBody.image(process, entry: Option.none, ended: false))
 		_ = self.directoryIn(own, name: "task", permissions: listedMode, owner: modelUserId, listing: Listing.ofThreads)
 		_ = self.directoryIn(own, name: "fd", permissions: ownListedMode, owner: modelUserId, listing: Listing.ofDescriptors)
 		self.namesThread(process, thread: process)
 		self.namesGroupLists(own)
 	end 'namesProcess'
 
-	function namesThread(mutates self, process Count, thread Count)
+	// namesThread gives a process the directory of a thread, whose image is an entry, none where that is not known yet (setsImage).
+	function namesThread(mutates self, process Count, thread Count, entry Option with EntryIndex = Option.none)
 		let at = self.directoryIn(self.entryAt("/{processesName}/{process}/task"), name: "{thread}", permissions: listedMode, owner: modelUserId, listing: Listing.ofThread)
-		self.namesTaskFiles(at, tid: thread, whole: false)
+		self.namesTaskFiles(at, tid: thread, whole: false, image: NodeBody.image(process, entry: entry.clone(), ended: false))
 	end 'namesThread'
 
-	function setsImage(mutates self, process Count, consumes entry Option with EntryIndex)
-		let link = self.entryAt("/{processesName}/{process}/exe")
-		let ended = not entry.isSome()
-		self.bodied(self.entry(link).node, body: NodeBody.image(process, entry: entry, ended: ended))
+	// setsImage has a process and each of its threads run an image, none where its memory is gone.
+	function setsImage(mutates self, process Count, entry Option with EntryIndex)
+		self.setsImageOf("/{processesName}/{process}", process: process, entry: entry)
+		for at in self.directory(self.entryAt("/{processesName}/{process}/task")).names.clone() 'threads'
+			self.setsImageOf("/{processesName}/{process}/task/{self.entry(at).name}", process: process, entry: entry)
+		end 'threads'
 	end 'setsImage'
 
-	function namesTaskFiles(mutates self, at EntryIndex, tid Count, whole bool)
+	// leaderLeavesImage is that the first thread of a process has given up its memory, by which /proc shows the image of the process too (proc_exe_link of
+	// fs/proc/base.c).
+	function leaderLeavesImage(mutates self, process Count)
+		self.setsImageOf("/{processesName}/{process}", process: process, entry: Option.none)
+		self.setsImageOf("/{processesName}/{process}/task/{process}", process: process, entry: Option.none)
+	end 'leaderLeavesImage'
+
+	function setsImageOf(mutates self, directory String, process Count, entry Option with EntryIndex)
+		self.bodied(self.entry(self.entryAt("{directory}/{imageName}")).node, body: NodeBody.image(process, entry: entry.clone(), ended: not entry.isSome()))
+	end 'setsImageOf'
+
+	function namesTaskFiles(mutates self, at EntryIndex, tid Count, whole bool, consumes image NodeBody)
+		_ = self.madeIn(at, name: imageName, body: image, permissions: everyonesMode, owner: modelUserId, now: realtimeEpochNanos)
 		for file in OwnFile.allCases 'files'
 			if file == OwnFile.children and whole then continue 'files'
 			if file.localView() and not whole then continue 'files'

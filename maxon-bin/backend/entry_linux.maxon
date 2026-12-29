@@ -342,9 +342,10 @@ end 'emitLinuxThreadStart'
 
 // emitLinuxThreadEndWatch writes the routine that starts a watch of the end of a thread (rt.threadEndWatch), which takes the address of the
 // word and the signal. The new thread has the stack and the thread pointer of its maker, and uses neither: what it was given stays in registers
-// that no system call changes, and it takes no signal. EINTR and EAGAIN, which comes while the other thread is in the middle of its end,
-// ask for the call again. Any other answer than the lock says that the thread had ended already, or that the kernel has no such lock,
-// which is for the taker of the signal to tell: it finds the signal's number in the word after the first. Go has no counterpart: it waits for no
+// that no system call changes, and it takes no signal. EINTR asks for the call again. With any other answer the watch is over, and one that is not the
+// lock may leave the other thread alive, as ENOMEM does, the kernel's lack of memory for the wait at that moment (refill_pi_state_cache of
+// kernel/futex/pi.c): the taker of the signal looks what became of that thread (foreignServerLooked) and starts another watch. It finds the signal's number in the word after the first, stored by release, which any store of x64
+// is, since the taker looks at it at other times too. Go has no counterpart: it waits for no
 // thread of another process.
 function emitLinuxThreadEndWatch(mutates u CodeUnit)
 	let watch = u.asm.newLabel()
@@ -361,8 +362,6 @@ function emitLinuxThreadEndWatch(mutates u CodeUnit)
 	u.asm.movImm(x64LinuxSyscallArg(3), imm: noWatchTimeout)
 	stubSyscall(u, number: linuxSysFutex)
 	u.asm.cmpImm(rax, imm: -linuxEintr)
-	u.asm.jcc(MCond.equal, label: watch)
-	u.asm.cmpImm(rax, imm: -linuxEagain)
 	u.asm.jcc(MCond.equal, label: watch)
 	u.asm.store(word, disp: watchEndedOffset, src: signal)
 	stubSyscall(u, number: linuxSysGetpid)

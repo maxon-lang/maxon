@@ -19,7 +19,7 @@ end 'CallTable'
 
 let systemCallPrefix = "linuxSys"
 
-let rowShape = tsv.Shape.of(9)
+let rowShape = tsv.Shape.of(8)
 
 let callColumn = 0 as Count
 
@@ -27,28 +27,21 @@ let partColumn = 1 as Count
 
 let breaksColumn = 2 as Count
 
-let itselfColumn = 3 as Count
+let shortColumn = 3 as Count
 
-let shortColumn = 4 as Count
+let emptiesColumn = 4 as Count
 
-let emptiesColumn = 5 as Count
+let asksColumn = 5 as Count
 
-let asksColumn = 6 as Count
+let heldColumn = 6 as Count
 
-let heldColumn = 7 as Count
+let sourceColumn = 7 as Count
 
-let sourceColumn = 8 as Count
-
-// The words of the columns `breaks`, `itself` and `short`, and, at the place of each, what the generated code writes for it: a
-// member of the model's Breaks, what the call answers with nothing having ended its wait, and which way a transfer of it goes that may be
-// short.
+// The words of the columns `breaks` and `short`, and, at the place of each, what the generated code writes for it: a member of the model's
+// Breaks, and which way a transfer of the call goes that may be short.
 let breaksCells = ["-", "action", "timed", "unhandled", "always"]
 
 let breaksCodes = ["Breaks.noWait", "Breaks.action", "Breaks.timed", "Breaks.unhandled", "Breaks.always"]
-
-let itselfCells = ["-", "0", "EINTR", "EAGAIN"]
-
-let itselfCodes = ["Option.none", "Option.some(0)", "Option.some(errnoWord(linuxEintr))", "Option.some(errnoWord(linuxEagain))"]
 
 let shortCells = ["-", "reads", "writes"]
 
@@ -100,14 +93,13 @@ type CallRow
 	var call as String
 	var part as Part
 	var breaks as String
-	var itself as String
 	var short as String
 	var emptying as String
 	var asks as String
 	var held as Option with String
 
-	static function make(consumes call String, part Part, consumes breaks String, consumes itself String, consumes short String, consumes emptying String, consumes asks String, consumes held Option with String) returns CallRow
-		return CallRow{call: call, part: part, breaks: breaks, itself: itself, short: short, emptying: emptying, asks: asks, held: held}
+	static function make(consumes call String, part Part, consumes breaks String, consumes short String, consumes emptying String, consumes asks String, consumes held Option with String) returns CallRow
+		return CallRow{call: call, part: part, breaks: breaks, short: short, emptying: emptying, asks: asks, held: held}
 	end 'make'
 end 'CallRow'
 
@@ -131,7 +123,6 @@ union RowError implements Error
 	unnamed(line Count, call String)
 	unlisted(call String)
 	unsourced(line Count, call String)
-	unwaited(line Count, call String)
 	unknownConstant(line Count, name String)
 	unheld(line Count, call String)
 	heldGap(line Count, call String)
@@ -146,8 +137,7 @@ union RowError implements Error
 			twice(line, call) gives "{tablePath}:{line}: {call} has two rows"
 			unnamed(line, call) gives "{tablePath}:{line}: {abiPath} has no row {prefix}{call}"
 			unlisted(call) gives "{tablePath}: no row for {call}, whose {subject} {abiPath} names {prefix}{call}"
-			unsourced(line, call) gives "{tablePath}:{line}: {call} says what it does by itself or how short it is, and names no source of that"
-			unwaited(line, call) gives "{tablePath}:{line}: {call} says what a wait of it answers by itself, and {tsv.noneCell} in breaks says that it does not wait"
+			unsourced(line, call) gives "{tablePath}:{line}: {call} says how short it is, and names no source of that"
 			unknownConstant(line, name) gives "{tablePath}:{line}: {abiPath} has no constant {name}"
 			unheld(line, call) gives "{tablePath}:{line}: {call} is answered and names no case that holds it"
 			heldGap(line, call) gives "{tablePath}:{line}: {call} is not answered, so no case holds it: write {tsv.noneCell} in held"
@@ -241,7 +231,7 @@ function parsedRow(row tsv.Row, kind CallTable, constants StringArray) returns C
 		throw RowError.cell(error)
 	end 'part'
 	if kind == CallTable.imports 'windows'
-		for at in [breaksColumn, itselfColumn, shortColumn, asksColumn] as Array with Count 'columns'
+		for at in [breaksColumn, shortColumn, asksColumn] as Array with Count 'columns'
 			if row.column(at) != tsv.noneCell then throw RowError.cell(row.notWord(at, words: [tsv.noneCell]))
 		end 'columns'
 		let rules = ["always", "never"] as StringArray
@@ -251,9 +241,6 @@ function parsedRow(row tsv.Row, kind CallTable, constants StringArray) returns C
 	let breaks = try coded(row, at: breaksColumn, cells: breaksCells, codes: breaksCodes) otherwise (error) 'breaks'
 		throw RowError.cell(error)
 	end 'breaks'
-	let itself = try coded(row, at: itselfColumn, cells: itselfCells, codes: itselfCodes) otherwise (error) 'itself'
-		throw RowError.cell(error)
-	end 'itself'
 	let short = try coded(row, at: shortColumn, cells: shortCells, codes: shortCodes) otherwise (error) 'short'
 		throw RowError.cell(error)
 	end 'short'
@@ -270,12 +257,11 @@ function parsedRow(row tsv.Row, kind CallTable, constants StringArray) returns C
 	end 'asking'
 	let constant = asking.constantAsked()
 	if constant.isSome() and not constants.contains(constant.clone().unwrap()) then throw RowError.unknownConstant(row.line, name: constant.unwrap())
-	if (row.column(itselfColumn) != tsv.noneCell or row.column(shortColumn) != tsv.noneCell) and unsourced then throw RowError.unsourced(row.line, call: call.clone())
-	if row.column(itselfColumn) != tsv.noneCell and row.column(breaksColumn) == tsv.noneCell then throw RowError.unwaited(row.line, call: call.clone())
+	if row.column(shortColumn) != tsv.noneCell and unsourced then throw RowError.unsourced(row.line, call: call.clone())
 	let held = row.optional(heldColumn)
 	if part == Part.answered and (not held.isSome() or row.column(heldColumn).trim() == "") then throw RowError.unheld(row.line, call: call.clone())
 	if part != Part.answered and held.isSome() then throw RowError.heldGap(row.line, call: call.clone())
-	return CallRow.make(call.clone(), part: part, breaks: breaks, itself: itself, short: short, emptying: emptying, asks: asks, held: held)
+	return CallRow.make(call.clone(), part: part, breaks: breaks, short: short, emptying: emptying, asks: asks, held: held)
 end 'parsedRow'
 
 function partOf(row tsv.Row) returns Part throws tsv.CellError
@@ -416,7 +402,6 @@ function modelText(rows CallRows) returns String
 	var names = StringArray.create(0)
 	var dispatched = StringArray.create(0)
 	var breaks = StringArray.create(0)
-	var answers = StringArray.create(0)
 	var shorts = StringArray.create(0)
 	var emptyings = StringArray.create(0)
 	var asks = StringArray.create(0)
@@ -431,7 +416,6 @@ function modelText(rows CallRows) returns String
 			dispatched.push("gapInPart(call, kind: GapKind.{row.part.gapKind()}, part: {output.literal(row.part.name)})")
 		end 'gap'
 		breaks.push(row.breaks.clone())
-		answers.push(row.itself.clone())
 		shorts.push(row.short.clone())
 		emptyings.push(row.emptying.clone())
 		asks.push(row.asks.clone())
@@ -439,7 +423,7 @@ function modelText(rows CallRows) returns String
 	end 'rows'
 	let calls = "\n// SystemCall is a system call of x86-64 Linux that the runtime names, each with its number: a row of the table.\nenum SystemCall\n{cases}end 'SystemCall'\n"
 	let dispatch = "\nextension Machine\n\t// outcomeOfCall is how a system call of the running thread ends, by its number and arguments: what its call's function\n\t// answers, or the gap of a call that no function answers.\n\tfunction outcomeOfCall(mutates self, number Count, args Words) returns SyscallOutcome\n\t\tlet call = try SystemCall.fromRawValue(number) otherwise return gapOf(GapKind.unmodelled, what: callName(number))\n\t\treturn match call 'call'\n{indented(arms(names, values: dispatched))}\t\tend 'call'\n\tend 'outcomeOfCall'\nend 'Machine'\n"
-	let columns = "{columnFunction("breaks", name: "breaksOf", result: "Breaks", names: names, values: breaks)}{columnFunction("itself", name: "itselfOf", result: "Option with Count", names: names, values: answers)}{columnFunction("short", name: "shortOf", result: "Option with Direction", names: names, values: shorts)}{columnFunction("empties", name: "emptiesOf", result: "Emptying", names: names, values: emptyings)}{columnFunction("asks", name: "asksOf", result: "Asks", names: names, values: asks)}{columnFunction("held", name: "heldBy", result: "Option with String", names: names, values: held)}"
+	let columns = "{columnFunction("breaks", name: "breaksOf", result: "Breaks", names: names, values: breaks)}{columnFunction("short", name: "shortOf", result: "Option with Direction", names: names, values: shorts)}{columnFunction("empties", name: "emptiesOf", result: "Emptying", names: names, values: emptyings)}{columnFunction("asks", name: "asksOf", result: "Asks", names: names, values: asks)}{columnFunction("held", name: "heldBy", result: "Option with String", names: names, values: held)}"
 	return "{calls}{dispatch}{columns}"
 end 'modelText'
 

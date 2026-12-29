@@ -1,0 +1,183 @@
+// The word of the lock that the tests' watch waits for.
+let lockWord = scratch + 64
+
+let watchThread = 2 as ThreadIndex
+
+// lockRig is a machine whose process has a child, the thread worker, and a second thread, the watch, which has asked for the lock of a word that
+// has the child's id, which its maker gave it after the child was made. The watch runs.
+function lockRig() returns Machine
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	m.memory.races.ask(RaceMode.ends)
+	let child = forkedByC(m, errnoAt: scratch)
+	m.storeAs(lockWord, value: child, width: ir.RawWidth.width64, how: AccessClass.plain)
+	m.thread.running = Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtThreadEndWatch))
+	let made = callOn(m, number: linuxSysClone, args: [linuxCloneWatchFlags, 0, 0, 0, 0] as Words)
+	if made != ir.wrapAdd(child, b: 1) then panic("the watch is no thread: {made}")
+	m.switchTo(watchThread)
+	return m
+end 'lockRig'
+
+function storesLock(mutates m Machine, value Count)
+	try m.memory.storeWord(lockWord, value: value, width: ir.RawWidth.width32) otherwise panic("the lock's word is not mapped")
+end 'storesLock'
+
+function lockValue(mutates m Machine) returns Count
+	return try m.memory.loadWord(lockWord, width: ir.RawWidth.width32) otherwise panic("the lock's word is not mapped")
+end 'lockValue'
+
+let lockArgs = [lockWord, linuxFutexLockPi, 0, 0] as Words
+
+// expectTaken holds the watch to have the lock of a holder that died, with 0 as its call's answer.
+function expectTaken(mutates m Machine) throws TestFailure
+	try Expect.equal(m.current, expected: watchThread)
+	try Expect.isFalse(m.thread.sleepsOn(), message: "the watch still waits")
+	try Expect.equal(lockValue(m), expected: m.thread.tid or lockWaited or lockHolderDied)
+end 'expectTaken'
+
+test 'a wait for a lock marks the word, and ends with the lock as the holder ends'
+	var m = lockRig()
+	let holder = lockValue(m)
+	let wait = waitBegun(m, number: linuxSysFutex, args: lockArgs)
+	Expect.equal(wait.on.text(), expected: "the lock at {lockWord:x}")
+	Expect.equal(lockValue(m), expected: holder or lockWaited)
+	m.switchTo(worker)
+	m.locksLetGo()
+	m.switchTo(watchThread)
+	try expectTaken(m)
+end 'a wait for a lock marks the word, and ends with the lock as the holder ends'
+
+test 'an execve of the holder lets its locks go before anything else of it is seen'
+	var m = lockRig()
+	_ = waitBegun(m, number: linuxSysFutex, args: lockArgs)
+	m.switchTo(worker)
+	putTreePath(m, path: programPath)
+	m.process.libc = Option.none
+	_ = m.outcomeOfCall(linuxSysExecve, args: [treePath, 0, 0] as Words)
+	Expect.isFalse(m.system.children.get(m.processAt as ElementIndex).execed)
+	m.switchTo(watchThread)
+	try expectTaken(m)
+end 'an execve of the holder lets its locks go before anything else of it is seen'
+
+test 'a lock whose holder is no thread is refused, and its word says that a thread waits'
+	var m = lockRig()
+	let nobody = 99999 as Count
+	storesLock(m, value: nobody)
+	Expect.equal(failedWith(m, number: linuxSysFutex, args: lockArgs), expected: linuxEsrch)
+	Expect.equal(lockValue(m), expected: nobody or lockWaited)
+end 'a lock whose holder is no thread is refused, and its word says that a thread waits'
+
+test 'each other form of the call for a lock is a gap'
+	var m = lockRig()
+	let holder = lockValue(m)
+	for (args, what) in [([lockWord, linuxFutexLockPi, 0, scratch] as Words, "FUTEX_LOCK_PI with a timeout"), ([lockWord, linuxFutexLockPi or linuxFutexPrivateFlag, 0, 0] as Words, "futex of the operation {linuxFutexLockPi or linuxFutexPrivateFlag}")] 'forms'
+		Expect.equal(metGap(m, number: linuxSysFutex, args: args).what, expected: what)
+	end 'forms'
+	storesLock(m, value: 0)
+	Expect.equal(metGap(m, number: linuxSysFutex, args: lockArgs).what, expected: "FUTEX_LOCK_PI of a lock that no thread holds")
+	storesLock(m, value: m.thread.tid)
+	Expect.equal(metGap(m, number: linuxSysFutex, args: lockArgs).what, expected: "FUTEX_LOCK_PI of a lock that the caller holds")
+	storesLock(m, value: holder)
+	_ = waitBegun(m, number: linuxSysFutex, args: lockArgs)
+	m.switchTo(mainThread)
+	Expect.equal(metGap(m, number: linuxSysFutex, args: lockArgs).what, expected: "FUTEX_LOCK_PI of a lock that another thread waits for")
+	Expect.equal(metGap(m, number: linuxSysClone, args: [linuxCloneWatchFlags, scratch, 0, 0, 0] as Words).what, expected: "clone with the flags {linuxCloneWatchFlags:x} and a stack")
+end 'each other form of the call for a lock is a gap'
+
+test 'a signal that comes in a wait for a lock has the call made again, whatever its action says'
+	Expect.isTrue(interruptionOf(RestartRule.remade, handled: true, restarts: false) == Interruption.remade)
+	Expect.isTrue(interruptionOf(RestartRule.remade, handled: false, restarts: false) == Interruption.remade)
+end 'a signal that comes in a wait for a lock has the call made again, whatever its action says'
+
+test 'the word of a lock that its holder lets go is written by the thread that waited'
+	var m = lockRig()
+	_ = waitBegun(m, number: linuxSysFutex, args: lockArgs)
+	m.switchTo(worker)
+	m.locksLetGo()
+	m.switchTo(watchThread)
+	Expect.isTrue(m.memory.races.found.isEmpty(), message: "the watch is raced by the thread whose end it waits for")
+end 'the word of a lock that its holder lets go is written by the thread that waited'
+
+test 'a wait for a lock never ends by itself'
+	for seed in 0 upto 32 'seeds'
+		var m = lockRig()
+		let wait = waitBegun(m, number: linuxSysFutex, args: lockArgs)
+		breaksCalls(m, seed: seed)
+		Expect.isFalse(m.waits(linuxSysFutex, wait: wait).isSome())
+		Expect.isTrue(m.thread.selfEndPoint() == noSelfEnd)
+	end 'seeds'
+end 'a wait for a lock never ends by itself'
+
+// executing has the lock's holder begin an execve, of a kernel that closes its files first or not, and gives its memory up.
+function executing(mutates m Machine, closesFirst bool)
+	m.system.execClosesFirst = closesFirst
+	m.switchTo(worker)
+	putTreePath(m, path: programPath)
+	m.process.libc = Option.none
+	_ = m.outcomeOfCall(linuxSysExecve, args: [treePath, 0, 0] as Words)
+	if closesFirst then execPart(m)
+	if not m.process.execReleased() then panic("the execve has its old memory")
+end 'executing'
+
+test 'a lock of a thread in an execve is refused until it has its new memory, by a kernel that counts it as ended meanwhile'
+	var m = lockRig()
+	executing(m, closesFirst: true)
+	m.switchTo(watchThread)
+	Expect.equal(failedWith(m, number: linuxSysFutex, args: lockArgs), expected: linuxEsrch)
+	m.switchTo(worker)
+	execPart(m)
+	m.switchTo(watchThread)
+	_ = waitBegun(m, number: linuxSysFutex, args: lockArgs)
+	var older = lockRig()
+	executing(older, closesFirst: false)
+	older.switchTo(watchThread)
+	_ = waitBegun(older, number: linuxSysFutex, args: lockArgs)
+end 'a lock of a thread in an execve is refused until it has its new memory, by a kernel that counts it as ended meanwhile'
+
+// isRefused is whether the call of a lock failed for want of memory, and did not return with the lock or wait for it.
+function isRefused(outcome SyscallOutcome) returns bool
+	return match outcome 'outcome'
+		returned(answer) gives answer == errnoWord(linuxEnomem)
+		blocked gives false
+		default panic("a call of a lock ended otherwise")
+	end 'outcome'
+end 'isRefused'
+
+test 'a lock is refused now and then for want of memory, before anything of it is touched, and asked for again'
+	for operation in [linuxFutexLockPi, linuxFutexTrylockPi] as Words 'operations'
+		var refused = 0 as Count
+		for seed in 0 upto 32 'seeds'
+			var m = lockRig()
+			if operation == linuxFutexTrylockPi then storesLock(m, value: 0)
+			let before = lockValue(m)
+			breaksCalls(m, seed: seed)
+			if not isRefused(m.outcomeOfCall(linuxSysFutex, args: [lockWord, operation, 0, 0] as Words)) then continue 'seeds'
+			refused = refused + 1
+			Expect.equal(lockValue(m), expected: before)
+		end 'seeds'
+		Expect.isTrue(refused > 0 and refused < 32, message: "{refused} of 32 calls of the operation {operation} are refused")
+	end 'operations'
+end 'a lock is refused now and then for want of memory, before anything of it is touched, and asked for again'
+
+test 'the watch asks again where its call was broken off, and is over with any other answer'
+	for (errno, again) in [(linuxEintr, true), (linuxEagain, false), (linuxEnomem, false), (linuxEsrch, false)] 'answers'
+		var m = lockRig()
+		let start = 0x401000 as Count
+		let told = wordsPast(lockWord, words: 1)
+		m.thread.regs.setWord(watchWord, value: lockWord)
+		m.thread.regs.setWord(watchSignal, value: target.linuxSignalNumber("SIGCHLD"))
+		m.thread.regs.setWord(syscallResult(), value: errnoWord(errno))
+		threadEndWatch(m, step: watchAnswered, start: start)
+		Expect.equal(m.thread.pc, expected: ir.wrapAdd(start, b: watchAsks if again else watchKills), message: "the errno {errno}")
+		Expect.equal(storedWord(m, address: told), expected: 0 if again else target.linuxSignalNumber("SIGCHLD"))
+	end 'answers'
+end 'the watch asks again where its call was broken off, and is over with any other answer'
+
+test 'a lock that no thread holds is the caller’s by its word alone, and an attempt at one that is held is a gap'
+	var m = lockRig()
+	let tryArgs = [lockWord, linuxFutexTrylockPi, 0, 0] as Words
+	Expect.equal(metGap(m, number: linuxSysFutex, args: tryArgs).what, expected: "FUTEX_TRYLOCK_PI of a lock whose word is {lockValue(m):x}")
+	storesLock(m, value: 0)
+	expectDone(m, number: linuxSysFutex, args: tryArgs, expected: 0)
+	Expect.equal(lockValue(m), expected: m.thread.tid)
+	expectErrno(m, number: linuxSysFutex, args: [lockWord + 1, linuxFutexTrylockPi, 0, 0] as Words, errno: linuxEinval)
+end 'a lock that no thread holds is the caller’s by its word alone, and an attempt at one that is held is a gap'

@@ -1,0 +1,46 @@
+// A function of a foreign library ends the thread that serves the program and leaves another of the worker's going on. No wait and no pidfd tells of that
+// end, so the worker's reaper watches the thread by a lock of the kernel's, ends the worker and says how the thread ended. The search holds the reaper, its
+// watch and the thread's end anywhere: a watch that is over before the thread, or a look that nothing follows, leaves the program asleep.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3, steps 540138, share 4
+//> the worker has exited 7
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+
+let functionIndex = 0 as Count
+
+let leavingCode = 7 as Count
+
+function main() returns ExitCode
+	let worker = foreignOpen()
+	done(worker, status: foreignLoad(worker, library: "libc.so.6"), step: "the load")
+	handKnown(worker, index: functionIndex, code: __Raw.codeAddress("leaves"))
+	done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of a call")
+	foreignWord(worker, at: foreignArgumentOffset(0), value: osProcessId())
+	foreignPostedPlain(worker, kind: foreignKindCallWord, index: functionIndex)
+	if foreignAwaitedPlain(worker) != ForeignWait.ended then panic("the worker has not ended")
+	print("the worker has {endingName(worker, status: foreignDied(worker))}\n")
+	foreignClose(worker)
+	return 0
+end 'main'
+
+// The bit that the kernel sets in the word of a lock that a thread waits for (FUTEX_WAITERS).
+let lockWaited = 0x80000000 as Count
+
+// leaves starts a thread that waits for the end of the program's first one, and once it waits ends the one that serves alone. Where the kernel had no
+// memory for the wait, which ends that thread, it starts another.
+function leaves(call Count) returns Count
+	__Raw.standsForC()
+	let program = handArgument(call, index: 0)
+	__Raw.storeWord(call, offset: 0, value: 0)
+	__Raw.storeWord(call, offset: serverWatchEndedOffset, value: set)
+	while (__Raw.loadAcquire(call, offset: 0) and lockWaited) == 0 'starts'
+		if __Raw.loadAcquire(call, offset: serverWatchEndedOffset) == unset then continue 'starts'
+		__Raw.storeWord(call, offset: 0, value: program)
+		__Raw.storeWord(call, offset: serverWatchEndedOffset, value: unset)
+		if failed(__Raw.callCode2(__Raw.threadEndWatchAddress(), arg1: call, arg2: linuxSigchld)) then return 0
+	end 'starts'
+	_ = __Raw.syscall1(linuxSysExit, arg1: leavingCode)
+	return 0
+end 'leaves'

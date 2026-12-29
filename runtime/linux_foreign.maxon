@@ -191,45 +191,135 @@
 	// thread takes no part in it. A word that the kernel clears at a thread's end and a list of the locks that a thread holds would need its
 	// part, and the C library has the one of each that a thread can have. The watch comes after the child's execve, which lets the lock go too (foreignExecuted).
 	// It ends in a SIGCHLD to the reaper, with that signal's number in the watch's second word (foreignServerLooked). The watch is given, or
-	// noServerWatch for a run of another kind. A reaper that gets no thread ends the child and refuses the start. Go has no counterpart: no
+	// noServerWatch for a run of another kind. A reaper that gets no thread, or whose system has no such lock, ends the child and refuses the start. Go has no counterpart: no
 	// process of its own serves a library.
 	function foreignServerWatched(run Count, relay Count, child Count) returns Count
 		if not servesForeignRun() then return noServerWatch
 		foreignKillsForgotten()
-		foreignExecuted(child)
-		let watch = allocUncounted(serverWatchBytes)
-		__Raw.storeWord(watch, offset: 0, value: child)
-		__Raw.storeWord(watch, offset: serverWatchEndedOffset, value: unset)
-		let thread = __Raw.callCode2(__Raw.threadEndWatchAddress(), arg1: watch, arg2: linuxSigchld)
-		if not failed(thread) then return watch
+		let executed = foreignExecuted(child)
+		let watch = serverWatchMade()
+		if executed then serverPlacesNoted(watch, child: child)
+		var refusal = endLockRefusal()
+		if refusal == 0 'known'
+			let thread = serverWatchStarted(watch, child: child)
+			if not failed(thread) then return watch
+			refusal = errnoOf(thread)
+		end 'known'
 		_ = signalProcess(child, signal: killSignal)
 		_ = reaped(child, options: noWaitOptions)
-		relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(thread))
+		relayStartAndExit(run, relay: relay, pid: 0, errno: refusal)
 		return noServerWatch
 	end 'foreignServerWatched'
 
-	// foreignExecuted waits until the execve of a child is past what it does with the futexes of its thread. The vfork lets the reaper go on in the
-	// midst of it, and until the child has its new memory newer kernels say of a lock that it holds what they say where the holder has ended
-	// (ESRCH): a watch that asked then would be over with the thread alive. The kernel clears pfForkedOnly after that, older ones too. A child that
-	// ends meanwhile is not waited for, nor one whose stat cannot be read; neither is any other for longer than foreignExecutedNanos.
-	function foreignExecuted(child Count)
+	// serverWatchStarted starts the thread of a watch, one that no thread has, and gives what the start of it answered.
+	function serverWatchStarted(watch Count, child Count) returns Count
+		__Raw.storeWord(watch, offset: 0, value: child)
+		__Raw.storeWord(watch, offset: serverWatchEndedOffset, value: unset)
+		return __Raw.callCode2(__Raw.threadEndWatchAddress(), arg1: watch, arg2: linuxSigchld)
+	end 'serverWatchStarted'
+
+	// endLockRefusal is the errno, with serverWatchMark, by which the system refuses each lock that a thread's end lets go, as a kernel without them or a
+	// filter does, or 0.
+	// The watch would be over at once there, again and again. The lock asked for here is free: the
+	// caller has it by its word alone, of which the kernel keeps nothing. A kernel without the memory is asked again, the last time past
+	// serverStartNanos, since the start of the run waits for it.
+	function endLockRefusal() returns Count
+		var word = 0 as Count
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: serverStartNanos)
+		while true 'asks'
+			let last = monotonicNanos() >= until
+			let taken = __Raw.syscall4(linuxSysFutex, arg1: __Raw.addressOf(word), arg2: linuxFutexTrylockPi, arg3: 0, arg4: 0)
+			if not failed(taken) then return 0
+			if errnoOf(taken) != linuxEnomem or last then return errnoOf(taken) or serverWatchMark
+			sleepMicros(__Raw.threadContext(), micros: serverStartPauseMicros)
+		end 'asks'
+		panic("a loop that has no end has ended")
+	end 'endLockRefusal'
+
+	// foreignExecuted waits until the execve of a child is past what it does with the futexes of its thread. The end of the pipe that tells of the
+	// execve does not say so: v7.3 closes it before the execve gives the old memory up (begin_new_exec of fs/exec.c), and from there until
+	// the child has its new memory the kernel says of a lock that the child holds what it says where the holder has ended, ESRCH (futex_exec_release
+	// of kernel/futex/core.c counts the thread as dead, and futex_exec_done, the last step of exec_mmap, as alive again): a watch that asked
+	// then would be over with the thread alive. The execve clears pfForkedOnly after that step. A child that
+	// ends meanwhile is not waited for, nor one whose stat cannot be read. Any other is waited for without a bound, as the pipe is: until then the
+	// child has the reaper's memory, and nothing that is read of it is the worker's. It is whether the child has executed.
+	function foreignExecuted(child Count) returns bool
 		let scratch = allocUncounted(statScratchBytes)
-		let until = __Raw.wrappingAdd(monotonicNanos(), right: foreignExecutedNanos)
-		while statFlagWithout(fieldAt(scratch, offset: detailsStatBytes), read: statRead(child, scratch: scratch), flag: pfForkedOnly, without: pfExiting) and monotonicNanos() < until 'executes'
-			sleepMicros(__Raw.threadContext(), micros: foreignExecutedPauseMicros)
+		let numbers = fieldAt(scratch, offset: detailsStatBytes)
+		var read = statRead(child, scratch: scratch)
+		while statFlagWithout(numbers, read: read, flag: pfForkedOnly, without: pfExiting) 'executes'
+			sleepMicros(__Raw.threadContext(), micros: serverStartPauseMicros)
+			read = statRead(child, scratch: scratch)
 		end 'executes'
+		let executed = statHas(read, wanted: statBitFlags) and (wordAt(numbers, offset: statFlagsOffset) and pfForkedOnly) == 0
 		freeUncounted(scratch)
+		return executed
 	end 'foreignExecuted'
 
-	let foreignExecutedNanos = nanosPerSecond
+	// The bound of what the reaper asks again before a watch, which holds up the run's start, and the pause between two looks.
+	let serverStartNanos = nanosPerSecond
 
-	let foreignExecutedPauseMicros = 50 as Count
+	let serverStartPauseMicros = 50 as Count
 
 	let noServerWatch = 0 as Count
 
+	// The words of a watch: the lock, what says that the watch is over, whether the process runs another program than the worker's, the last pause
+	// before a new watch, and what tells the worker's program (serverProgram): where its arguments are, zeroes where the kernel does not say, and
+	// how many bytes they have, each with its terminator, and those.
 	let serverWatchEndedOffset = wordBytes
 
-	let serverWatchBytes = serverWatchEndedOffset + wordBytes
+	let serverWatchOtherOffset = serverWatchEndedOffset + wordBytes
+
+	let serverWatchPauseOffset = serverWatchOtherOffset + wordBytes
+
+	let serverWatchPlacesOffset = serverWatchPauseOffset + wordBytes
+
+	let serverWatchArgumentBytesOffset = serverWatchPlacesOffset + statArgumentPlacesBytes
+
+	let serverWatchArgumentsOffset = serverWatchArgumentBytesOffset + wordBytes
+
+	// serverWatchMade is a new watch with the arguments that the worker is executed with, which are the reaper's own from one on (startReaped).
+	function serverWatchMade() returns Count
+		var length = 0 as Count
+		for i in reaperVectorIndex upto startWord(0) 'lengths'
+			length = __Raw.wrappingAdd(length, right: argumentBytes(i))
+		end 'lengths'
+		let watch = allocUncounted(headedBytes(serverWatchArgumentsOffset, count: length, each: 1))
+		fillWords(watch, bytes: serverWatchArgumentsOffset, word: 0)
+		__Raw.storeWord(watch, offset: serverWatchArgumentBytesOffset, value: length)
+		var at = fieldAt(watch, offset: serverWatchArgumentsOffset)
+		for i in reaperVectorIndex upto startWord(0) 'arguments'
+			copyBytes(startWord(__Raw.wrappingAdd(i, right: 1)), target: at, count: argumentBytes(i))
+			at = __Raw.wrappingAdd(at, right: argumentBytes(i))
+		end 'arguments'
+		return watch
+	end 'serverWatchMade'
+
+	// argumentBytes is how many bytes one of this process's own arguments has with its terminator.
+	function argumentBytes(index Count) returns Count
+		return __Raw.wrappingAdd(terminatedLength(startWord(__Raw.wrappingAdd(index, right: 1))), right: 1)
+	end 'argumentBytes'
+
+	// What a watch that is over leaves of the thread that serves (serverStanding).
+	enum ServerStanding
+		// It has ended by itself, with other threads of the process or none.
+		endedAlone
+		// It ends with its process, whose end is told as any other's.
+		endsWithItsProcess
+		// The process runs a program that is not the worker's.
+		otherProgram
+		// It serves, and nothing watches it.
+		unwatched
+		// It could not be read, or its exit or the worker's execve is not over.
+		unknown
+	end 'ServerStanding'
+
+	// Which program a process runs that was started as a worker (serverProgram).
+	enum ServerProgram
+		workers
+		another
+		unread
+	end 'ServerProgram'
 
 	// foreignKillsForgotten takes the ender's signal where one waits for the reaper already. No ender knows the worker before its start is over,
 	// and once the reaper has left the program's group none but an ender's comes: it was sent to that group.
@@ -243,25 +333,168 @@
 	// foreignServerLooked ends the worker where an ender has asked for it (foreignKillSent). Its id is its own here: this reaper has not relayed its
 	// status, and so has not waited for it.
 	//
-	// Once the watch has ended it ends a worker whose first thread has ended by itself, and with it the library's other threads,
+	// Once the watch is over it ends a worker whose first thread has ended by itself, and with it the library's other threads,
 	// and stores at an address the wait status that the thread's own end gives, which is the worker's. Any other end is left alone: a signal ends the
-	// process, which may be writing a core that the kill would cut short, and an execve, by whichever thread, makes the process another program's.
-	// A stat that was read settles it, so that the first thread of that program may end as it likes.
-	function foreignServerLooked(watch Count, child Count, statusAddress Count)
+	// process, which may be writing a core that the kill would cut short, and an execve, by whichever thread, makes the process another program's,
+	// whose first thread may end as it likes.
+	//
+	// A watch may be over with the thread alive: the kernel had no memory for the lock, or said of the holder in the middle of its execve
+	// that it was gone (foreignExecuted). So whatever the look finds that is not an end or another program is looked at again. How long
+	// after, in nanoseconds, it stores at an address, or noServerPause where a signal tells what comes next. What the look before stored is there
+	// before: a pause comes before each new watch, so that watches which the kernel ends at once follow each other no faster.
+	function foreignServerLooked(watch Count, child Count, statusAddress Count, pauseAddress Count)
 		if watch == noServerWatch then return
 		if (signalsWaiting() and foreignKillAsked) != 0 then _ = signalProcess(child, signal: killSignal)
-		if __Raw.loadWord(watch, offset: serverWatchEndedOffset) == unset then return
+		if __Raw.loadAcquire(watch, offset: serverWatchEndedOffset) == unset then return
 		let scratch = allocUncounted(statScratchBytes)
+		let pause = wordAt(pauseAddress, offset: 0)
+		let next = match serverStanding(watch, child: child, scratch: scratch) 'standing'
+			endedAlone gives serverEndedAlone(watch, child: child, scratch: scratch, statusAddress: statusAddress, pause: pause)
+			endsWithItsProcess gives serverSettled(watch)
+			otherProgram gives serverLeftToOther(watch)
+			unwatched gives serverWatchedAgain(watch, child: child, pause: pause)
+			unknown gives serverPauseAfter(pause)
+		end 'standing'
+		freeUncounted(scratch)
+		__Raw.storeWord(pauseAddress, offset: 0, value: next)
+	end 'foreignServerLooked'
+
+	// serverEndedAlone ends a worker whose thread that serves has ended by itself, with the status of a stat that it reads now (statMemoryGone). A stat
+	// with none, as one that the kernel keeps it from, reads as 0.
+	function serverEndedAlone(watch Count, child Count, scratch Count, statusAddress Count, pause Count) returns Count
+		if not threadEndsAlone(fieldAt(scratch, offset: detailsStatBytes), read: statRead(child, scratch: scratch)) then return serverPauseAfter(pause)
+		var status = 0 as Count
+		_ = statExitStatus(scratch, close: wordAt(fieldAt(scratch, offset: detailsStatBytes), offset: statCloseOffset), statusAddress: __Raw.addressOf(status))
+		__Raw.storeWord(statusAddress, offset: 0, value: status)
+		_ = signalProcess(child, signal: killSignal)
+		return serverSettled(watch)
+	end 'serverEndedAlone'
+
+	// serverStatusMark is what a STATUS of a watched child has beside the status, 0 for nothing: statusUnreaped where the child was another program
+	// at its end, by a look or by its name, which the kernel keeps of one that has ended. An execve gives the name of the file, so a worker has the
+	// loader's. A library that has changed it has the worker reaped early, without the hold of its id, and told by the process's status even where
+	// the serving thread had ended alone before. A program that the same loader ran, and that ended before a look, is not told from the worker.
+	function serverStatusMark(watch Count, child Count) returns Count
+		if watch == noServerWatch then return 0
+		if wordAt(watch, offset: serverWatchOtherOffset) == set then return statusUnreaped
+		let scratch = allocUncounted(statScratchBytes)
+		let read = statRead(child, scratch: scratch)
+		let mark = statusUnreaped if statHas(read, wanted: statBitFlags) and not namedForFile(scratch, path: startWord(1 + reaperPathIndex)) else 0
+		freeUncounted(scratch)
+		return mark
+	end 'serverStatusMark'
+
+	// namedForFile is whether the name in a stat that was read is the one that an execve of a path gives: the last part of it, as much as a name
+	// has room for (begin_new_exec of fs/exec.c).
+	function namedForFile(stat Count, path Count) returns bool
+		let close = wordAt(fieldAt(stat, offset: detailsStatBytes), offset: statCloseOffset)
+		let start = statNameStart(stat, close: close)
+		var base = path
+		for at in 0 upto terminatedLength(path) 'parts'
+			if __Raw.loadByte(path, offset: at) == pathSeparator then base = __Raw.wrappingAdd(__Raw.wrappingAdd(path, right: at), right: 1)
+		end 'parts'
+		let whole = terminatedLength(base)
+		let length = whole if whole < taskNameBytes else taskNameBytes
+		return __Raw.wrappingSub(close, right: start) == length and bytesEqual(__Raw.wrappingAdd(stat, right: start), other: base, count: length)
+	end 'namedForFile'
+
+	// The room of a thread's name without its terminator (TASK_COMM_LEN of linux/sched.h).
+	let taskNameBytes = 15 as Count
+
+	// serverSettled has no signal look at the thread that serves again.
+	function serverSettled(watch Count) returns Count
+		__Raw.storeWord(watch, offset: serverWatchEndedOffset, value: unset)
+		return noServerPause
+	end 'serverSettled'
+
+	// serverLeftToOther is serverSettled of a process that runs another program: its status is what its reap says (statusUnreaped).
+	function serverLeftToOther(watch Count) returns Count
+		__Raw.storeWord(watch, offset: serverWatchOtherOffset, value: set)
+		return serverSettled(watch)
+	end 'serverLeftToOther'
+
+	// serverWatchedAgain starts a new watch once a pause has passed, each longer than the one before the last watch.
+	function serverWatchedAgain(watch Count, child Count, pause Count) returns Count
+		if pause == noServerPause 'waits'
+			let next = serverPauseAfter(wordAt(watch, offset: serverWatchPauseOffset))
+			__Raw.storeWord(watch, offset: serverWatchPauseOffset, value: next)
+			return next
+		end 'waits'
+		if not failed(serverWatchStarted(watch, child: child)) then return noServerPause
+		__Raw.storeWord(watch, offset: serverWatchEndedOffset, value: set)
+		return serverPauseAfter(pause)
+	end 'serverWatchedAgain'
+
+	function serverPauseAfter(pause Count) returns Count
+		return endSliceNanos if pause == noServerPause else nextSlice(pause)
+	end 'serverPauseAfter'
+
+	let noServerPause = 0 as Count
+
+	// serverStanding is what has become of the thread that serves, by its stat, which it reads into scratch, and by the program that its process
+	// runs. What cannot be told neither ends the process nor says that it has ended.
+	function serverStanding(watch Count, child Count, scratch Count) returns ServerStanding
 		let numbers = fieldAt(scratch, offset: detailsStatBytes)
 		let read = statRead(child, scratch: scratch)
-		var status = 0 as Count
-		if not failed(read) then __Raw.storeWord(watch, offset: serverWatchEndedOffset, value: unset)
-		if threadEndsAlone(numbers, read: read) and statExitStatus(scratch, close: wordAt(numbers, offset: statCloseOffset), statusAddress: __Raw.addressOf(status)) 'alone'
-			__Raw.storeWord(statusAddress, offset: 0, value: status)
-			_ = signalProcess(child, signal: killSignal)
-		end 'alone'
-		freeUncounted(scratch)
-	end 'foreignServerLooked'
+		if not statHas(read, wanted: statBitFlags) then return ServerStanding.unknown
+		let alone = threadEndsAlone(numbers, read: read)
+		if not alone and processExiting(numbers, read: read) then return ServerStanding.endsWithItsProcess
+		if statFlagWithout(numbers, read: read, flag: pfForkedOnly, without: pfExiting) then return ServerStanding.unknown
+		if alone and not statMemoryGone(scratch, close: wordAt(numbers, offset: statCloseOffset)) then return ServerStanding.unknown
+		return match serverProgram(watch, child: child) 'program'
+			another gives ServerStanding.otherProgram
+			workers gives ServerStanding.endedAlone if alone else ServerStanding.unwatched
+			unread gives ServerStanding.unknown
+		end 'program'
+	end 'serverStanding'
+
+	// serverPlacesNoted keeps in a watch where the arguments of a worker that has executed are, once the kernel has put them in place, for which it waits
+	// no longer than serverStartNanos. Without that the arguments themselves tell the worker.
+	function serverPlacesNoted(watch Count, child Count)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: serverStartNanos)
+		let places = fieldAt(watch, offset: serverWatchPlacesOffset)
+		while serverProgramOf(watch, child: child, tid: child, places: places) != ServerProgram.workers and monotonicNanos() < until 'places'
+			sleepMicros(__Raw.threadContext(), micros: serverStartPauseMicros)
+		end 'places'
+	end 'serverPlacesNoted'
+
+	// serverProgram is which program a process runs, by one of its threads: a thread that has ended has no arguments any more, though the process goes
+	// on.
+	function serverProgram(watch Count, child Count) returns ServerProgram
+		let tids = taskIdsOf(child)
+		if tids == noBox then return ServerProgram.unread
+		let places = __Raw.frameBuffer(statArgumentPlacesBytes)
+		var program = ServerProgram.unread
+		for i in 0 upto idsCount(tids) 'threads'
+			program = serverProgramOf(watch, child: child, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), places: places)
+			if program != ServerProgram.unread then break 'threads'
+		end 'threads'
+		freeUncounted(tids)
+		return program
+	end 'serverProgram'
+
+	// serverProgramOf is which program the process of a thread runs, and stores where its arguments are. It is the worker's by what its arguments say,
+	// which name this start alone and which the kernel shows to everyone (proc_pid_cmdline_read of fs/proc/base.c), or else, since a library may
+	// write over them, by where they are: the kernel puts them at a place drawn anew at each execve. It shows the place only to one that may trace the
+	// process (do_task_stat of fs/proc/array.c), so not of a worker whose library had it be not dumpable (PR_SET_DUMPABLE). A library that has done
+	// both, or that has moved the arguments and changed them (PR_SET_MM_MAP), is taken for another program, which ends nothing.
+	//
+	// A thread that has ended, or in an execve before the arguments are in place, shows none. They come first here: a process shows them once both ends
+	// of them are what they stay (get_mm_cmdline of fs/proc/base.c, create_elf_tables of fs/binfmt_elf.c). The end of the environment is not yet.
+	function serverProgramOf(watch Count, child Count, tid Count, places Count) returns ServerProgram
+		let known = wordAt(watch, offset: serverWatchArgumentBytesOffset)
+		let room = __Raw.wrappingAdd(known, right: 1)
+		let bytes = allocUncounted(room)
+		let path = __Raw.frameBuffer(procPathBytes)
+		let length = readSmallFileAt(procTaskPath(path, pid: child, tid: tid, tail: cmdlineSuffix), buffer: bytes, room: room)
+		let said = length == known and bytesEqual(bytes, other: fieldAt(watch, offset: serverWatchArgumentsOffset), count: known)
+		freeUncounted(bytes)
+		if failed(length) or length == 0 then return ServerProgram.unread
+		if not statArgumentPlaces(procTaskPath(path, pid: child, tid: tid, tail: statSuffix), places: places) then return ServerProgram.unread
+		let own = fieldAt(watch, offset: serverWatchPlacesOffset)
+		let placed = wordAt(places, offset: 0) != 0 and bytesEqual(places, other: own, count: statArgumentPlacesBytes)
+		return ServerProgram.workers if said or placed else ServerProgram.another
+	end 'serverProgramOf'
 
 	// foreignTokens is a new blob of the tokens of the worker's command line, each with its terminator.
 	function foreignTokens(worker Count, loader Count, image Count, socket Count, held Count) returns Count
@@ -364,8 +597,13 @@
 	end 'foreignEndFd'
 
 	// foreignMade is whether a group is one that the tree of a run's worker made: its leader is the worker, which the reaper holds until
-	// the run is let go, or descends from it. Of a group whose leader is not there it is not known.
+	// the run is let go, or descends from it. Of a group whose leader is not there it is not known, but for the one that the process of the worker led
+	// as a call had it reaped (statusLedGroup): no process gets the number while the group has a member (free_pid of kernel/pid.c).
 	function foreignMade(wait Count, group Count) returns bool
+		if group == wordAt(wait, offset: waitPidOffset) and (wordAt(wait, offset: waitStatusOffset) and statusLedGroup) != 0 'reaped'
+			let asked = signalProcess(group, signal: 0)
+			return failed(asked) and errnoOf(asked) == linuxEsrch
+		end 'reaped'
 		let reaper = wordAt(wait, offset: waitReaperOffset)
 		let scratch = allocUncounted(statScratchBytes)
 		var at = group
@@ -415,11 +653,29 @@
 	// foreignEndCode is the wait status that a worker which has ended did so with. Where the reaper was ended from outside before it relayed
 	// the status, none can be had, and the worker reads as killed, as the reaper was. It is what the reaper says before the reap, unlike
 	// that of a run (childReaped): the worker's zombie holds its id, and that of a group that it leads, until the close (foreignMade). An
-	// older kernel says there the end of a first thread that left alone, and that thread serves, so its end is the worker's (statusTold).
+	// older kernel says there the end of a first thread that left alone, and that thread serves, so its end is the worker's (statusTold). Of
+	// another program in the worker's place it is not, and there the reap alone says the status (statusUnreaped). The terminal is the program's
+	// again by then (foreignWaited).
 	function foreignEndCode(worker Count) returns Count
 		let wait = waitOf(wordAt(worker, offset: foreignRun))
-		return killSignal if runStatusLost(wait) else wordAt(wait, offset: waitStatusOffset)
+		if runStatusLost(wait) then return killSignal
+		if (wordAt(wait, offset: waitStatusOffset) and statusUnreaped) != 0 'other'
+			mutexLock(wait, offset: waitLookLockOffset)
+			let led = statusLedGroup if hostLeadsGroup(wordAt(wait, offset: waitPidOffset)) else 0
+			childReaped(wait)
+			__Raw.storeWord(wait, offset: waitStatusOffset, value: (wordAt(wait, offset: waitStatusOffset) and statusWithoutMark) or led)
+			mutexUnlock(wait, offset: waitLookLockOffset)
+		end 'other'
+		return wordAt(wait, offset: waitStatusOffset) and statusWithoutMark
 	end 'foreignEndCode'
+
+	// statusUnreaped marks a STATUS of the relay as one that the reap may correct: that of another program in the place of a worker.
+	let statusUnreaped = 0x100000000 as Count
+
+	// statusLedGroup marks the status of a process that a call had reaped and that led its group then, which the close asks for (foreignMade).
+	let statusLedGroup = 0x200000000 as Count
+
+	let statusWithoutMark = (statusUnreaped - 1) as Count
 
 	// The word of the worker's record that says that the kernel zeroes it in a forked process.
 	let servedWiped = servedPosixBytes

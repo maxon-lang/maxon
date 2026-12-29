@@ -7,7 +7,8 @@ extension Machine
 		system.children.get(slot).endedByOutsideGroupSignal = outsideGroup
 		system.children.get(slot).step = ExitStep.stopping
 		system.children.get(slot).jobNotice = Option.none
-		if threadAt(thread, slots: system.threads, current: current, index: process.main).live() then system.children.get(slot).leaderStatus = status
+		let leader = threadAt(thread, slots: system.threads, current: current, index: process.main)
+		if leader.live() and leader.leaving == Leaving.stays then system.children.get(slot).leaderStatus = status
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
 			let peer = threadAt(thread, slots: system.threads, current: current, index: index)
@@ -23,11 +24,44 @@ extension Machine
 
 	function exitsThread(mutates self)
 		if system.children.count() > 1 then memory.races.adds(Point.of(PointKind.childExit, id: processAt as Count))
+		self.locksLetGo()
 		self.releaseFrames()
 		self.threadEnded()
 	end 'exitsThread'
 
+	// leavesAlone begins the exit of the running thread alone.
+	function leavesAlone(mutates self)
+		if thread.leaving == Leaving.stays 'atOnce'
+			self.exitsThread()
+		end 'atOnce' else 'inSteps'
+			self.stopRunning()
+		end 'inSteps'
+	end 'leavesAlone'
+
+	// leaveStep is a step of the first thread's exit alone, in the order of do_exit: its status before its memory, and that, with its locks, before its
+	// end.
+	function leaveStep(mutates self)
+		if self.switchesAt(SwitchPoint.syscall(linuxSysExit)) then return
+		match thread.leaving 'leaving'
+			stays then panic("model: a step of an exit that no thread asked for")
+			asked then self.leavesMemory()
+			memoryReleased then self.exitsThread()
+		end 'leaving'
+	end 'leaveStep'
+
+	function leavesMemory(mutates self)
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing leader")).leaderStatus = thread.leavesWith
+		if memory.stores.on then memory.drains(current as Count)
+		self.locksLetGo()
+		system.tree.leaderLeavesImage(process.id)
+		thread.leaving = Leaving.memoryReleased
+	end 'leavesMemory'
+
 	function exitStep(mutates self, step ExitStep)
+		if not thread.exiting 'begins'
+			thread.exiting = true
+			thread.signalled = true
+		end 'begins'
 		if processAt == firstProcess and not rootEnd.isSome() 'fatal'
 			self.signalled(table.itemAt(system.children, at: firstProcess as Count).status and waitSignalMask)
 			return

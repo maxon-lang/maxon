@@ -113,6 +113,8 @@ end 'Watched'
 
 union WaitOn
 	futex(address Count)
+	// lockPi is a wait for the lock of a word that the thread at owner holds.
+	lockPi(address Count, owner ThreadIndex)
 	sleep
 	remade(watched Watched)
 	windows(wait WindowsWait)
@@ -124,6 +126,7 @@ union WaitOn
 			vfork gives true
 			child or
 			futex or
+			lockPi or
 			sleep or
 			remade or
 			windows gives false
@@ -135,6 +138,7 @@ union WaitOn
 			child(selection) gives Option.some(selection.clone())
 			vfork or
 			futex or
+			lockPi or
 			sleep or
 			remade or
 			windows gives Option.none
@@ -147,6 +151,7 @@ union WaitOn
 			vfork or
 			child or
 			futex or
+			lockPi or
 			sleep or
 			remade gives false
 		end 'on'
@@ -157,12 +162,28 @@ union WaitOn
 		return match self 'on'
 			windows(wait) gives 0 if wait.isPort() else winWaitTimeout
 			vfork or
-			child gives panic("model: a wait for a child has no deadline")
+			lockPi or
+			child gives panic("model: a wait with no deadline came to one")
 			futex gives errnoWord(linuxEtimedout)
 			sleep gives 0
 			remade(watched) gives watched.timedOut.clone().unwrap()
 		end 'on'
 	end 'timedOut'
+
+	// ownEnd is what the wait may answer with nothing having ended it, none for one that Linux keeps waiting. A futex's wait may be woken for nothing
+	// (futex(2), "RETURN VALUE", FUTEX_WAIT), and epoll_wait may fail with EINTR though no signal of the program's came (ep_poll of fs/eventpoll.c;
+	// ptrace(2), "BUGS"). A wait for a lock is another operation of the same call, and gives 0 only with the lock (futex_lock_pi of kernel/futex/pi.c).
+	function ownEnd() returns Option with Count
+		return match self 'on'
+			futex gives Option.some(0)
+			remade(watched) gives Option.some(errnoWord(linuxEintr)) if watched.call == SystemCall.epollWait else Option.none
+			lockPi or
+			sleep or
+			windows or
+			vfork or
+			child gives Option.none
+		end 'on'
+	end 'ownEnd'
 
 	function text() returns String
 		return match self 'on'
@@ -170,6 +191,7 @@ union WaitOn
 			vfork(child) gives "release of the memory by process {child}"
 			child(selection) gives selection.text()
 			futex(address) gives "the futex at {address:x}"
+			lockPi(address, _) gives "the lock at {address:x}"
 			sleep gives "a sleep"
 			remade(watched) gives watched.text.clone()
 		end 'on'
@@ -178,6 +200,7 @@ union WaitOn
 	function isFutexAt(address Count) returns bool
 		return match self 'on'
 			futex(at) gives at == address
+			lockPi or
 			vfork or
 			child or
 			windows or
@@ -186,6 +209,31 @@ union WaitOn
 		end 'on'
 	end 'isFutexAt'
 
+	function isLockAt(address Count) returns bool
+		return match self 'on'
+			lockPi(at, _) gives at == address
+			vfork or
+			child or
+			futex or
+			windows or
+			remade or
+			sleep gives false
+		end 'on'
+	end 'isLockAt'
+
+	// lockOf is the word of the lock that the wait is for, where the thread at a place holds it.
+	function lockOf(holder ThreadIndex) returns Option with Count
+		return match self 'on'
+			lockPi(address, owner) gives Option.some(address) if owner == holder else Option.none
+			vfork or
+			child or
+			futex or
+			windows or
+			remade or
+			sleep gives Option.none
+		end 'on'
+	end 'lockOf'
+
 	function isRemade() returns bool
 		return match self 'on'
 			child or
@@ -193,6 +241,7 @@ union WaitOn
 			windows or
 			vfork or
 			futex or
+			lockPi or
 			sleep gives false
 		end 'on'
 	end 'isRemade'
@@ -204,6 +253,7 @@ union WaitOn
 			vfork or
 			child or
 			futex or
+			lockPi or
 			sleep gives false
 		end 'on'
 	end 'isEventQueue'
@@ -215,6 +265,7 @@ union WaitOn
 			vfork or
 			child or
 			futex or
+			lockPi or
 			remade gives false
 		end 'on'
 	end 'sleeps'
@@ -227,6 +278,7 @@ union WaitOn
 			vfork or
 			child or
 			futex or
+			lockPi or
 			sleep gives NumberedFiles.create(0)
 		end 'on'
 	end 'files'
@@ -238,6 +290,7 @@ union WaitOn
 			vfork or
 			child or
 			futex or
+			lockPi or
 			sleep gives Option.none
 		end 'on'
 	end 'file'
@@ -249,6 +302,7 @@ union WaitOn
 			vfork or
 			child or
 			futex or
+			lockPi or
 			sleep gives Midway.start
 		end 'on'
 	end 'midway'
@@ -260,6 +314,7 @@ union WaitOn
 			vfork or
 			child or
 			futex or
+			lockPi or
 			sleep gives Turn.everyone
 		end 'on'
 	end 'turn'
@@ -272,6 +327,7 @@ union WaitOn
 			vfork or
 			child or
 			futex or
+			lockPi or
 			sleep gives Option.none
 		end 'on'
 	end 'expiry'
@@ -279,11 +335,12 @@ end 'WaitOn'
 
 // RestartRule is what a signal that broke off a wait does to its call, as the call's errno tells the kernel's return to the
 // program: ERESTARTSYS's call is made again where no handler runs or the handler's action says SA_RESTART, and fails with EINTR
-// where it does not (byAction); ERESTART_RESTARTBLOCK's fails with EINTR where a handler runs and otherwise waits on to its
+// where it does not (byAction); ERESTARTNOINTR's is made again whatever runs (remade); ERESTART_RESTARTBLOCK's fails with EINTR where a handler runs and otherwise waits on to its
 // deadline (restartBlock); ERESTARTNOHAND's fails with EINTR where a handler runs and is made again where none does (unhandled); and
 // EINTR's fails with EINTR whatever runs (never).
 enum RestartRule
 	byAction
+	remade
 	restartBlock
 	unhandled
 	never

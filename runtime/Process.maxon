@@ -4685,6 +4685,38 @@ end 'endHold'
 		// The place of the wait status that the thread ended with (exit_code) in a stat, its last field.
 		let statFieldExitStatus = 52 as Count
 
+		let statFieldVirtualSize = 23 as Count
+
+		// statMemoryGone is whether a stat is of a thread that has given up its memory, as a thread does in its exit once its status is there (do_exit of
+		// kernel/exit.c). A stat may still have the status from before (do_task_stat of fs/proc/array.c reads that first), and the next one has it.
+		function statMemoryGone(stat Count, close Count) returns bool
+			let at = statFieldAt(stat, close: close, field: statFieldVirtualSize)
+			var bytes = 0 as Count
+			return digitsValue(stat, from: at, to: bytesStop(stat, from: at, limit: detailsStatBytes, sought: spaceByte), valueAddress: __Raw.addressOf(bytes)) and bytes == 0
+		end 'statMemoryGone'
+
+		// Where the arguments that a program was executed with start and end, two fields of a stat from this one on.
+		let statFieldArgumentStart = 48 as Count
+
+		let statArgumentPlaceCount = 2 as Count
+
+		let statArgumentPlacesBytes = statArgumentPlaceCount * wordBytes
+
+		// statArgumentPlaces reads the stat of a path and stores those places, zeroes where the kernel shows them to no one or there are none, and is
+		// whether the stat has them.
+		function statArgumentPlaces(path Count, places Count) returns bool
+			let scratch = allocUncounted(statScratchBytes)
+			let length = readSmallFileAt(path, buffer: scratch, room: detailsStatBytes)
+			let close = 0 as Count if failed(length) else closeParenOf(scratch, length: length)
+			var had = close != 0
+			for i in 0 upto statArgumentPlaceCount 'places'
+				let at = statFieldAt(scratch, close: close, field: statFieldArgumentStart + i)
+				had = had and digitsValue(scratch, from: at, to: bytesStop(scratch, from: at, limit: detailsStatBytes, sought: spaceByte), valueAddress: fieldAt(places, offset: entriesBytes(i, each: wordBytes)))
+			end 'places'
+			freeUncounted(scratch)
+			return had
+		end 'statArgumentPlaces'
+
 		// statExitStatus stores the wait status that the thread of the stat in a scratch ends with, and says whether the stat has one.
 		function statExitStatus(stat Count, close Count, statusAddress Count) returns bool
 			let at = statFieldAt(stat, close: close, field: statFieldExitStatus)

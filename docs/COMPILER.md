@@ -7617,16 +7617,32 @@ section ever ends. So that thread's end is the worker's, and the program is told
 - **Linux.** The run's reaper has a thread that waits for the serving one (`rt.threadEndWatch`), by `FUTEX_LOCK_PI` on a word of its own memory
   that holds that thread's id. It asks once the worker's own `execve` is past the point where the kernel takes such a lock from the thread
   (`foreignExecuted`), and before a library is loaded. The kernel gives the lock over as its holder ends, however it ends, and the holder takes no part in it. The
-  reaper then reads the thread's `stat` once (`foreignServerLooked`). Its flags tell a thread that ended by itself, by the system call `exit`
+  reaper then looks what became of the thread (`serverStanding`), by its `stat`. Its flags tell a thread that ended by itself, by the system call `exit`
   or by a seccomp filter that kills one thread, from one that a signal ended (`threadEndsAlone`). Of the first the reaper takes the status from the
   `stat`, ends the worker and relays that as the worker's status, so the program's wait is the one for the run. The second it leaves alone:
   such a signal ends the whole process, or comes from an `execve` in another thread, which ends the first thread before it takes its place.
   A process that has executed another program, by whichever thread, is that program's from then on: the call waits for its end and gives its
-  status, and no end of its first thread alone is looked at. The status that a `stat` has is 0 where the kernel keeps it from the reaper, so
+  status, and no end of its first thread alone is looked at. The reaper knows it by the arguments of the process (`serverProgram`), as a thread that has not
+  ended shows them. The worker's name this start of it, and the reaper has them, since it starts the worker (`cmdline`). A library may write over
+  them, and then the place that they are at decides, which each `execve` draws anew and which the `stat` says of a process that the reaper may trace.
+  What the reaper cannot tell ends nothing and is no end. Its limits: of a library that writes over the arguments, a thread's end alone is not told where
+  the library also forbids the trace of its process or moves them (`PR_SET_MM_MAP`), or where the reaper could not read the place, or the
+  arguments, as the worker started, as with no file descriptor left: the worker then counts as another program;
+  and where the system puts every program's stack at one place (`kernel.randomize_va_space` 0), a program with arguments as long as the worker's is
+  taken for the worker. Before Linux 5.17 only the reap says the status of a process whose first thread had left (`wait_task_zombie`, `kernel/exit.c`),
+  and `/proc` does not say it either. So the call has the process reaped where it was another program at its end (`foreignEndCode`), by a look or by the
+  name that the kernel keeps of an ended process, which is the loader's for a worker. Any other is reaped at the close, and holds its id and the
+  number of its group until then. Of a program that the same loader ran, and that ended before the reaper looked at it, such a kernel's status is the first
+  thread's. Of a worker that its library has renamed, whose serving thread ended alone and whose process another thread ended before the reaper looked, the
+  status told is the process's and not that thread's. Of a group that the reaped process led, the close takes the terminal back where no process has its number.
+  The watch may be over with the thread alive too: the kernel had no memory for the lock, or said in the middle
+  of the worker's `execve` that its holder was gone. So where the look finds the thread serving, a new watch starts after a pause, and where it cannot
+  tell, for want of a descriptor say, it looks again after a time that doubles up to a tenth of a second (`foreignServerLooked`). The pause before a new watch grows from each to the next. The status that a `stat` has is 0 where the kernel keeps it from the reaper, so
   of a worker that is not dumpable (`PR_SET_DUMPABLE`) a thread's end alone is told as `exited(0)` whatever the thread gave. Where `/proc` is not
-  there to read, or its read fails, where the kernel refuses such a lock, and where a worker's own `execve` took longer than a second, the end may not be
-  seen, and the call then waits for as long as the library's other threads live. While the library holds the reaper stopped by a `SIGSTOP` the program is told
-  nothing, and an `execve` that the library makes meanwhile can be told as `exited(0)`. A program that opens no library has none of this.
+  there to read the end is not seen, and the call then waits for as long as the library's other threads live. While the library holds the reaper stopped by a `SIGSTOP` the program is told
+  nothing. A kernel without such locks, or a sandbox, refuses them: the
+  reaper takes a free one before it has the thread wait (`endLockRefusal`), and the open fails there with the system's errno. A kernel that has no memory for the lock
+  at the moment is asked again for a second, and has the open fail after it. A program that opens no library has none of this.
 - **macOS.** The system reports the end of a process alone, so the worker ends itself: the serving thread has a value of a pthread key, whose
   destructor libpthread calls on it at a `pthread_exit` and at a cancel, and never as the process exits (`servingThreadEnded`). The key is made
   before a library is loaded, so that none can leave no key for it. The destructor asks the kernel how many threads the process has. A last
@@ -9387,7 +9403,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   - **Each seed runs one harness**, which the seed draws from a stream of its own (`model.harnessDraws`), apart from those of the
     search, so that the search of a seed is the same whichever harness it is given. A harness with a `share` has that percent of the
     seeds, and the others split the rest equally. `scheduler.maxon`, whose run makes millions of behaviours and takes about a
-    thousand times that of another harness, has a share of 1. The lane refuses (exit 2) where there is no harness,
+    thousand times that of another harness, has a share of 1. The meetings of a program and its foreign library's worker have a share of 4,
+    since a few hundred seeds find some of their plants once: a side that looks by a load whether the other sleeps. The lane refuses (exit 2) where there is no harness,
     where the shares pass 100, where they fall short of it and every harness has one, where they come to 100 and a harness has
     none, or where a program below `tests/runtime` has a refused directive. With `--harness=NAME` every seed runs the one harness
     of that name, whatever its share; the lane refuses a name that no harness has (exit 2).
@@ -9850,10 +9867,13 @@ same routines and the same image.
 - **The calls that the system breaks off.** The knob `broken calls`, which a fair coin of the seed turns on, has a call do less than it was
   asked for wherever Linux may, and nowhere else: a false alarm costs more than a fault that is missed. Each of its two parts has one
   rate for the run, from 1 in 2 to 1 in 1,024.
-  - **A wait ends by itself**, with the answer that the column `itself` of the call's row holds: `epoll_wait` with `EINTR`, a futex's wait
+  - **A wait ends by itself**, with the answer that its kind of wait has (`WaitOn.ownEnd`): `epoll_wait` with `EINTR`, a futex's wait
     with 0. The knobs `spurious futex` and `spurious epoll` end one as it begins, and this one after 1 to 1,024 more switch points of the
     run (`SelfEnd`), when other threads have moved. It counts switch points and no time, so a run in which every thread waits still ends as a
-    `hang`. No other wait ends so: Linux makes the rest again where no handler runs.
+    `hang`. No other wait ends so, the one for a lock (`FUTEX_LOCK_PI`) neither: Linux makes the rest again where no handler runs, and gives 0 for a lock
+    only with the lock.
+  - **A lock finds no memory**: `FUTEX_LOCK_PI` and `FUTEX_TRYLOCK_PI` fail with `ENOMEM` by the rate of the short transfers, before anything else,
+    as where the kernel has none for the state of a wait (`refill_pi_state_cache`).
   - **A transfer is cut short** (`Cuts`): it moves fewer bytes, and at least one. The column `short` of the call's row says that it may be,
     and the object says where (`FileObject.cuts`). A read of standard input, a pipe, may give any part of what is there; a write of standard
     output or error, pipes too, above the 4,096 bytes that a pipe takes whole (`PIPE_BUF`) may be cut at each 4,096; `getrandom` above the 256
@@ -10138,7 +10158,8 @@ same routines and the same image.
   `CLONE_VM | CLONE_VFORK | SIGCHLD` it shares memory and suspends the caller until the child releases that memory on exit or exec. Each child has its own descriptor
   slots pointing at the same open files. A single-threaded `execve` of the program loads the linked image with the supplied arguments
   and environment, closes descriptors marked close-on-exec and resets caught signals. A vfork parent can run after memory
-  release while the child still holds those descriptors. The scheduler chooses among threads of all
+  release while the child still holds those descriptors. Seeds with bit 2 set have the execve of Linux 7.3: it closes the descriptors before it
+  releases the memory, and a lock that its thread holds is refused with `ESRCH` from the release until it has the new memory. The scheduler chooses among threads of all
   processes. Mappings of the same shared file pages carry the same race history across processes.
   The system images in `model/programs.tsv` run their recorded system call sequences against the model's kernel. The table
   shares the loader's descriptor operations. `true` and `false` exit with 0 and 1. `sleep` takes one decimal duration in seconds.
@@ -10162,7 +10183,8 @@ same routines and the same image.
   adopts them, including zombies. In its absence init collects them. `PR_SET_PDEATHSIG` requests a signal at the parent's
   death. Waits and numeric signals follow current parentage. The obligation to end an attached run follows its original tree.
   A parent can wait for the stop or continuation. A group exit stops each thread on its turn. The search can switch between releasing memory, closing files and notifying the
-  parent. A leader that leaves alone waits for the last thread before the parent can collect its status. `wait4` and `waitid`
+  parent. A leader that leaves alone does so in steps too, which `stat` shows: the flag of an exit, then its code with its memory and its locks gone, then a
+  zombie. It waits for the last thread before the parent can collect its status. `wait4` and `waitid`
   can take a zombie once. `WNOWAIT` leaves it available. Seeds with bit 0 set use Linux 5.15's leader status on a peek,
   and the others use Linux 6.12's group status. Both versions send the leader's status with `SIGCHLD`.
   A pidfd becomes readable at exit and on 6.12 gains a hangup at reap.

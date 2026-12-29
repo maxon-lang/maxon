@@ -1,0 +1,82 @@
+// Linux may refuse the lock by which the end of the serving thread is told for want of memory, at one call and not at the next. The watch asks
+// again, and so the end of that thread alone, beside another of the library's, ends the call that it served. Here the kernel hands the call of the
+// lock to a thread of the test's (callsHandedOver), which refuses the first and lets the next go on. The thread that serves ends once both
+// are answered: a watch that were over with the first would ask for no second, and the test would never end.
+// with: foreigners
+// with: runtime/denials
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes listener
+//> the lock was asked for again: true
+//> the call whose thread C ended: exited(0), while the other thread runs: true
+
+#if os(Linux)
+	let sleepSeconds = 25
+
+	let boundNanos = 20000000000
+
+	typealias ThreadIds = Array with CUint64
+
+	foreign type Threads has library "libc.so.6"
+		foreign function dlsym(module CLong, name String) returns ForeignPointer
+		foreign function pthread_create(mutates thread ThreadIds, attributes ForeignPointer, start ForeignPointer, argument CSize) returns CInt
+		foreign function pthread_exit(value CSize)
+	end 'Threads'
+
+	// The words that the threads share: the descriptor of the calls handed over, and how many were answered.
+	let testCallsOffset = 0 as Count
+
+	let testAnsweredOffset = 8 as Count
+
+	let answeredCount = 2 as Count
+
+	let testWordsBytes = 16 as Count
+
+	function answersLocks(context Count)
+		let words = testThreadArgument(context)
+		let calls = __Raw.loadWord(words, offset: testCallsOffset)
+		for errno in [linuxEnomem, 0] 'answers'
+			// A call that a signal has broken off is handed over again.
+			while not handedCallAnswered(calls, errno: errno) 'taken'
+				__Raw.spinPause()
+			end 'taken'
+			countTold(words, offset: testAnsweredOffset)
+		end 'answers'
+		endTestThread(context)
+	end 'answersLocks'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt or testWatch)
+		// The filter is of the one OS thread, and of what it starts.
+		if not schedPin() then panic("main cannot keep its thread")
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testCallsOffset, value: callsHandedOver(linuxSysFutex, argument: 1, value: linuxFutexLockPi))
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("answersLocks"), argument: words)
+		var c = try Threads.open() otherwise panic("a worker did not start")
+		awaitCount(words, offset: testAnsweredOffset, count: answeredCount)
+		print("the lock was asked for again: true\n")
+		let sleep = nonNull(try c.dlsym(0, name: "sleep") otherwise panic("dlsym"), reason: "the C library has no sleep")
+		var thread = [0] as ThreadIds
+		if (try c.pthread_create(thread, attributes: ForeignPointer.none, start: sleep, argument: sleepSeconds) otherwise -1) != 0 then panic("no thread")
+		let began = monotonicNanos()
+		print("the call whose thread C ended: {ended(c)}, while the other thread runs: {__Raw.wrappingSub(monotonicNanos(), right: began) < boundNanos}\n")
+		c.close()
+		closeFd(__Raw.loadWord(words, offset: testCallsOffset))
+		_ = schedUnpin()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function ended(mutates c Threads) returns String
+		try c.pthread_exit(0) otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return "a result"
+	end 'ended'
+#endif

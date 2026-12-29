@@ -1,0 +1,240 @@
+// The reaper of a foreign library's worker watches the thread that serves by a lock, and reads the thread's stat once the watch is over. Neither has to
+// answer: the kernel can say of the thread in the middle of its execve that it is gone, or have no memory for the wait, and the reaper may be given no
+// descriptor to read by. Whichever it is, the end of that thread alone, beside another of the library's, ends the call that it served.
+//
+// A filter of the program's (denials), which the reaper has too, refuses the lock for good. Then the worker's reaper gets no descriptor from before the thread
+// ends until a while after it. Nor does it answer where a program's arguments are of one that may not be traced, as a library may have it be (PR_SET_DUMPABLE).
+//
+// Last, C executes this program in the worker, whose first thread leaves alone: that is the other program's business, and the call has the status that its
+// process ends with. It is executed as it is, from a file that its user may not read, by the system's loader, which the worker is started by too, and with
+// the reaper taking another status for what the kernel says before the reap, as one before 5.17 says the end of the first thread there (wait_task_zombie of
+// kernel/exit.c). One of these ends at once, most often before the reaper has looked at it.
+//
+// Many variables in the environment keep the kernel at the worker's execve for longer once its arguments are in place.
+// with: foreigners
+// with: runtime/calls
+// with: runtime/denials
+// with: runtime/members
+// with: runtime/threads
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes foreign
+//> a thread that ends with its lock refused by 3: exited(0), while the other thread runs: true
+//> a thread that ends with its lock refused by 12: exited(0), while the other thread runs: true
+//> while the reaper can read nothing the call waits: true
+//> a thread that ends as the reaper can read nothing: exited(0), while the other thread runs: true
+//> a thread that ends in a process that may not be traced: exited(0), while the other thread runs: true
+//> another program whose first thread leaves alone: exited(5)
+//> one that may not be read: exited(5)
+//> one that the loader executes: exited(5)
+//> one of which the kernel says the first thread's end before the reap: exited(5)
+//> one that ends at once, of which it does: exited(0)
+//> threads that end in a worker with a large environment: 10 told of 10
+
+#if os(Linux)
+	let sleepSeconds = 25
+
+	let boundNanos = 20000000000
+
+	// How long the reaper can read nothing: many times what it takes to look.
+	let unreadNanos = 200 * nanosPerMilli
+
+	let leavingMode = "leaving"
+
+	// How long the other program runs on once its first thread has left, for a look at that thread to come in.
+	let leavingNanos = 200 * nanosPerMilli
+
+	let leavingCode = 5 as Count
+
+	let commandWords = 4
+
+	let environmentVariables = 3000
+
+	let environmentStarts = 10
+
+	// The wait status of an exit with 5.
+	let plantedStatus = "1280"
+
+	// PR_SET_DUMPABLE of linux/prctl.h.
+	let setDumpable = 4
+
+	let loaderPath = "/proc/self/exe"
+
+	typealias ThreadIds = Array with CUint64
+
+	foreign type Threads has library "libc.so.6"
+		foreign function dlsym(module CLong, name String) returns ForeignPointer
+		foreign function pthread_create(mutates thread ThreadIds, attributes ForeignPointer, start ForeignPointer, argument CSize) returns CInt
+		foreign function pthread_exit(value CSize)
+		foreign function getppid() returns CInt
+		foreign function prctl(option CInt, value CSize) returns CInt
+		foreign function system(command String) returns CInt
+		foreign function strdup(text String) returns CSize
+		foreign function calloc(count CSize, bytes CSize) returns CSize
+		foreign function memcpy(target CSize, words ThreadIds, bytes CSize) returns CSize
+		foreign function execv(path CSize, words CSize) returns CInt
+
+		static function opened() returns Threads
+			return try Threads.open() otherwise panic("a worker did not start")
+		end 'opened'
+
+		// startOther starts a thread of the library's that sleeps past every bound here.
+		function startOther(mutates self)
+			let sleep = nonNull(try self.dlsym(0, name: "sleep") otherwise panic("dlsym"), reason: "the C library has no sleep")
+			var thread = [0] as ThreadIds
+			if (try self.pthread_create(thread, attributes: ForeignPointer.none, start: sleep, argument: sleepSeconds) otherwise -1) != 0 then panic("no thread")
+		end 'startOther'
+
+		// ended ends the thread that serves, and says what the call came to.
+		function ended(mutates self) returns String
+			let began = monotonicNanos()
+			try self.pthread_exit(0) otherwise (e) 'failed'
+				return "{callText(e)}, while the other thread runs: {__Raw.wrappingSub(monotonicNanos(), right: began) < boundNanos}"
+			end 'failed'
+			return "a result"
+		end 'ended'
+
+		function copied(mutates self, text String) returns CSize
+			return try self.strdup(text) otherwise panic("no memory for {text}")
+		end 'copied'
+	end 'Threads'
+
+	// What the thread that ends its worker shares with main: the worker's reaper, 0 before the worker is there, whether the reaper can read nothing, and whether
+	// the call has returned.
+	let callReaperOffset = 0 as Count
+
+	let callUnreadOffset = 8 as Count
+
+	let callDoneOffset = 16 as Count
+
+	let callBytes = 24 as Count
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		if streq(ownArgument(1), right: leavingMode) then return leavesAlone()
+		for errno in [linuxEsrch, linuxEnomem] 'refusals'
+			_ = greenAwait(startHelper(__Raw.codeAddress("endsUnwatched"), argument: errno))
+		end 'refusals'
+		readsNothing()
+		endsUntraceable()
+		print("another program whose first thread leaves alone: {executed(ownPath())}\n")
+		let unreadable = "/var/tmp/maxon-unreadable-{osProcessId()}"
+		shell("cp {ownPath()} {unreadable} && chmod 0111 {unreadable}")
+		print("one that may not be read: {executed(unreadable)}\n")
+		shell("rm -f {unreadable}")
+		print("one that the loader executes: {executed(loaderPath, program: ownPath())}\n")
+		variableSet(reaperStatusVariable, value: "0")
+		print("one of which the kernel says the first thread's end before the reap: {executed(ownPath())}\n")
+		variableSet(reaperStatusVariable, value: plantedStatus)
+		print("one that ends at once, of which it does: {executed("/bin/true")}\n")
+		variableSet(reaperStatusVariable, value: "0")
+		manyVariables()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	// The filter binds the OS thread for its life, which the pin that is never let go keeps for this green thread, and ends with it.
+	function endsUnwatched(g Count) returns Count
+		if not schedPin() then panic("the green thread cannot keep its thread")
+		let errno = greenArgument(g, index: 0)
+		callRefusedWhere(linuxSysFutex, argument: 1, value: linuxFutexLockPi, errno: errno)
+		var c = Threads.opened()
+		c.startOther()
+		print("a thread that ends with its lock refused by {errno}: {c.ended()}\n")
+		c.close()
+		return 0
+	end 'endsUnwatched'
+
+	function readsNothing()
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		let call = keep(callBytes)
+		fillWords(call, bytes: callBytes, word: 0)
+		let caller = startHelper(__Raw.codeAddress("endsUnread"), argument: call)
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(call, right: callReaperOffset))
+		let reaper = __Raw.loadWord(call, offset: callReaperOffset)
+		let before = descriptorsRefused(reaper)
+		__Raw.storeRelease(call, offset: callUnreadOffset, value: set)
+		testStateChanged(schedulerOfThread())
+		greenSleep(unreadNanos)
+		print("while the reaper can read nothing the call waits: {__Raw.loadAcquire(call, offset: callDoneOffset) == unset}\n")
+		descriptorsGiven(before, process: reaper)
+		_ = greenAwait(caller)
+	end 'readsNothing'
+
+	function endsUnread(g Count) returns Count
+		let call = greenArgument(g, index: 0)
+		var c = Threads.opened()
+		c.startOther()
+		let reaper = try c.getppid() otherwise panic("the worker has no parent")
+		__Raw.storeRelease(call, offset: callReaperOffset, value: try reaper as Count otherwise panic("the reaper's id is no count"))
+		testStateChanged(schedulerOfThread())
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(call, right: callUnreadOffset))
+		let told = c.ended()
+		__Raw.storeRelease(call, offset: callDoneOffset, value: set)
+		print("a thread that ends as the reaper can read nothing: {told}\n")
+		c.close()
+		return 0
+	end 'endsUnread'
+
+	function variableSet(name String, value String)
+		if not osSetEnvironmentVariable(name, value: value) then panic("the variable {name} was not set")
+	end 'variableSet'
+
+	function manyVariables()
+		for i in 0 upto environmentVariables 'variables'
+			variableSet("MAXON_FILLS_{i}", value: "v")
+		end 'variables'
+		var told = 0 as Count
+		for _ in 0 upto environmentStarts 'starts'
+			var c = Threads.opened()
+			c.startOther()
+			if c.ended() == "exited(0), while the other thread runs: true" then told = told + 1
+			c.close()
+		end 'starts'
+		print("threads that end in a worker with a large environment: {told} told of {environmentStarts}\n")
+	end 'manyVariables'
+
+	function endsUntraceable()
+		var c = Threads.opened()
+		c.startOther()
+		if (try c.prctl(setDumpable, value: 0) otherwise -1) != 0 then panic("the worker may be traced still")
+		print("a thread that ends in a process that may not be traced: {c.ended()}\n")
+		c.close()
+	end 'endsUntraceable'
+
+	function shell(command String)
+		var c = Threads.opened()
+		if (try c.system(command) otherwise -1) != 0 then panic("the shell failed: {command}")
+		c.close()
+	end 'shell'
+
+	// executed is what the call came to in which C executed a file with this program's mode as its last argument, after the program's path for the loader.
+	function executed(file String, program String = "") returns String
+		var c = Threads.opened()
+		let path = c.copied(file)
+		let mode = c.copied(leavingMode) as CUint64
+		let words = [path as CUint64, mode, 0, 0] as ThreadIds if program == "" else [path as CUint64, c.copied(program) as CUint64, mode, 0] as ThreadIds
+		let command = try c.calloc(commandWords as CSize, bytes: wordBytes as CSize) otherwise panic("no memory for the command")
+		_ = try c.memcpy(command, words: words, bytes: (commandWords * wordBytes) as CSize) otherwise panic("the command was not copied")
+		_ = try c.execv(path, words: command) otherwise (e) 'failed'
+			c.close()
+			return callText(e)
+		end 'failed'
+		c.close()
+		return "a result"
+	end 'executed'
+
+	// leavesAlone ends the first thread of the other program, whose process another thread ends.
+	function leavesAlone() returns ExitCode
+		if not schedPin() then panic("main cannot keep its thread")
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("endsProcess"), argument: 0)
+		_ = __Raw.syscall1(linuxSysExit, arg1: 0)
+		panic("the first thread did not leave")
+	end 'leavesAlone'
+
+	function endsProcess(context Count)
+		sleepMicros(context, micros: leavingNanos / nanosPerMicro)
+		exitProcess(leavingCode)
+	end 'endsProcess'
+#endif

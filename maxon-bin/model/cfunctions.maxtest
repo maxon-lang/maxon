@@ -118,3 +118,37 @@ test 'a library may close a number twice, and what the worker then does with it 
 	expectErrno(m, number: linuxSysClose, args: [own] as Words, errno: linuxEbadf)
 	Expect.isTrue(m.memory.races.badCall.isSome())
 end 'a library may close a number twice, and what the worker then does with it is no finding, as its own second close is'
+
+function errnoOfC(mutates m Machine) returns Count
+	return try m.memory.loadWord(scratch, width: ir.RawWidth.width32) otherwise panic("errno is not mapped")
+end 'errnoOfC'
+
+test 'a function of C that did what it was asked may have changed errno, never to 0, and free and the text of an error keep it'
+	let kept = 12345 as Count
+	for (called, keeps) in [(CFunction.abs, false), (CFunction.free, true), (CFunction.dlerror, true)] 'functions'
+		var m = cRig(called, argument: 0)
+		var state = m.libcState()
+		state.failure = Option.some(LoaderFailure.make("a text", errno: Option.none))
+		m.process.libc = Option.some(state)
+		m.setErrno(kept)
+		runsC(m)
+		let errno = errnoOfC(m)
+		Expect.isTrue(errno != 0 and (errno == kept) == keeps, message: "{cFunctionName(called)} leaves the errno {errno}")
+	end 'functions'
+end 'a function of C that did what it was asked may have changed errno, never to 0, and free and the text of an error keep it'
+
+test 'the text of an error of the loader is gone with its next call'
+	var m = cRig(CFunction.dlerror, argument: 0)
+	var state = m.libcState()
+	state.failure = Option.some(LoaderFailure.make("a text", errno: Option.none))
+	m.process.libc = Option.some(state)
+	runsC(m)
+	let text = m.thread.regs.word(handlerResult())
+	Expect.equal(storedText(m, address: text, count: 6), expected: "a text")
+	m.thread.regs.setSp(callerStack)
+	store64(m.memory, address: callerStack, value: callerCode)
+	m.thread.pc = cAddress(CFunction.dlerror)
+	runsC(m)
+	Expect.equal(m.thread.regs.word(handlerResult()), expected: 0)
+	Expect.isTrue(storedText(m, address: text, count: 6) != "a text", message: "the text is still there")
+end 'the text of an error of the loader is gone with its next call'
