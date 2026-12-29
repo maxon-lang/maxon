@@ -2240,6 +2240,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 20:08:20 | 07d4710c | CI's x64 Windows gate runs the server tests and the behaviours as two jobs | 580383 | 10449 | 10123 | 10116 | 28407168 | 2162.5 | 2279.8 | eric-pc x64-windows | Instructions +3.83% since f885fe9b | 5409 | 125898 | 2.5 | 1.7 | 1.3 | 32527 | — | 284506870332 (index 97.799505, 7d81ad32) |
 | 2026-12-29 20:13:09 | 0dc4b121 | Reading a directory and opening a file copy each name once | 580386 | 10578 | 10303 | 10082 | 28407808 | 2166.8 | 2282.0 | eric-pc x64-windows | Instructions +3.73% since f885fe9b | 5334 | 125910 | 3.2 | 0.5 | 1.1 | 32555 | — | 284860944940 (index 97.708308, 7d81ad32) |
 | 2026-12-29 20:28:27 | f6a690c0 | maxon profile run has the program take its own samples, and the sampler that looked in from outside goes | 578121 | 10358 | 10097 | 10217 | 28282048 | 2158.2 | 2272.0 | eric-pc x64-windows | Instructions +3.55% since f885fe9b | 5337 | 124076 | 2.9 | 1.4 | 0.9 | 32353 | — | 282699213234 (index 97.532860, per 1000 lines) |
+| 2026-12-29 20:36:32 | e5e3c5cc | The model's forged races name who forges, a second join is a gap, and every thread leaves in steps | 578224 | 10458 | 10033 | 9921 | 28286144 | 2160.4 | 2270.5 | eric-pc x64-windows | Instructions +3.67% since f885fe9b | 5331 | 124076 | 1.6 | 1.2 | 0.6 | 32787 | — | 282733068291 (index 97.647875, f6a690c0) |
 
 ## Accepted rises
 
@@ -3646,6 +3647,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 20:08:20 | 07d4710c | eric-pc x64-windows | 6 | 51695557 | 11509.5 | 15546 | 1195.6 | 1.998 | 2.30 | 1.83 | — | 31837063 | 2.000 |
 | 2026-12-29 20:13:09 | 0dc4b121 | eric-pc x64-windows | 6 | 51690355 | 11508.8 | 15515 | 1200.3 | 1.998 | 2.23 | 1.83 | — | 31837065 | 2.000 |
 | 2026-12-29 20:28:27 | f6a690c0 | eric-pc x64-windows | 6 | 51661505 | 11507.4 | 15453 | 1202.2 | 1.998 | 2.32 | 1.82 | — | 31824391 | 2.000 |
+| 2026-12-29 20:36:32 | e5e3c5cc | eric-pc x64-windows | 6 | 51661505 | 11507.4 | 15437 | 1196.1 | 1.998 | 2.29 | 1.83 | — | 31824391 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
