@@ -2,62 +2,113 @@
 // called back runs: here one that takes longer than the whole deadline. A call that is made in the callback has a whole deadline of its
 // own, also where less than it took is left of the one around it. What is left of a call is kept across its callback, so C that rests
 // before and after it is held to one deadline.
+//
+// How long a thread waits for its processor is not known, so C may be late for any deadline, and a reply that is there once the time is
+// spent is taken. Each call is held to what is so all the same: it returns, or it ends no sooner than its time was over, which goes on from the
+// callback's end with what was left as it began. C that never returns ends in the second way alone. No more is left in the callback than C's rest leaves.
 // with: runtime/deadlines
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
 // unsupported-targets: wasm32-wasi
-// model-gap: processes foreign
-//> a callback of 700 ms in a call with 500 ms: returned 7
-//>   the call in the callback, which rests for 300 ms: returned 5
-//> C rests for 300 ms and calls back, where the callback's call rests for 300 ms: returned 7
-//> C rests for 300 ms before a callback and 300 ms after it: deadline passed
+//> a callback of 400 ms in a call with 300 ms: returned, or had its time: true
+//>   the call in the callback, which rests for 200 ms: returned, or had its time: true, as much left of the call around it: true
+//> C rests for 200 ms and calls back, where the callback's call rests for 200 ms: returned, or had its time: true
+//>   no more than 100 ms was left in the callback: true
+//> C rests for 200 ms before a callback of 400 ms and never returns: deadline passed, had its time: true
+//>   no more than 100 ms was left in the callback: true
 
 #if os(Windows) or os(Linux) or os(macOS)
-	let deadlineMs = 500 as Count
+	let deadlineMs = 300 as Count
 
-	let longerMs = 700 as Count
+	let longerMs = 400 as Count
 
-	let restMs = 300 as Count
+	let restMs = 200 as Count
 
-	// What the callbacks get as the library value: the worker.
-	let benchBytes = 8 as Count
+	#if os(Windows)
+		// How much sooner than it was asked to a sleep of C's may end: a tick of the system's clock.
+		let earlyMs = 16 as Count
+	#else
+		let earlyMs = 0 as Count
+	#endif
+
+	let outOfTime = "deadline passed"
+
+	// What the callbacks get as the library value: the worker, what was left of the call as its callback began, when that ended, and whether a call in it
+	// ran out of its time, which ends the worker. The last three stay 0 where the call's time is over before C calls back.
+	let benchWorker = 0 as Count
+
+	let benchLeft = 8 as Count
+
+	let benchEnded = 16 as Count
+
+	let benchInnerOut = 24 as Count
+
+	let benchBytes = 32 as Count
+
+	// took has a callback that began with left of the call around it end now.
+	function took(bench Count, left Count, area Count) returns Count
+		gives(area, result: 7)
+		__Raw.storeWord(bench, offset: benchLeft, value: left)
+		__Raw.storeWord(bench, offset: benchEnded, value: monotonicNanos())
+		return foreignOk
+	end 'took'
 
 	function takesLong(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let left = wordAt(wordAt(bench, offset: benchWorker), offset: foreignLeft)
 		greenSleep(sleepNanos(longerMs))
-		gives(area, result: 7)
-		return foreignOk
+		return took(bench, left: left, area: area)
 	end 'takesLong'
 
 	function callsAgain(box Count, library Count, area Count) returns Count
-		let worker = wordAt(wordAt(library, offset: 0), offset: 0)
-		print("  the call in the callback, which rests for {restMs} ms: {restedThenGiven(worker, ms: restMs, word: 5)}\n")
-		gives(area, result: 7)
-		return foreignOk
+		let bench = wordAt(library, offset: 0)
+		let worker = wordAt(bench, offset: benchWorker)
+		let left = wordAt(worker, offset: foreignLeft)
+		let begun = monotonicNanos()
+		let outcome = restedThenGiven(worker, ms: restMs, word: 5)
+		let holds = outcome == "returned 5" or hadItsTime(outcome, since: begun, left: deadlineMs * nanosPerMilli)
+		print("  the call in the callback, which rests for {restMs} ms: returned, or had its time: {holds}, as much left of the call around it: {wordAt(worker, offset: foreignLeft) == left}\n")
+		if outcome == outOfTime then __Raw.storeWord(bench, offset: benchInnerOut, value: 1)
+		return took(bench, left: left, area: area)
 	end 'callsAgain'
 
-	function returnsAtOnce(box Count, library Count, area Count) returns Count
-		gives(area, result: 7)
-		return foreignOk
-	end 'returnsAtOnce'
+	// hadItsTime is whether a call ran out of its time, and no sooner than left was over since a reading of the clock.
+	function hadItsTime(outcome String, since Count, left Count) returns bool
+		return outcome == outOfTime and __Raw.wrappingSub(monotonicNanos(), right: since) >= left
+	end 'hadItsTime'
 
-	function harness() returns ExitCode
+	// around makes a call of C, on a worker of its own, that rests before it calls back and after that, tells how it ended, and says of a rest
+	// before the callback what that left.
+	function around(name String, code Count, before Count, after Count, what String)
 		let worker = restingWorker()
 		foreignDeadlineSet(worker, millis: deadlineMs)
 		let bench = allocUncounted(benchBytes)
-		__Raw.storeWord(bench, offset: 0, value: worker)
-		let long = callbackTypeOf(__Raw.codeAddress("takesLong"), name: "Long")
-		let again = callbackTypeOf(__Raw.codeAddress("callsAgain"), name: "Again")
-		let once = callbackTypeOf(__Raw.codeAddress("returnsAtOnce"), name: "Once")
-		print("a callback of {longerMs} ms in a call with {deadlineMs} ms: {calledBack(worker, bench: bench, callbackType: long, before: 0, after: 0)}\n")
-		let nested = calledBack(worker, bench: bench, callbackType: again, before: restMs, after: 0)
-		print("C rests for {restMs} ms and calls back, where the callback's call rests for {restMs} ms: {nested}\n")
-		print("C rests for {restMs} ms before a callback and {restMs} ms after it: {calledBack(worker, bench: bench, callbackType: once, before: restMs, after: restMs)}\n")
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		for word in [benchLeft, benchEnded, benchInnerOut] 'words'
+			__Raw.storeWord(bench, offset: word, value: 0)
+		end 'words'
+		let callbackType = callbackTypeOf(code, name: name)
+		let outcome = calledBack(worker, bench: bench, callbackType: callbackType, before: before, after: after)
+		let left = wordAt(bench, offset: benchLeft)
+		let had = hadItsTime(outcome, since: wordAt(bench, offset: benchEnded), left: left)
+		if after == neverReturns 'never'
+			print("{what}: {outcome}, had its time: {had}\n")
+		end 'never' else 'returns'
+			let ended = outcome == "ended" and wordAt(bench, offset: benchInnerOut) != 0
+			print("{what}: returned, or had its time: {outcome == "returned 7" or had or ended}\n")
+		end 'returns'
+		if before != 0 then print("  no more than {deadlineMs - restMs} ms was left in the callback: {left <= (deadlineMs - restMs + earlyMs) * nanosPerMilli}\n")
 		foreignClose(worker)
-		callbackTypeDropped(long)
-		callbackTypeDropped(again)
-		callbackTypeDropped(once)
+		callbackTypeDropped(callbackType)
 		freeUncounted(bench)
+	end 'around'
+
+	function harness() returns ExitCode
+		let long = __Raw.codeAddress("takesLong")
+		around("Long", code: long, before: 0, after: 0, what: "a callback of {longerMs} ms in a call with {deadlineMs} ms")
+		around("Again", code: __Raw.codeAddress("callsAgain"), before: restMs, after: 0, what: "C rests for {restMs} ms and calls back, where the callback's call rests for {restMs} ms")
+		around("Long", code: long, before: restMs, after: neverReturns, what: "C rests for {restMs} ms before a callback of {longerMs} ms and never returns")
 		return 0
 	end 'harness'
 #else

@@ -160,6 +160,74 @@ test 'a model-gap directive holds the run to ending in exactly that gap, and a r
 	if signalled.outcome != TestOutcome.testFailed or not signalled.detail.contains("stale") then panic("modelcorpus: a run that a signal ended passed or does not call the directive stale: {signalled.detail}")
 end 'a model-gap directive holds the run to ending in exactly that gap, and a run that the process ends makes it stale'
 
+// modelFoundOutcome is a run on the machine model that oracle ended, after it wrote out.
+function modelFoundOutcome(oracle interp.Oracle, out String) returns model.ModelOutcome
+	return model.ModelOutcome.make(model.ModelEnd.found(interp.OracleFailure.make(oracle, found: "a finding")), out: String.toByteArray(out), err: ByteArray.create(0), switchPoints: 0, steps: 0)
+end 'modelFoundOutcome'
+
+let modelEndLines = ["// model-end: forges raw race: it writes over words", "// model-end: forges bad descriptor: it closes a file", "// model-end: costs: many calls"]
+
+let modelEndOracles = [interp.Oracle.rawRace, interp.Oracle.badDescriptor, interp.Oracle.livelock]
+
+test 'a model-end directive holds the run to the finding of the oracle that it names, and any other finding, a gap or a wrong output fails'
+	for (i, line) in modelEndLines.enumerated() 'lines'
+		let expect = threeLines(line)
+		for (k, oracle) in modelEndOracles.enumerated() 'oracles'
+			let result = modelRunResult(modelFoundOutcome(oracle, out: "one\n"), expect: expect, file: "p.maxon")
+			if i == k and result.outcome != TestOutcome.testPassed then panic("modelcorpus: `{line}` fails the finding that it names: {result.detail}")
+			if i != k and (result.outcome != TestOutcome.testFailed or not result.detail.contains("the program says // model-end:")) then panic("modelcorpus: `{line}` passes the finding of the {oracle.name} oracle: {result.detail}")
+		end 'oracles'
+		let hang = modelRunResult(modelFoundOutcome(interp.Oracle.hang, out: "one\n"), expect: expect, file: "p.maxon")
+		if hang.outcome != TestOutcome.testFailed then panic("modelcorpus: `{line}` excuses a hang")
+		let gap = modelRunResult(modelGapOutcome(model.GapKind.processes, out: "one\n"), expect: expect, file: "p.maxon")
+		if gap.outcome != TestOutcome.testFailed then panic("modelcorpus: `{line}` excuses a gap")
+		let strayed = modelRunResult(modelFoundOutcome(modelEndOracles.get(i), out: "zero\n"), expect: expect, file: "p.maxon")
+		if strayed.outcome != TestOutcome.testFailed or not strayed.detail.contains("wrote what the program does not") then panic("modelcorpus: `{line}` passes an output that the program does not write: {strayed.detail}")
+	end 'lines'
+end 'a model-end directive holds the run to the finding of the oracle that it names, and any other finding, a gap or a wrong output fails'
+
+test 'a run that comes to its own end or that a signal ends makes a model-end directive stale'
+	for line in modelEndLines 'lines'
+		for ended in [modelExitOutcome(2, out: "one\ntwo\n"), signalOutcome(9, out: "one\n")] 'endings'
+			let result = modelRunResult(ended, expect: threeLines(line), file: "p.maxon")
+			if result.outcome != TestOutcome.testFailed or not result.detail.contains("stale") then panic("modelcorpus: `{line}` passes a run that ended, or is not called stale: {result.detail}")
+		end 'endings'
+	end 'lines'
+end 'a run that comes to its own end or that a signal ends makes a model-end directive stale'
+
+test 'a model-end directive is refused beside another end, and in a program that is no test of the runtime'
+	for (i, other) in ["// model-gap: files", "// model-harness: processors 1 2"].enumerated() 'others'
+		let expect = directivesOf(["p.maxon"], texts: ["{modelEndLines.get(i)}\n{other}\n"], isProject: false)
+		requireRefusal(expect, fragments: fragmentsOf("p.maxon", second: "has one end"), what: "a model-end beside {other}")
+	end 'others'
+	var strange = expectationOfLine(modelEndLines.get(0))
+	refuseModelDirectives(strange, file: "tests/run/p.maxon")
+	requireRefusal(strange, fragments: fragmentsOf("tests/run/p.maxon", second: "directive of the tests of the runtime"), what: "a model-end in another tier")
+end 'a model-end directive is refused beside another end, and in a program that is no test of the runtime'
+
+let malformedEndOption = "--malformed-model-end="
+
+let malformedEnds = ["forges", "forges hang: it waits", "costs", "costs: ", "cost: many calls"]
+
+test 'a model-end directive that names no kind or gives no reason ends the read, with the kinds that there are'
+	for (i, value) in malformedEnds.enumerated() 'values'
+		if table.startedWith("{malformedEndOption}{i}") and expectationOfLine("// model-end: {value}").modelEnd.isSome() then panic("modelcorpus: a malformed directive was read")
+	end 'values'
+	for i in 0 upto malformedEnds.count() 'values'
+		table.expectPanicOfSecondRun("{malformedEndOption}{i}", expected: "forges raw race, forges bad descriptor, costs")
+	end 'values'
+end 'a model-end directive that names no kind or gives no reason ends the read, with the kinds that there are'
+
+test 'the corpus gives a program that says it costs too much few steps, and a run that is over by then fails'
+	let expect = expectationOfLine("// model-end: costs: many calls")
+	let program = modelProgramOfSource("costly", source: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	let plan = ModelPlan.ofCorpus(program, file: "costly.maxon", expect: expect)
+	Expect.equal(plan.steps, expected: costlyModelSteps)
+	Expect.equal(ModelPlan.ofCorpus(program, file: "costly.maxon", expect: expectationOfLine("//> one")).steps, expected: model.stepBound)
+	let over = modelRunResult(plan.run(program, seed: 0, races: model.RaceMode.ends), expect: expect, file: "costly.maxon")
+	if over.outcome != TestOutcome.testFailed or not over.detail.contains("stale") then panic("modelcorpus: a run that was over in time passes: {over.detail}")
+end 'the corpus gives a program that says it costs too much few steps, and a run that is over by then fails'
+
 // threeLines is the directives and the output of a program that writes two lines.
 function threeLines(directive String) returns Expectation
 	var lines = StringArray.create(0)

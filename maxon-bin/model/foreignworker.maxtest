@@ -72,3 +72,18 @@ test 'a process that C forks has a C library of its own, and a read of the threa
 	_ = m.threadContext()
 	Expect.contains(m.takeEnding().finding().unwrap().found, needle: "reads the context of its thread")
 end 'a process that C forks has a C library of its own, and a read of the thread context there is a finding'
+
+test 'C runs a worker on the whole stack that the loader mapped for it, below which lies a page that nothing maps, and a frame past its low end is a finding'
+	var m = rigOf(ir.irProject(target: ast.Target.linuxX64()), linked: backend.linkOfImage(ast.TargetSystem.linux), input: ByteArray.create(0), seed: 0)
+	m.startWorker(ExecImage.make(m.process.image, path: systemLoaderPath, args: [systemLoaderPath, programPath] as Texts, env: Texts.create(0)))
+	let stack = m.thread.stack.clone()
+	Expect.isTrue(stack.holds(m.thread.regs.sp()), message: "the worker starts off its stack")
+	Expect.isTrue(m.memory.isMapped(stack.low, length: ir.wrapSub(stack.high, b: stack.low)), message: "no part of the stack is missing")
+	Expect.isFalse(m.memory.isMapped(ir.wrapSub(stack.low, b: linuxPageBytes), length: linuxPageBytes), message: "the page below the stack")
+	Expect.isFalse(m.memory.isMapped(stack.high, length: linuxPageBytes), message: "the page above the stack")
+	m.thread.running = Running.cRunning(CStep.make(CFunction.close, step: 0))
+	m.lowerSp(stack.low)
+	Expect.isFalse(m.halted(), message: "the whole stack is C's")
+	m.push(0)
+	Expect.contains(m.takeEnding().finding().unwrap().found, needle: "below the low end of the stack that it runs on, [{stack.low:x}, {stack.high:x})")
+end 'C runs a worker on the whole stack that the loader mapped for it, below which lies a page that nothing maps, and a frame past its low end is a finding'

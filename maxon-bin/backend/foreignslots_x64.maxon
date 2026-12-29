@@ -11,7 +11,7 @@
 // arguments; below it the registers that Win64 has a callee keep and the internal convention does not, the flags, C's two words of
 // float modes, the word of its errors, the words of the running stack that it left, the registers that both keep, the record of its registers, and at the
 // stack pointer the room of the entry's own stack record.
-let slotStubReturn = 8
+export let slotStubReturn = 8
 
 let slotCallerStack = slotStubReturn + 8
 
@@ -294,20 +294,40 @@ end 'emitSlotLeftFrame'
 // The frame of System V's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's stack arguments; below it C's two
 // words of float modes, the word of its errors, the words of the running stack that it left, the registers that System V has a callee keep, and the
 // record of C's registers.
-let sysVSlotCallerStack = 16
+export let sysVSlotCallerStack = 16
 
-let sysVSlotStackArguments = sysVSlotCallerStack + 8
+export let sysVSlotStackArguments = sysVSlotCallerStack + 8
 
-let sysVSlotSseModes = -4
+export let sysVSlotSseModes = -4
 
-let sysVSlotX87Modes = sysVSlotSseModes - 4
+export let sysVSlotX87Modes = sysVSlotSseModes - 4
 
-let sysVSlotErrors = sysVSlotX87Modes - 8
+export let sysVSlotErrors = sysVSlotX87Modes - 8
 
-let sysVSlotStackWords = sysVSlotErrors - fromCKeptBytes
+export let sysVSlotStackWords = sysVSlotErrors - fromCKeptBytes
+
+// How many registers of floats C passes arguments in, which the record of C's registers has.
+export let sysVSlotFloats = x64LinuxHostFloatArgCount
 
 // How far below the frame record those words reach.
 let sysVSlotStateBytes = 32 as Count
+
+// sysVSlotKept is the registers that System V's entry stores, by their numbers in the register file, and sysVSlotKeptBelow how far below the frame record
+// the one at an index of them lies.
+export function sysVSlotKept() returns project.CountList
+	return keptByBoth(x64Arch, system: ast.TargetSystem.linux, class: RegClass.gpr)
+end 'sysVSlotKept'
+
+export function sysVSlotKeptBelow(index Count) returns Count
+	return addCounts(sysVSlotStateBytes, b: target.product(table.successor(index), b: wordBytes))
+end 'sysVSlotKeptBelow'
+
+// sysVSlotFrameBytes is how far below the frame record the record of C's registers lies, at the low end of the frame. The frame record lies a word past a
+// multiple of 16.
+export function sysVSlotFrameBytes() returns Count
+	let used = addCounts(sysVSlotKeptBelow(sysVSlotKept().count()), b: foreignFrameBytes)
+	return try target.alignUp(used, alignment: xmmSlotBytes) - wordBytes otherwise panic("backend: an entry without a frame")
+end 'sysVSlotFrameBytes'
 
 // emitSysVForeignSlots writes the section for x64-linux.
 function emitSysVForeignSlots(mutates u CodeUnit) returns SlotFrameSteps
@@ -333,13 +353,11 @@ function emitSysVSlotEntry(mutates u CodeUnit) returns SlotFrameSteps
 	steps.push(SlotFrameStep.make(SlotFrameChange.recordPushed, past: x64RecordPushedPast))
 	steps.push(SlotFrameStep.make(SlotFrameChange.recordPointed, past: x64RecordPointedPast))
 	u.asm.clearDirection()
-	let kept = keptByBoth(x64Arch, system: ast.TargetSystem.linux, class: RegClass.gpr)
-	let used = addCounts(sysVSlotStateBytes, b: addCounts(foreignFrameBytes, b: target.product(kept.count(), b: wordBytes)))
-	// The frame record lies a word past a multiple of 16.
-	let below = try target.alignUp(addCounts(used, b: wordBytes), alignment: xmmSlotBytes) - wordBytes otherwise panic("backend: an entry without a frame")
+	let kept = sysVSlotKept()
+	let below = sysVSlotFrameBytes()
 	u.asm.subImm(rsp, imm: imm32Of(below))
 	for (index, r) in kept.enumerated() 'kept'
-		let at = addCounts(sysVSlotStateBytes, b: target.product(table.successor(index as Count), b: wordBytes))
+		let at = sysVSlotKeptBelow(index as Count)
 		u.asm.store(rbp, disp: negatedImm32(at), src: target.x64RegisterOf(regNumOfCount(r)))
 		noteFrameChange(steps, at: u.asm.pos(), start: start, change: SlotFrameChange.registerStored(r, below: at))
 	end 'kept'
@@ -348,7 +366,7 @@ function emitSysVSlotEntry(mutates u CodeUnit) returns SlotFrameSteps
 	for index in 0 upto x64LinuxHostArgCount 'words'
 		u.asm.store(rsp, disp: sysVSlotWord(foreignFrameWordsOffset, index: index as Count), src: x64LinuxHostArg(index as Count))
 	end 'words'
-	for index in 0 upto x64LinuxHostFloatArgCount 'floats'
+	for index in 0 upto sysVSlotFloats 'floats'
 		u.asm.moveFromVector(rax, src: x64VectorOfNumber(x64LinuxHostFloatArg(index as Count)))
 		u.asm.store(rsp, disp: sysVSlotWord(foreignFrameFloatsOffset, index: index as Count), src: rax)
 	end 'floats'

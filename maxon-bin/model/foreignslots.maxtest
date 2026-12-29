@@ -1,0 +1,205 @@
+// The entry of the slots, on a thread of C's whose words name no stack record. The runtime's functions that it calls are the test's: they give and take
+// words that the test knows. Where the entry stores what C keeps is what the test of its bytes says (the entry of the slots of System V, in the backend).
+let slotSection = 0x10000 as Count
+
+let entered = 0x20000 as Count
+
+let errorsHeld = 0x21000 as Count
+
+let errorsPutBack = 0x22000 as Count
+
+let codeOfC = 0x401000 as Count
+
+let slotOfTest = 5 as Count
+
+let otherSlot = 9 as Count
+
+// The thread's words lie in the first page, below which the stack of C has no room: its guard page.
+let threadPointer = scratch + linuxPageBytes / 2
+
+let lowOfStack = scratch + linuxPageBytes
+
+let highOfStack = scratch + 4 * linuxPageBytes
+
+// The stack pointer as C calls, at a multiple of 16.
+let stackOfC = highOfStack - 0x100
+
+let errorsOfC = 0x2100000022 as Count
+
+let answerOfProgram = 0x7777 as Count
+
+let secondWord = 0x8888 as Count
+
+let floatOfResult = 0x3FF8000000000000 as Count
+
+function wordOf(register Count) returns Count
+	return ir.wrapAdd(0x5000, b: register)
+end 'wordOf'
+
+function slotRig() returns Machine
+	var linked = backend.linkOfIntrinsic(ir.rtSymbol(ir.Rt.rtForeignSlots), start: slotSection)
+	backend.placeSymbol(linked, symbol: ir.rtSymbol(ir.Rt.rtForeignEntered), start: entered)
+	backend.placeSymbol(linked, symbol: ir.rtSymbol(ir.Rt.rtForeignErrorsHeld), start: errorsHeld)
+	backend.placeSymbol(linked, symbol: ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack), start: errorsPutBack)
+	var m = rigOf(ir.irProject(target: ast.Target.linuxX64()), linked: linked, input: ByteArray.create(0), seed: 0)
+	m.thread.locals = ThreadLocals.atFs(threadPointer)
+	m.thread.ownStack = StackSpan.make(lowOfStack, high: highOfStack)
+	m.thread.stack = m.thread.ownStack.clone()
+	for number in 0 upto generalCount + vectorCount 'registers'
+		m.thread.regs.setWord(number, value: wordOf(number))
+	end 'registers'
+	m.thread.regs.setSp(stackOfC)
+	return m
+end 'slotRig'
+
+// callsSlot is C's call of a slot from the stack pointer that it has.
+function callsSlot(mutates m Machine, slot Count)
+	m.push(codeOfC)
+	m.thread.pc = ir.wrapAdd(slotSection, b: ir.wrapMul(slot, b: foreignSlotStubBytes))
+end 'callsSlot'
+
+// runsTo runs the section until it goes to an address, as it does by the steps that its calls return to.
+function runsTo(mutates m Machine, address Count) throws TestFailure
+	let symbol = ir.rtSymbol(ir.Rt.rtForeignSlots)
+	m.thread.running = Running.intrinsicRunning(symbol.clone())
+	while m.thread.pc >= slotSection and m.thread.pc < entered and not m.halted() 'section'
+		_ = runSlotCode(m, symbol: symbol, step: ir.wrapSub(m.thread.pc, b: slotSection), start: slotSection)
+	end 'section'
+	try Expect.isFalse(m.halted(), message: "the entry ends the run")
+	try Expect.equal(m.thread.pc, expected: address)
+end 'runsTo'
+
+// answers is a function of the runtime's that gives a word, and keeps only what C's functions keep, which the internal convention has it keep too.
+function answers(mutates m Machine, value Count)
+	for number in 0 upto generalCount + vectorCount 'registers'
+		if not cKeptRegisters.contains(number) then m.thread.regs.setWord(number, value: 0xBAD)
+	end 'registers'
+	m.thread.regs.setWord(resultNumber(false), value: value)
+	m.returnFrom()
+end 'answers'
+
+// entersProgram goes from C's call of a slot to the runtime's function that serves it, and gives the record of C's registers that this gets.
+function entersProgram(mutates m Machine, slot Count) returns Count throws TestFailure
+	callsSlot(m, slot: slot)
+	try runsTo(m, address: errorsHeld)
+	answers(m, value: errorsOfC)
+	try runsTo(m, address: entered)
+	try Expect.equal(m.thread.regs.word(argNumber(0)), expected: slot)
+	return m.thread.regs.word(argNumber(1))
+end 'entersProgram'
+
+// leavesProgram answers a callback whose record of C's registers is at frame, and goes back to C.
+function leavesProgram(mutates m Machine, frame Count) throws TestFailure
+	store64(m.memory, address: wordsPast(ir.wrapAdd(frame, b: foreignFrameResultWordsOffset), words: 1), value: secondWord)
+	store64(m.memory, address: ir.wrapAdd(frame, b: foreignFrameResultFloatsOffset), value: floatOfResult)
+	store64(m.memory, address: wordsPast(ir.wrapAdd(frame, b: foreignFrameResultFloatsOffset), words: 1), value: secondWord)
+	answers(m, value: answerOfProgram)
+	try runsTo(m, address: errorsPutBack)
+	try Expect.equal(m.thread.regs.word(argNumber(0)), expected: errorsOfC)
+	answers(m, value: 0xBAD)
+	try runsTo(m, address: codeOfC)
+end 'leavesProgram'
+
+test 'the entry gives the program what C passed, and has each register that C keeps where an unwinder is told that it lies'
+	var m = slotRig()
+	let frame = entersProgram(m, slot: slotOfTest)
+	for index in 0 as Count upto 6 'words'
+		Expect.equal(storedWord(m, address: wordsPast(frame, words: index)), expected: wordOf(hostArg(index)), message: "the word {index}")
+	end 'words'
+	for index in 0 as Count upto 8 'floats'
+		Expect.equal(storedWord(m, address: wordsPast(ir.wrapAdd(frame, b: foreignFrameFloatsOffset), words: index)), expected: wordOf(vectorNumber(index)), message: "the float {index}")
+	end 'floats'
+	Expect.equal(storedWord(m, address: ir.wrapAdd(frame, b: foreignFrameStackOffset)), expected: stackOfC, message: "the arguments on the stack")
+	Expect.equal(storedWord(m, address: ir.wrapAdd(frame, b: foreignFrameStackPointerOffset)), expected: stackOfC - bytesPerWord, message: "the stack pointer that C called with")
+	let record = stackOfC - 3 * bytesPerWord
+	Expect.equal(m.thread.regs.fp(), expected: record)
+	Expect.equal(storedWord(m, address: record), expected: wordOf(target.X64Register.rbp.rawValue as Count), message: "the frame pointer of C")
+	for (r, below) in [(target.X64Register.rbx, 40 as Count), (target.X64Register.r12, 48), (target.X64Register.r13, 56), (target.X64Register.r14, 64), (target.X64Register.r15, 72)] 'kept'
+		Expect.equal(storedWord(m, address: ir.wrapSub(record, b: below)), expected: wordOf(r.rawValue as Count), message: "the register {r.rawValue}")
+	end 'kept'
+end 'the entry gives the program what C passed, and has each register that C keeps where an unwinder is told that it lies'
+
+test 'C gets the results in the registers of their kinds, what it keeps, and the words of the running stack as they were'
+	var m = slotRig()
+	let frame = entersProgram(m, slot: slotOfTest)
+	leavesProgram(m, frame: frame)
+	Expect.equal(m.thread.regs.sp(), expected: stackOfC)
+	Expect.equal(m.thread.regs.of(target.X64Register.rax), expected: answerOfProgram)
+	Expect.equal(m.thread.regs.of(target.X64Register.rdx), expected: secondWord)
+	Expect.equal(m.thread.regs.word(vectorNumber(0)), expected: floatOfResult)
+	Expect.equal(m.thread.regs.word(vectorNumber(1)), expected: secondWord)
+	for number in cKeptRegisters 'kept'
+		if number != target.X64Register.rsp.rawValue as Count then Expect.equal(m.thread.regs.word(number), expected: wordOf(number), message: "the register {number}")
+	end 'kept'
+	Expect.equal(m.stackWord(), expected: 0)
+	Expect.equal(m.thread.stack.low, expected: lowOfStack)
+end 'C gets the results in the registers of their kinds, what it keeps, and the words of the running stack as they were'
+
+test 'each level of callbacks has a stack record of its own with an empty area, and leaves the one before in use'
+	var m = slotRig()
+	let outer = entersProgram(m, slot: slotOfTest)
+	let outerRecord = m.stackWord()
+	Expect.equal(outerRecord, expected: ir.wrapSub(outer, b: backend.MadeRecord.entry.bytes()))
+	store64(m.memory, address: ir.wrapAdd(outerRecord, b: stackRecordAreaTopOffset), value: 0xBAD)
+	let inner = entersProgram(m, slot: otherSlot)
+	let innerRecord = m.stackWord()
+	Expect.equal(innerRecord, expected: ir.wrapSub(inner, b: backend.MadeRecord.entry.bytes()))
+	Expect.isTrue(inner < outerRecord, message: "the records of two levels lie over each other")
+	Expect.equal(storedWord(m, address: ir.wrapAdd(innerRecord, b: stackRecordAreaTopOffset)), expected: ir.wrapAdd(innerRecord, b: stackRecordBytes))
+	leavesProgram(m, frame: inner)
+	Expect.equal(m.stackWord(), expected: outerRecord)
+	leavesProgram(m, frame: outer)
+	Expect.equal(m.stackWord(), expected: 0)
+end 'each level of callbacks has a stack record of its own with an empty area, and leaves the one before in use'
+
+test 'an entry that the stack of C has no room for is a finding, on whatever record the thread runs'
+	for room in [0x40 as Count, 0x200] 'rooms'
+		var m = slotRig()
+		m.thread.regs.setSp(ir.wrapAdd(lowOfStack, b: room))
+		callsSlot(m, slot: slotOfTest)
+		m.thread.running = Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtForeignSlots))
+		for _ in 0 upto 2 'steps'
+			_ = runSlotCode(m, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots), step: ir.wrapSub(m.thread.pc, b: slotSection), start: slotSection)
+		end 'steps'
+		Expect.contains(m.takeEnding().finding().unwrap().found, needle: "below the low end of the stack")
+	end 'rooms'
+	var m = slotRig()
+	_ = entersProgram(m, slot: slotOfTest)
+	Expect.isTrue(m.passesLowEnd(lowOfStack - bytesPerWord), message: "the stack has no low end once a record of the entry is in use")
+	Expect.isFalse(m.passesLowEnd(lowOfStack))
+end 'an entry that the stack of C has no room for is a finding, on whatever record the thread runs'
+
+test 'the personality of the entry and an address within the section are gaps that say what was asked'
+	let symbol = ir.rtSymbol(ir.Rt.rtForeignSlots)
+	for (step, what) in [(foreignSlotHandlerOffset, "an unwinder of C's"), (foreignSlotStubBytes + 1, "enters none of its stubs")] 'steps'
+		var m = slotRig()
+		m.thread.running = Running.intrinsicRunning(symbol.clone())
+		Expect.isTrue(runSlotCode(m, symbol: symbol, step: step, start: slotSection))
+		Expect.contains(m.takeEnding().text(), needle: what)
+	end 'steps'
+end 'the personality of the entry and an address within the section are gaps that say what was asked'
+
+test 'a thread has values of its own for the keys of the process, null until it sets one, and a key that is none has none'
+	var m = cRig(CFunction.pthreadKeyCreate, argument: scratch + bytesPerWord)
+	runsC(m)
+	let key = try m.memory.loadWord(scratch + bytesPerWord, width: ir.RawWidth.width32) otherwise panic("the key is not mapped")
+	Expect.equal(keyCalled(m, called: CFunction.pthreadGetspecific, key: key, value: 0), expected: 0)
+	Expect.equal(keyCalled(m, called: CFunction.pthreadSetspecific, key: key, value: 0x1234) and lowHalf, expected: 0)
+	Expect.equal(keyCalled(m, called: CFunction.pthreadGetspecific, key: key, value: 0), expected: 0x1234)
+	Expect.equal(keyCalled(m, called: CFunction.pthreadSetspecific, key: table.successor(key), value: 1) and lowHalf, expected: linuxEinval)
+	Expect.equal(keyCalled(m, called: CFunction.pthreadGetspecific, key: table.successor(key), value: 0), expected: 0)
+	m.thread.keyValues = ModelThread.make(firstProcessId, pc: 0, running: Running.irRunning).keyValues.clone()
+	Expect.equal(keyCalled(m, called: CFunction.pthreadGetspecific, key: key, value: 0), expected: 0, message: "another thread")
+end 'a thread has values of its own for the keys of the process, null until it sets one, and a key that is none has none'
+
+let lowHalf = 0xFFFFFFFF as Count
+
+function keyCalled(mutates m Machine, called CFunction, key Count, value Count) returns Count
+	m.thread.regs.setSp(callerStack)
+	store64(m.memory, address: callerStack, value: callerCode)
+	m.thread.regs.setWord(hostArg(0), value: key)
+	m.thread.regs.setWord(hostArg(1), value: value)
+	m.thread.pc = cAddress(called)
+	runsC(m)
+	return m.thread.regs.word(handlerResult())
+end 'keyCalled'

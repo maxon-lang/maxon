@@ -1,0 +1,336 @@
+// C calls functions of the program by the addresses that it was given, through the stub of the slot and the entry behind it: with more whole numbers and
+// floats than registers take, and for a record in two registers for whole numbers, in two for floats and in one of each. What C has for errno at the call
+// is there after it, and a function that has the library call the program by the same slot again, a few levels down, gets the result of its own level.
+// The C is a function of the test, which reaches the slot by the stub that the compiler wrote for a C function of the same signature.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: x64-windows, wasm32-wasi
+//> [-7 1.5 1 2 3 4 5 6 7 1.0 2.0 4.0 8.0 16.0 32.0 64.0 128.0 256.0] gives 0xfffffffde78ee600 0x0, errno 33
+//> [3 -5] gives 0xfffffffffffffffb 0x3, errno 33
+//> [1.5 -2.5] gives 0xc004000000000000 0x3ff8000000000000, errno 33
+//> [8 0.25] gives 0x9 0x3fe0000000000000, errno 33
+//> [3 2 1 0] gives 0x7b 0x0, errno 33
+
+#if os(Linux) or os(macOS)
+	// Level is how many calls the library has yet to make of a function that calls it, and Digits has a digit of each level above the last.
+	typealias Level = int(0 to 3) implements CInt64
+
+	typealias Digits = int(0 to 999) implements CInt64
+
+	type Words
+		export var a as CInt64
+		export var b as CInt64
+
+		static function make(a CInt64, b CInt64) returns Words
+			return Words{a: a, b: b}
+		end 'make'
+	end 'Words'
+
+	type Doubles
+		export var a as CDouble
+		export var b as CDouble
+
+		static function make(a CDouble, b CDouble) returns Doubles
+			return Doubles{a: a, b: b}
+		end 'make'
+	end 'Doubles'
+
+	type Each
+		export var a as CInt64
+		export var b as CDouble
+
+		static function make(a CInt64, b CDouble) returns Each
+			return Each{a: a, b: b}
+		end 'make'
+	end 'Each'
+
+	// C is a library that the program never opens. Its functions are there for their stubs, by which the C of the test calls.
+	foreign type C has library "none.so"
+		foreign function mixed(a CInt32, x CDouble, b CInt64, d CInt64, e CInt64, f CInt64, g CInt64, h CInt64, i CInt64, s CDouble, t CDouble, u CDouble, v CDouble, w CDouble, y CDouble, z CDouble, p CDouble, q CDouble) returns CInt64
+		foreign function words(consumes given Words) returns Words
+		foreign function doubles(consumes given Doubles) returns Doubles
+		foreign function each(consumes given Each) returns Each
+		foreign function nested(depth Level) returns Digits
+	end 'C'
+
+	typealias OfMixed = function(mutates C, CInt32, CDouble, CInt64, CInt64, CInt64, CInt64, CInt64, CInt64, CInt64, CDouble, CDouble, CDouble, CDouble, CDouble, CDouble, CDouble, CDouble, CDouble) returns CInt64
+
+	typealias OfWords = function(mutates C, consumes Words) returns Words
+
+	typealias OfDoubles = function(mutates C, consumes Doubles) returns Doubles
+
+	typealias OfEach = function(mutates C, consumes Each) returns Each
+
+	typealias OfNested = function(mutates C, Level) returns Digits
+
+	// The functions, by their places in the type.
+	let mixedFunction = 0 as Count
+
+	let wordsFunction = 1 as Count
+
+	let doublesFunction = 2 as Count
+
+	let eachFunction = 3 as Count
+
+	let nestedFunction = 4 as Count
+
+	// The arguments of mixed, of which the floats are the second and those from the tenth on.
+	let mixedArguments = 18 as Count
+
+	let mixedFloatsFrom = 9 as Count
+
+	// The argument words of the test's C: the address that it calls, which function that is, and how deep it is to nest.
+	let addressArgument = 0 as Count
+
+	let functionArgument = 1 as Count
+
+	let depthArgument = 2 as Count
+
+	let argumentWords = 3 as Count
+
+	// The functions of the test's C, by the indices that the worker knows them by.
+	let callsBackIndex = 0 as Count
+
+	let readsWordIndex = 1 as Count
+
+	// What C has for errno as it calls.
+	let errnoOfC = 33 as Count
+
+	let deepest = 3 as Count
+
+	// The bits of doubles, and what twice a double adds to them.
+	let bitsOfOne = 0x3FF0000000000000 as Count
+
+	let bitsOfTwice = 0x0010000000000000 as Count
+
+	let bitsOfOneAndHalf = 0x3FF8000000000000 as Count
+
+	let bitsOfMinusTwoAndHalf = 0xC004000000000000 as Count
+
+	let bitsOfQuarter = 0x3FD0000000000000 as Count
+
+	let minusFive = 0xFFFFFFFFFFFFFFFB as Count
+
+	let minusSeven = 0xFFFFFFFFFFFFFFF9 as Count
+
+	// What a call of the test's C leaves in memory of the worker: the two words of the result, errno, and the record that it gave.
+	let leftSecond = wordBytes
+
+	let leftErrno = 2 * wordBytes
+
+	let leftGiven = 3 * wordBytes
+
+	let leftBytes = leftGiven + 2 * wordBytes
+
+	// The words of the scene of a call: the record of its request, the library value, of a type without a field, and the type of the function.
+	let sceneLibrary = foreignRequestBytes
+
+	let sceneType = sceneLibrary + wordBytes * 2
+
+	function takesMixed(mutates _ C, a CInt32, x CDouble, b CInt64, d CInt64, e CInt64, f CInt64, g CInt64, h CInt64, i CInt64, s CDouble, t CDouble, u CDouble, v CDouble, w CDouble, y CDouble, z CDouble, p CDouble, q CDouble) returns CInt64
+		print("[{a} {x} {b} {d} {e} {f} {g} {h} {i} {s} {t} {u} {v} {w} {y} {z} {p} {q}] ")
+		return -9000000000
+	end 'takesMixed'
+
+	function takesWords(mutates _ C, consumes given Words) returns Words
+		print("[{given.a} {given.b}] ")
+		return Words.make(given.b, b: given.a)
+	end 'takesWords'
+
+	function takesDoubles(mutates _ C, consumes given Doubles) returns Doubles
+		print("[{given.a} {given.b}] ")
+		return Doubles.make(given.b, b: given.a)
+	end 'takesDoubles'
+
+	function takesEach(mutates _ C, consumes given Each) returns Each
+		print("[{given.a} {given.b}] ")
+		return Each.make(9, b: given.b + given.b)
+	end 'takesEach'
+
+	// nests has the library call the function again, one level less deep, and gives the digit of its own level after those of the levels below.
+	function nests(depth Level, worker Count) returns Digits
+		if depth as Count == deepest then print("[")
+		if depth == 0 'last'
+			print("0] ")
+			return 0
+		end 'last'
+		print("{depth} ")
+		let below = wordInC(worker, address: playsNested(worker, depth: depth - 1), offset: 0)
+		return try below * 10 + depth as Digits otherwise panic("more digits than levels")
+	end 'nests'
+
+	// stubOfFunction is the stub of a function of C, from its row of the program's table, 0 for none.
+	function stubOfFunction(index Count) returns Count
+		let table = __Raw.foreignFunctionsAddress()
+		for row in 0 upto foreignFunctions() 'rows'
+			let entry = fieldAt(table, offset: __Raw.wrappingAdd(wordBytes, right: servedEntries(row, each: foreignRowBytes)))
+			if wordAt(entry, offset: foreignRowIndexOffset) == index then return __Raw.wrappingSub(table, right: wordAt(entry, offset: foreignRowStubOffset))
+		end 'rows'
+		return 0
+	end 'stubOfFunction'
+
+	function argumentOf(record Count, index Count) returns Count
+		return wordAt(record, offset: __Raw.wrappingAdd(foreignCallArgumentsOffset, right: servedEntries(index, each: wordBytes)))
+	end 'argumentOf'
+
+	function putWord(words Count, index Count, value Count)
+		__Raw.storeWord(words, offset: servedEntries(index, each: wordBytes), value: value)
+	end 'putWord'
+
+	// callsBack is the test's C: it calls the address with what the function takes, and gives where it left the result and what errno then is. The errno that
+	// the stub clears is one of the test's own.
+	function callsBack(record Count) returns Count
+		__Raw.standsForC()
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let called = argumentOf(record, index: functionArgument)
+		let call = __Raw.frameBuffer(foreignCallArgumentsOffset + mixedArguments * wordBytes)
+		let words = fieldAt(call, offset: foreignCallArgumentsOffset)
+		let left = servedPages(leftBytes)
+		var cleared = 0 as Count
+		__Raw.storeWord(call, offset: foreignCallErrnoPlaceOffset, value: __Raw.addressOf(cleared))
+		if called == mixedFunction then argumentsOfMixed(words)
+		if called == wordsFunction then recordGiven(words, left: left, first: 3, second: minusFive)
+		if called == doublesFunction then recordGiven(words, left: left, first: bitsOfOneAndHalf, second: bitsOfMinusTwoAndHalf)
+		if called == eachFunction then recordGiven(words, left: left, first: 8, second: bitsOfQuarter)
+		if called == nestedFunction then putWord(words, index: 0, value: argumentOf(record, index: depthArgument))
+		__Raw.storeWord32(foreignErrnoPlace(served), offset: 0, value: errnoOfC)
+		let word = stubCalledPlain(served, stub: stubOfFunction(called), call: call, address: argumentOf(record, index: addressArgument))
+		__Raw.storeWord(left, offset: leftErrno, value: __Raw.loadWord32(foreignErrnoPlace(served), offset: 0))
+		if called == mixedFunction or called == nestedFunction then __Raw.storeWord(left, offset: 0, value: word)
+		return left
+	end 'callsBack'
+
+	// readsWord is a function of the test's C that gives the word at an address.
+	function readsWord(record Count) returns Count
+		__Raw.standsForC()
+		return wordAt(argumentOf(record, index: 0), offset: 0)
+	end 'readsWord'
+
+	function argumentsOfMixed(words Count)
+		putWord(words, index: 0, value: minusSeven)
+		putWord(words, index: 1, value: bitsOfOneAndHalf)
+		for i in 2 upto mixedFloatsFrom 'words'
+			putWord(words, index: i, value: __Raw.wrappingSub(i, right: 1))
+		end 'words'
+		var bits = bitsOfOne
+		for i in mixedFloatsFrom upto mixedArguments 'floats'
+			putWord(words, index: i, value: bits)
+			bits = __Raw.wrappingAdd(bits, right: bitsOfTwice)
+		end 'floats'
+	end 'argumentsOfMixed'
+
+	function recordGiven(words Count, left Count, first Count, second Count)
+		let given = fieldAt(left, offset: leftGiven)
+		putWord(given, index: 0, value: first)
+		putWord(given, index: 1, value: second)
+		putWord(words, index: 0, value: given)
+		putWord(words, index: 1, value: left)
+	end 'recordGiven'
+
+	function sceneMade(worker Count) returns Count
+		let scene = allocUncounted(sceneType + foreignCallbackTypeBytes)
+		__Raw.storeWord(scene, offset: sceneLibrary, value: worker)
+		foreignEnter(worker, request: scene)
+		done(worker, status: foreignBegin(worker, arguments: argumentWords, places: 0), step: "the begin of a call")
+		return scene
+	end 'sceneMade'
+
+	// played has the test's C call the function whose box is given, of the type that the scene has, and gives where C left what came back.
+	function played(scene Count, called Count, box Count, depth Count = 0) returns Count
+		let worker = wordAt(scene, offset: sceneLibrary)
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(addressArgument), box: box, library: fieldAt(scene, offset: sceneLibrary), callbackType: fieldAt(scene, offset: sceneType)), step: "the binding of a function")
+		foreignWord(worker, at: foreignArgumentOffset(functionArgument), value: called)
+		foreignWord(worker, at: foreignArgumentOffset(depthArgument), value: depth)
+		return answerOf(scene, index: callsBackIndex)
+	end 'played'
+
+	// answerOf has the worker call a function of the test's C by its index, ends the scene, and gives the word that came back.
+	function answerOf(scene Count, index Count) returns Count
+		let worker = wordAt(scene, offset: sceneLibrary)
+		let status = foreignCall(worker, index: index, givesText: 0)
+		if status != foreignOk then panic("{outcomeName(worker, status: status)}")
+		let result = foreignResult(worker)
+		foreignLeave(worker)
+		freeUncounted(scene)
+		return result
+	end 'answerOf'
+
+	function wordInC(worker Count, address Count, offset Count) returns Count
+		let scene = sceneMade(worker)
+		foreignWord(worker, at: foreignArgumentOffset(0), value: __Raw.wrappingAdd(address, right: offset))
+		return answerOf(scene, index: readsWordIndex)
+	end 'wordInC'
+
+	// told says what the test's C left at an address of the worker.
+	function told(worker Count, left Count)
+		let first = wordInC(worker, address: left, offset: 0)
+		let second = wordInC(worker, address: left, offset: leftSecond)
+		print("gives 0x{first:x} 0x{second:x}, errno {wordInC(worker, address: left, offset: leftErrno)}\n")
+	end 'told'
+
+	function playsMixed(worker Count)
+		let scene = sceneMade(worker)
+		let box = __Raw.foreignCallbackType(takesMixed as OfMixed, record: fieldAt(scene, offset: sceneType))
+		told(worker, left: played(scene, called: mixedFunction, box: box))
+	end 'playsMixed'
+
+	function playsWords(worker Count)
+		let scene = sceneMade(worker)
+		let box = __Raw.foreignCallbackType(takesWords as OfWords, record: fieldAt(scene, offset: sceneType))
+		told(worker, left: played(scene, called: wordsFunction, box: box))
+	end 'playsWords'
+
+	function playsDoubles(worker Count)
+		let scene = sceneMade(worker)
+		let box = __Raw.foreignCallbackType(takesDoubles as OfDoubles, record: fieldAt(scene, offset: sceneType))
+		told(worker, left: played(scene, called: doublesFunction, box: box))
+	end 'playsDoubles'
+
+	function playsEach(worker Count)
+		let scene = sceneMade(worker)
+		let box = __Raw.foreignCallbackType(takesEach as OfEach, record: fieldAt(scene, offset: sceneType))
+		told(worker, left: played(scene, called: eachFunction, box: box))
+	end 'playsEach'
+
+	function playsNested(worker Count, depth Count) returns Count
+		let scene = sceneMade(worker)
+		let nested = (function(mutates _ C, level Level) returns Digits gives nests(level, worker: worker)) as OfNested
+		let box = __Raw.foreignCallbackType(nested, record: fieldAt(scene, offset: sceneType))
+		return played(scene, called: nestedFunction, box: box, depth: depth)
+	end 'playsNested'
+
+	// keepsStubs would call each function of the library, so that the program has their stubs. No run makes these calls.
+	function keepsStubs(mutates c C) throws ForeignError
+		_ = try c.mixed(0, x: 0.0, b: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, s: 0.0, t: 0.0, u: 0.0, v: 0.0, w: 0.0, y: 0.0, z: 0.0, p: 0.0, q: 0.0)
+		_ = try c.words(Words.make(0, b: 0))
+		_ = try c.doubles(Doubles.make(0.0, b: 0.0))
+		_ = try c.each(Each.make(0, b: 0.0))
+		_ = try c.nested(0)
+	end 'keepsStubs'
+
+	function harness() returns ExitCode
+		if foreignFunctions() == 0 'none'
+			var c = try C.open() otherwise panic("a run opens the library")
+			try keepsStubs(c) otherwise panic("a run calls the library")
+			c.close()
+		end 'none'
+		let worker = clibrary()
+		done(worker, status: lookUpNamed(worker, index: callsBackIndex, name: "abs", stub: __Raw.codeAddress("callsBack")), step: "the look up of the test's C")
+		done(worker, status: lookUpNamed(worker, index: readsWordIndex, name: "abs", stub: __Raw.codeAddress("readsWord")), step: "the look up of the test's C")
+		playsMixed(worker)
+		playsWords(worker)
+		playsDoubles(worker)
+		playsEach(worker)
+		told(worker, left: playsNested(worker, depth: deepest))
+		foreignClose(worker)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library whose C the test can be")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

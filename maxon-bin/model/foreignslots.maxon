@@ -1,0 +1,144 @@
+// The slots that C calls the functions of the program by (rt.foreign.slots) as the model runs them: the stubs and System V's entry, with the frame that
+// backend's emitSysVSlotEntry lays out and in the order of its emitSlotServed. The model has no direction flag and no modes of the floats, so the
+// entry's words of those say what every thread of Linux starts with.
+
+// The steps of the section from the entry on. Each call that the entry makes returns to the next one.
+let slotEntered = foreignSlotEntryOffset
+
+let slotErrorsHeld = foreignSlotEntryOffset + 1
+
+let slotServed = foreignSlotEntryOffset + 2
+
+let slotErrorsBack = foreignSlotEntryOffset + 3
+
+// The size of the call that a stub is, past which it returns.
+let slotStubCallBytes = 5 as Count
+
+// runSlotCode runs a step of the section of the slots, and is false where symbol is other code.
+function runSlotCode(mutates m Machine, symbol String, step Count, start Count) returns bool
+	if symbol != ir.rtSymbol(ir.Rt.rtForeignSlots) then return false
+	if step < foreignSlotEntryOffset and step mod foreignSlotStubBytes == 0 'stub'
+		m.pushReturn(ir.wrapAdd(start, b: ir.wrapAdd(step, b: slotStubCallBytes)))
+		m.thread.pc = ir.wrapAdd(start, b: slotEntered)
+		return true
+	end 'stub'
+	if step == slotEntered 'enters'
+		slotEnters(m, start: start)
+		return true
+	end 'enters'
+	if step == slotErrorsHeld 'asks'
+		slotAsks(m, start: start)
+		return true
+	end 'asks'
+	if step == slotServed 'served'
+		slotPutsErrorsBack(m, start: start)
+		return true
+	end 'served'
+	if step == slotErrorsBack 'leaves'
+		slotLeaves(m)
+		return true
+	end 'leaves'
+	if step == foreignSlotHandlerOffset 'personality'
+		m.gap(GapKind.processes, what: "an unwinder of C's at the frame of a callback, which asks the personality of its entry")
+		return true
+	end 'personality'
+	m.gap(GapKind.unmodelled, what: "a jump into {symbol} that enters none of its stubs")
+	return true
+end 'runSlotCode'
+
+// slotEnters is the entry up to its first call: its frame, the record of C's registers, and a stack record of its own in use, whatever the thread's words
+// say (emitX64EnterFromC).
+function slotEnters(mutates m Machine, start Count)
+	enterStub(m)
+	m.lowerSp(ir.wrapSub(m.thread.regs.fp(), b: backend.sysVSlotFrameBytes()))
+	if m.halted() then return
+	for (index, r) in backend.sysVSlotKept().enumerated() 'kept'
+		m.storeWord(ir.wrapSub(m.thread.regs.fp(), b: backend.sysVSlotKeptBelow(index as Count)), value: m.thread.regs.word(r))
+	end 'kept'
+	m.store(slotAt(m, disp: backend.sysVSlotSseModes), value: linuxX64DefaultMxcsr, width: ir.RawWidth.width32)
+	m.store(slotAt(m, disp: backend.sysVSlotX87Modes), value: linuxX64DefaultFcw, width: ir.RawWidth.width16)
+	slotKeepsArguments(m, frame: m.thread.regs.sp())
+	let limit = limitWord(m)
+	m.storeWord(slotAt(m, disp: backend.x64KeptLimitAt(backend.sysVSlotStackWords)), value: limit)
+	let found = m.stackWord()
+	m.storeWord(slotAt(m, disp: backend.sysVSlotStackWords), value: found)
+	m.lowerSp(ir.wrapSub(m.thread.regs.sp(), b: backend.MadeRecord.entry.bytes()))
+	if m.halted() then return
+	let record = madeRecord(m, made: backend.MadeRecord.entry)
+	setStackWord(m, record: record)
+	slotCalls(m, code: ir.Rt.rtForeignErrorsHeld, start: start, returned: slotErrorsHeld)
+end 'slotEnters'
+
+// slotKeepsArguments writes the record of C's registers at frame. The words of a result, and the two that System V passes nothing in, stay as they are.
+function slotKeepsArguments(mutates m Machine, frame Count)
+	for index in 0 upto backend.conventionArgCount(x64, kind: backend.ConventionKind.host, system: ast.TargetSystem.linux) 'words'
+		m.storeWord(wordsPast(ir.wrapAdd(frame, b: foreignFrameWordsOffset), words: index as Count), value: m.thread.regs.word(hostArg(index as Count)))
+	end 'words'
+	for index in 0 upto backend.sysVSlotFloats 'floats'
+		let value = m.thread.regs.floatOf(backend.stubFloatArg(ast.TargetSystem.linux, number: index as Count))
+		m.storeWord(wordsPast(ir.wrapAdd(frame, b: foreignFrameFloatsOffset), words: index as Count), value: value)
+	end 'floats'
+	m.storeWord(ir.wrapAdd(frame, b: foreignFrameStackOffset), value: slotAt(m, disp: backend.sysVSlotStackArguments))
+	m.storeWord(ir.wrapAdd(frame, b: foreignFrameStackPointerOffset), value: slotAt(m, disp: backend.sysVSlotCallerStack))
+end 'slotKeepsArguments'
+
+// slotAsks asks the runtime for the answer of the slot that the stub's return address lies in.
+function slotAsks(mutates m Machine, start Count)
+	m.storeWord(slotAt(m, disp: backend.sysVSlotErrors), value: m.thread.regs.word(resultNumber(false)))
+	let returned = m.loadWord(slotAt(m, disp: backend.slotStubReturn))
+	m.thread.regs.setWord(argNumber(0), value: ir.wrapSub(returned, b: start) / foreignSlotStubBytes)
+	m.thread.regs.setWord(argNumber(1), value: slotFrame(m))
+	slotCalls(m, code: ir.Rt.rtForeignEntered, start: start, returned: slotServed)
+end 'slotAsks'
+
+function slotPutsErrorsBack(mutates m Machine, start Count)
+	let errors = m.loadWord(slotAt(m, disp: backend.sysVSlotErrors))
+	m.storeWord(slotAt(m, disp: backend.sysVSlotErrors), value: m.thread.regs.word(resultNumber(false)))
+	m.thread.regs.setWord(argNumber(0), value: errors)
+	slotCalls(m, code: ir.Rt.rtForeignErrorsPutBack, start: start, returned: slotErrorsBack)
+end 'slotPutsErrorsBack'
+
+// slotLeaves is the entry past its last call: the words of the running stack that it found (emitX64LeaveToC), the results that System V returns in
+// registers, and the way back to C past the return address of the stub.
+function slotLeaves(mutates m Machine)
+	let found = m.loadWord(slotAt(m, disp: backend.sysVSlotStackWords))
+	let limit = m.loadWord(slotAt(m, disp: backend.x64KeptLimitAt(backend.sysVSlotStackWords)))
+	giveWordsBack(m, record: found, limit: limit)
+	let result = m.loadWord(slotAt(m, disp: backend.sysVSlotErrors))
+	m.thread.regs.set(backend.stubResultWord(ast.TargetSystem.linux, number: 0), value: result)
+	let frame = slotFrame(m)
+	let second = m.loadWord(wordsPast(ir.wrapAdd(frame, b: foreignFrameResultWordsOffset), words: 1))
+	m.thread.regs.set(backend.stubResultWord(ast.TargetSystem.linux, number: 1), value: second)
+	for index in 0 upto backend.x64StubResultWords(ast.TargetSystem.linux) 'floats'
+		let value = m.loadWord(wordsPast(ir.wrapAdd(frame, b: foreignFrameResultFloatsOffset), words: index as Count))
+		m.thread.regs.setFloat(backend.stubResultFloat(ast.TargetSystem.linux, number: index as Count), value: value)
+	end 'floats'
+	slotLoadsModes(m)
+	leaveRoutineFrame(m)
+	let stub = m.pop()
+	m.thread.regs.set(target.X64Register.rcx, value: stub)
+	m.returnFrom()
+end 'slotLeaves'
+
+// slotLoadsModes gives C the modes of the floats that the entry kept, which are the ones that the thread has unless something wrote over the frame.
+function slotLoadsModes(mutates m Machine)
+	let sse = m.load(slotAt(m, disp: backend.sysVSlotSseModes), width: ir.RawWidth.width32)
+	let x87 = m.load(slotAt(m, disp: backend.sysVSlotX87Modes), width: ir.RawWidth.width16)
+	if sse == linuxX64DefaultMxcsr and x87 == linuxX64DefaultFcw then return
+	m.gap(GapKind.unmodelled, what: "the modes {sse:x} and {x87:x} of the floats, that an entry from C ends with")
+end 'slotLoadsModes'
+
+// slotAt is a place of the entry's frame, by where it lies from the frame pointer, and slotFrame the record of C's registers, at its low end.
+function slotAt(m Machine, disp backend.Imm32) returns Count
+	return displaced(m.thread.regs.fp(), disp: disp)
+end 'slotAt'
+
+function slotFrame(m Machine) returns Count
+	return ir.wrapSub(m.thread.regs.fp(), b: backend.sysVSlotFrameBytes())
+end 'slotFrame'
+
+function slotCalls(mutates m Machine, code ir.Rt, start Count, returned Count)
+	if m.halted() then return
+	m.pushReturn(ir.wrapAdd(start, b: returned))
+	m.jumpToSymbol(ir.rtSymbol(code))
+end 'slotCalls'

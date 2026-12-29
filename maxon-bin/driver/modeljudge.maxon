@@ -43,10 +43,15 @@ end 'GapExcuse'
 
 // judgedModelRun is whether the run of a test of the runtime on the machine model is what its directives say: how it ended and
 // what it wrote to its standard output and its standard error as the native run gives, or, for a program that says model-gap,
-// the end of the run that is that gap and no other, which a program that runs to its end does not give (the directive is stale).
+// the end of the run that is that gap and no other, which a program that runs to its end does not give (the directive is stale), or, for one
+// that says model-end, the finding of the oracle that it names and no other.
 // Where excuse is never, any end in a gap is gapped, whatever the directives say.
 function judgedModelRun(outcome model.ModelOutcome, expect Expectation, file String, excuse GapExcuse) returns ModelVerdict
 	if excuse == GapExcuse.never and outcome.ending.gapKind().isSome() then return ModelVerdict.gapped("the run on the machine model ended as {outcome.text()}: no directive excuses a gap in a harness of the lane, which the model must run to its end")
+	match consumes expect.modelEnd.clone() 'end'
+		some(wanted) then return modelFoundVerdict(outcome, wanted: wanted, expect: expect)
+		none then break
+	end 'end'
 	match consumes expect.modelGap.clone() 'gap'
 		some(wanted) then return modelGapVerdict(outcome, wanted: wanted, expect: expect)
 		none then break
@@ -86,15 +91,36 @@ end 'modelEndVerdict'
 function modelGapVerdict(outcome model.ModelOutcome, wanted model.GapKind, expect Expectation) returns ModelVerdict
 	let met = outcome.ending.gapKind()
 	if not (met.isSome() and met.clone().unwrap() == wanted) 'other'
-		let stale = " (the directive is stale: delete it)" if modelStatusOf(outcome.ending).isSome() else ""
-		return ModelVerdict.unexcused(outcome.ending, detail: "the program says {modelGapPrefix} {wanted.name}, and the run on the machine model ended as {outcome.text()}{stale}")
+		return otherEndVerdict(outcome, said: "{modelGapPrefix} {wanted.name}")
 	end 'other'
-	let written = withoutCarriageReturns(String.from(outcome.out), loneToo: false)
-	if not expect.stdout.startsWith(written) 'prefix'
-		return ModelVerdict.failed("the run on the machine model wrote what the program does not before the gap of {wanted.name}\n--- expected, from its start\n{expect.stdout}--- actual\n{written}")
-	end 'prefix'
-	return ModelVerdict.passed()
+	return modelPrefixVerdict(outcome, expect: expect, before: "the gap of {wanted.name}")
 end 'modelGapVerdict'
+
+// modelFoundVerdict is whether the run on the machine model ended in the finding that the program's model-end directive names, having
+// written a prefix of what the program's standard output says.
+function modelFoundVerdict(outcome model.ModelOutcome, wanted ModelEndKind, expect Expectation) returns ModelVerdict
+	let met = match outcome.ending 'ending'
+		found(failure) gives failure.oracle == wanted.oracle()
+		exited or
+		signal or
+		gap gives false
+	end 'ending'
+	if not met then return otherEndVerdict(outcome, said: "{modelEndPrefix} {wanted.rawValue}")
+	return modelPrefixVerdict(outcome, expect: expect, before: "the finding of the {wanted.oracle().name} oracle")
+end 'modelFoundVerdict'
+
+// otherEndVerdict is the verdict of a run that ended in another way than the directive said says, which is stale where the process ended.
+function otherEndVerdict(outcome model.ModelOutcome, said String) returns ModelVerdict
+	let stale = " (the directive is stale: delete it)" if modelStatusOf(outcome.ending).isSome() else ""
+	return ModelVerdict.unexcused(outcome.ending, detail: "the program says {said}, and the run on the machine model ended as {outcome.text()}{stale}")
+end 'otherEndVerdict'
+
+// modelPrefixVerdict is whether a run that ended before its program did wrote a prefix of what the program's standard output says.
+function modelPrefixVerdict(outcome model.ModelOutcome, expect Expectation, before String) returns ModelVerdict
+	let written = withoutCarriageReturns(String.from(outcome.out), loneToo: false)
+	if expect.stdout.startsWith(written) then return ModelVerdict.passed()
+	return ModelVerdict.failed("the run on the machine model wrote what the program does not before {before}\n--- expected, from its start\n{expect.stdout}--- actual\n{written}")
+end 'modelPrefixVerdict'
 
 // modelEndAdvice is what to do about a run on the machine model that the process did not end, where the program's directives expect it to.
 function modelEndAdvice(ending model.ModelEnd) returns String

@@ -41,6 +41,8 @@ type LibcState
 	var textAt as Count
 	var environment = 0 as Count
 	var failure = Option.none as Option with LoaderFailure
+	// keys is how many keys pthread_key_create has given, from 0 up.
+	var keys = 0 as Count
 	// told is whether dlerror has given the text of the last failure, which the next call of the loader's frees.
 	var told = false
 
@@ -133,6 +135,9 @@ let cPastSignals = 65 as Count
 let loaderTextBytes = linuxPageBytes / 4
 
 let cErrorResult = 0xFFFFFFFFFFFFFFFF as Count
+
+// PTHREAD_KEYS_MAX (bits/local_lim.h).
+let cMostKeys = 1024 as Count
 
 let mainReturned = 1 as Count
 
@@ -315,6 +320,35 @@ extension Machine
 	function cExits(mutates self, status Count)
 		_ = self.cSystem([status and intArgumentMask] as Words)
 	end 'cExits'
+
+	function cPthreadKeyCreate(mutates self)
+		var state = self.libcState()
+		if state.keys == cMostKeys 'full'
+			self.cReturnsInt(linuxEagain)
+			return
+		end 'full'
+		self.store(self.cArgument(0), value: state.keys, width: ir.RawWidth.width32)
+		state.keys = table.successor(state.keys)
+		process.libc = Option.some(state)
+		self.cReturnsInt(0)
+	end 'cPthreadKeyCreate'
+
+	function cPthreadGetspecific(mutates self)
+		self.cReturns(try thread.keyValues.get(self.cInt(0)) otherwise 0)
+	end 'cPthreadGetspecific'
+
+	function cPthreadSetspecific(mutates self)
+		let key = self.cInt(0)
+		if key >= self.libcState().keys 'none'
+			self.cReturnsInt(linuxEinval)
+			return
+		end 'none'
+		while thread.keyValues.count() <= key 'unset'
+			thread.keyValues.push(0)
+		end 'unset'
+		table.setItemAt(thread.keyValues, at: key, value: self.cArgument(1))
+		self.cReturnsInt(0)
+	end 'cPthreadSetspecific'
 
 	function cErrnoLocation(mutates self)
 		self.cReturnsKeeping(self.libcState().errnoAt)
@@ -695,11 +729,11 @@ extension Machine
 	end 'cDaemon'
 
 	function cFabs(mutates self)
-		let value = thread.regs.of(backend.stubFloatArg(ast.TargetSystem.linux, number: 0))
+		let value = thread.regs.floatOf(backend.stubFloatArg(ast.TargetSystem.linux, number: 0))
 		self.errnoChanges()
 		self.returnFrom()
 		self.cDestroys()
-		thread.regs.set(backend.stubResultFloat(ast.TargetSystem.linux, number: 0), value: value and not signBit)
+		thread.regs.setFloat(backend.stubResultFloat(ast.TargetSystem.linux, number: 0), value: value and not signBit)
 	end 'cFabs'
 end 'Machine'
 

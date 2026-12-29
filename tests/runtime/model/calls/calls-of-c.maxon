@@ -12,6 +12,7 @@
 //> strdup: a copy of its own, as long: 6
 //> strchr: from the first p of apple: pple, and of a letter that is not there: null
 //> getenv: the search path is the program's own: true, and a variable that is not set: null
+//> pthread_key_create, pthread_getspecific, pthread_setspecific: a new key: 0, with null, then 0 for a value, and 4242; a key that is none: 22, null
 //> fabs: of -2.5: 2.5
 //> close, __errno_location: of no descriptor: -1, errno 9
 //> dup2: one number to 90: 90, 90 to itself: 90, and one that is not open to itself: -1, errno 9
@@ -49,6 +50,9 @@ foreign type C has library "libc.so.6"
 	foreign function strdup(text String) returns Address
 	foreign function strchr(text String, letter CInt) returns Option with String
 	foreign function getenv(name String) returns Option with String
+	foreign function pthread_key_create(key Address, destructor Address) returns CInt
+	foreign function pthread_getspecific(key CUint32) returns Address
+	foreign function pthread_setspecific(key CUint32, value Address) returns CInt
 end 'C'
 
 foreign type Maths has library "libm.so.6"
@@ -61,6 +65,11 @@ let blockBytes = 24 as CSize
 
 // More than any block has, by a product that is no overflow.
 let tooMany = 0x4000000000000000 as CSize
+
+// The value of a key, and the last key that a process may have, which nothing has made.
+let keyValue = 4242 as Address
+
+let lastKey = 1023 as CUint32
 
 let absIndex = 0 as Count
 
@@ -130,7 +139,27 @@ function values(mutates c C) throws ForeignError
 	let ownPath = try Process.environmentVariable("PATH") otherwise ""
 	let unset = try c.getenv("MAXON_NO_SUCH_VARIABLE")
 	print("getenv: the search path is the program's own: {path.isSome() and orNull(path) == ownPath}, and a variable that is not set: {orNull(unset)}\n")
+	try keys(c)
 end 'values'
+
+function keys(mutates c C) throws ForeignError
+	let block = try c.calloc(1, bytes: blockBytes)
+	let made = try c.pthread_key_create(block, destructor: 0)
+	var letters = Letters.filled(1, value: 0)
+	_ = try c.memcpy(letters, from: block, bytes: 1)
+	try c.free(block)
+	let key = (try letters.get(0) otherwise 0) as CUint32
+	let before = try c.pthread_getspecific(key)
+	let set = try c.pthread_setspecific(key, value: keyValue)
+	let after = try c.pthread_getspecific(key)
+	let refused = try c.pthread_setspecific(lastKey, value: keyValue)
+	let none = try c.pthread_getspecific(lastKey)
+	print("pthread_key_create, pthread_getspecific, pthread_setspecific: a new key: {made}, with {nullOr(before)}, then {set} for a value, and {nullOr(after)}; a key that is none: {refused}, {nullOr(none)}\n")
+end 'keys'
+
+function nullOr(value Address) returns String
+	return "null" if value == 0 else "{value}"
+end 'nullOr'
 
 function lettersAt(mutates c C, address Address) returns String throws ForeignError
 	var letters = Letters.filled(listedLetters as Count, value: 1)

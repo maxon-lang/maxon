@@ -73,6 +73,7 @@ function runIntrinsic(mutates m Machine, lowered opt.LoweredLists, symbol String
 	if runHandlerCode(m, symbol: symbol, step: step, start: start) then return
 	if runStubCode(m, symbol: symbol, step: step, start: start) then return
 	if runWorkerCode(m, symbol: symbol, step: step, start: start) then return
+	if runSlotCode(m, symbol: symbol, step: step, start: start) then return
 	if step != stubStart 'inside'
 		m.gap(GapKind.unmodelled, what: "a jump into {symbol} past its start")
 		return
@@ -134,7 +135,8 @@ type ThreadLocals
 end 'ThreadLocals'
 
 // stackWord is the running thread's word for the running stack, and limitWord the one of its limit. setStackWord writes both, the second
-// from the record, and giveWordsBack as a handler found them (backend's stackrecord.maxon).
+// from the record, and giveWordsBack as a handler or an entry from C found them (backend's stackrecord.maxon): on a thread that C made, whose words
+// nothing has written, they name no record.
 extension Machine
 	function stackWord(mutates self) returns Count
 		return self.loadWord(thread.locals.stack)
@@ -153,7 +155,7 @@ end 'setStackWord'
 function giveWordsBack(mutates m Machine, record Count, limit Count)
 	m.storeWord(m.thread.locals.stack, value: record)
 	m.storeWord(m.thread.locals.limit, value: limit)
-	let span = m.peekWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
+	let span = 0 as Count if record == 0 else m.peekWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
 	let stack = m.stackOf(span, record: record)
 	m.thread.stack = stack
 end 'giveWordsBack'
@@ -549,10 +551,10 @@ function doorOut(mutates m Machine)
 end 'doorOut'
 
 extension Machine
-	// stackOf is the stack that the span of the stack record at record says, as the runtime's spanLow and spanEnd give it, and the span of no
-	// address for a span of 0. A span whose stack memory cannot hold ends the run, and says none too.
+	// stackOf is the stack that the span of the stack record at record says, as the runtime's spanLow and spanEnd give it, and the thread's own
+	// for a span of 0. A span whose stack memory cannot hold ends the run, and says none.
 	function stackOf(mutates self, span Count, record Count) returns StackSpan
-		if span == 0 then return StackSpan.none()
+		if span == 0 then return thread.ownStack.clone()
 		let class = span mod stackClassUnit
 		let high = ir.wrapSub(span, b: class)
 		// A class that the shift has no room for is a stack larger than any.
