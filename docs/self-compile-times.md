@@ -2213,6 +2213,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 15:35:30 | 9884256d | The MCP server says when a call's child was the compiler's own death | 577551 | 10531 | 10210 | 10006 | 28268160 | 2157.6 | 2272.2 | eric-pc x64-windows | Lint +2.4% since 1860e96c, Instructions +4.36% since f885fe9b | 5402 | 125258 | 2.8 | 1.1 | 1.3 | 34155 | — | 285938358085 (index 98.299418, 201d02f6) |
 | 2026-12-29 15:41:53 | 10f6d48b | ByteNeedles looks for the spellings of a word in upper and lower case by three of its bytes, not by tables | 577618 | 10489 | 10300 | 10081 | 28270400 | 2153.6 | 2272.8 | eric-pc x64-windows | Lint +2.2% since 1860e96c, Instructions +4.46% since f885fe9b | 5400 | 125419 | 3.1 | 1.7 | 1.4 | 34099 | — | 286318795286 (index 98.398282, per 1000 lines) |
 | 2026-12-29 15:53:47 | 05df6942 | A compile of services runs one task at a time where its options say so | 577716 | 10429 | 10217 | 10027 | 28275776 | 2156.2 | 2272.8 | eric-pc x64-windows | Lint +4.1% since 1860e96c, Instructions +4.36% since f885fe9b | 5442 | 125419 | 0.6 | 0.4 | 0.3 | 34727 | — | 286640820267 (index 98.302011, 10f6d48b) |
+| 2026-12-29 16:10:20 | 63ad1738 | A program's own stop of a CPU profile leaves the one of MAXON_CPU_PROFILE running, and the kept profile code stands apart from the outside sampler | 577710 | 10384 | 10393 | 10018 | 28275456 | 2154.2 | 2272.6 | eric-pc x64-windows | Lint +3.2% since 1860e96c, Instructions +4.31% since f885fe9b | 5391 | 125421 | 2.3 | 2.7 | 0.1 | 34445 | — | 286423647480 (index 98.250566, 10f6d48b) |
 
 ## Accepted rises
 
@@ -3591,6 +3592,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 15:35:30 | 9884256d | eric-pc x64-windows | 6 | 51490489 | 11420.2 | 15484 | 1207.2 | 1.998 | 2.20 | 1.82 | — | 31707669 | 2.000 |
 | 2026-12-29 15:41:53 | 10f6d48b | eric-pc x64-windows | 6 | 51522757 | 11424.5 | 15484 | 1207.7 | 1.998 | 2.28 | 1.83 | — | 31707705 | 2.000 |
 | 2026-12-29 15:53:47 | 05df6942 | eric-pc x64-windows | 6 | 51522757 | 11424.5 | 15453 | 1191.8 | 1.998 | 2.22 | 1.82 | — | 31707705 | 2.000 |
+| 2026-12-29 16:10:20 | 63ad1738 | eric-pc x64-windows | 6 | 51522813 | 11424.5 | 15625 | 1198.5 | 1.998 | 2.08 | 1.79 | — | 31707705 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
