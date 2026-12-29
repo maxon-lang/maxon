@@ -343,13 +343,15 @@ end 'ProgramOutput'
 // fail it unless its case says it leaves just so many (expect-left-running), with its output too, by not starting, with the case
 // of the error that the start failed with, or by outliving the deadline, which ended its process tree: the report says how long
 // it had, how many processors the machine has, the worker count it ran under and what it wrote until it was ended. A program that
-// ran and whose exit code was lost has no exit to judge: the report says why, and what it wrote.
+// ran and whose exit code was lost has no exit to judge: the report says why, and what it wrote. One whose output was cut has only a part to
+// judge, whatever it is compared with: the report says which stream, and what is kept.
 union ExecutableRun
 	ran(out ProgramOutput)
 	leftRunning(out ProgramOutput, running ast.StringList)
 	cannotStart(reason String)
 	timedOut(report String)
 	lost(report String)
+	cut(report String)
 end 'ExecutableRun'
 
 // lostStatusReport is what every command says of a program that ran and whose exit code was lost.
@@ -373,6 +375,7 @@ function executableRunOf(consumes started StartedRun, deadlineMs Count, environm
 		unstarted(reason) gives ExecutableRun.cannotStart(reason)
 		outlived(survivors, stdout, stderr) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: survivors, stdout: stdout, stderr: stderr))
 		lost(stdout, stderr) gives ExecutableRun.lost("{lostStatusReport()}{streamsNote(stdout, stderr: stderr)}")
+		cut(cut, stdout, stderr, _) gives ExecutableRun.cut("{cut.report(programReportSubject)}{streamsNote(stdout, stderr: stderr)}")
 	end 'started'
 end 'executableRunOf'
 
@@ -400,14 +403,37 @@ function runForReport(exe String, dataPath String, directory String, environment
 		if e.failure() != FileFailure.notFound then return ReportedRun.refused("cannot remove the earlier {dataPath}")
 	end 'stale'
 	let launched = exe.clone() if project.isAbsolutePath(exe) else FilePath.joinedSpelling(table.workingDirectory().path, name: exe)
-	return match consumes runExecutable(launched, runner: TargetRunner.native, directory: directory, environment: environment, arguments: arguments, input: StandardInput.text(""), deadlineMs: deadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
-		ran(out) gives forwardedRun(out)
+	var unshown = ""
+	let started = startedRun(launched, runner: TargetRunner.native, directory: directory, assignments: environment, arguments: arguments, input: StandardInput.text(""), deadlineMs: deadlineMs, pins: HashPins.forRun(), token: trackingToken(0), runEnd: Option.none)
+	return match consumes executableRunOf(asShown(started, unshown: unshown), deadlineMs: deadlineMs, environment: environment) 'run'
+		ran(out) gives forwardedRun(out, unshown: unshown)
 		leftRunning(_, running) gives ReportedRun.refused("{exe}: {leftRunningReport(programReportSubject, entries: running)}")
 		cannotStart(reason) gives ReportedRun.refused("could not run {exe}: {reason}")
 		timedOut(report) gives ReportedRun.refused("{exe}: {report}. It wrote no {wrote}: raise the deadline with {commandline.testTimeoutFlagPrefix}<ms> and run again")
 		lost(report) gives ReportedRun.refused("{exe}: {report}")
+		cut(report) gives ReportedRun.refused("{exe}: {report}")
 	end 'run'
 end 'runForReport'
+
+// asShown is the run for a caller that shows a program's output and judges none of it: a cut one is the run of what is kept, and unshown
+// says what is not.
+function asShown(consumes started StartedRun, mutates unshown String) returns StartedRun
+	return match consumes started 'started'
+		exited(status, stdout, stderr, left) gives StartedRun.exited(status, stdout: stdout, stderr: stderr, left: left)
+		unstarted(reason) gives StartedRun.unstarted(reason)
+		outlived(survivors, stdout, stderr) gives StartedRun.outlived(survivors, stdout: stdout, stderr: stderr)
+		lost(stdout, stderr) gives StartedRun.lost(stdout, stderr: stderr)
+		cut(cut, stdout, stderr, left) gives keptShown(cut, stdout: stdout, stderr: stderr, left: left, unshown: unshown)
+	end 'started'
+end 'asShown'
+
+function keptShown(cut OutputCut, consumes stdout String, consumes stderr String, consumes left ast.StringList, mutates unshown String) returns StartedRun
+	unshown = "\nthe program's process {cut.deed()}, so the rest is not shown\n"
+	return match cut.status 'status'
+		some(status) gives StartedRun.exited(status.clone(), stdout: stdout, stderr: stderr, left: left)
+		none gives StartedRun.lost(stdout, stderr: stderr)
+	end 'status'
+end 'keptShown'
 
 // WrittenData is the bytes of a file that a report is made from, or why the report is refused.
 union WrittenData
@@ -421,21 +447,72 @@ function writtenData(dataPath String, absent String) returns WrittenData
 	return WrittenData.read(try File.readBinary(path) otherwise return WrittenData.refused("cannot read {dataPath}"))
 end 'writtenData'
 
-function forwardedRun(out ProgramOutput) returns ReportedRun
+function forwardedRun(out ProgramOutput, unshown String) returns ReportedRun
 	printError(out.stdout)
 	printError(out.stderr)
+	printError(unshown)
 	return ReportedRun.ran(target.shellExitCodeOf(out.status))
 end 'forwardedRun'
 
 // StartedRun is how a program that startedRun started ended: by itself, with left the processes that the end of its tree at its
 // exit ended, a `<pid> <name>` each, and why that end did not end every one; before it ran, with why; past its deadline, which
-// ended its tree, survivors what a tree that the end did not wholly end adds to the report; or with its exit code lost.
+// ended its tree, survivors what a tree that the end did not wholly end adds to the report; or with its exit code lost. cut is one of the
+// first or the last kind of which a stream holds only its beginning (keptStreamBytes), so that no caller takes a part for the whole.
 union StartedRun
 	exited(status TerminationStatus, stdout String, stderr String, left ast.StringList)
 	unstarted(reason String)
 	outlived(survivors String, stdout String, stderr String)
 	lost(stdout String, stderr String)
+	cut(cut OutputCut, stdout String, stderr String, left ast.StringList)
 end 'StartedRun'
+
+typealias StdioStreams = Array with StdioStream
+
+// OutputCut is which streams of a program a run keeps only the beginning of, and how the program ended, none where its exit code was lost.
+type OutputCut
+	var streams as StdioStreams
+	var status as Option with TerminationStatus
+
+	static function make(consumes streams StdioStreams, consumes status Option with TerminationStatus) returns OutputCut
+		return OutputCut{streams: streams, status: status}
+	end 'make'
+
+	function streamNames() returns String
+		var names = ast.StringList.create(0)
+		for stream in streams 'streams'
+			names.push(streamName(stream))
+		end 'streams'
+		return names.joined(separator: " and ")
+	end 'streamNames'
+
+	function deed() returns String
+		return "wrote {keptStreamBytes} bytes or more to {self.streamNames()}, which is all that is kept of a stream"
+	end 'deed'
+
+	// report is why the subject, a test or a program, fails.
+	function report(subject String) returns String
+		let ended = match status 'status'
+			some(known) gives "the process {target.endWords(known)}"
+			none gives lostStatusReport()
+		end 'status'
+		return "the {subject}'s process {self.deed()}, so the {subject}'s result is not known ({ended}); write less to {self.streamNames()} in the {subject}"
+	end 'report'
+end 'OutputCut'
+
+// toldCut is a collected run that has ended, told of the cut of its streams as they were collected, before anything was taken out of them.
+function toldCut(consumes run StartedRun, collectedOut String, collectedErr String) returns StartedRun
+	var streams = StdioStreams.create(0)
+	if fillsKept(collectedOut) then streams.push(StdioStream.stdout)
+	if fillsKept(collectedErr) then streams.push(StdioStream.stderr)
+	if streams.isEmpty() then return run
+	return match consumes run 'run'
+		exited(status, stdout, stderr, left) gives StartedRun.cut(OutputCut.make(streams, status: Option.some(status)), stdout: stdout, stderr: stderr, left: left)
+		lost(stdout, stderr) gives StartedRun.cut(OutputCut.make(streams, status: Option.none), stdout: stdout, stderr: stderr, left: ast.StringList.create(0))
+		unstarted(reason) gives StartedRun.unstarted(reason)
+		outlived(survivors, stdout, stderr) gives StartedRun.outlived(survivors, stdout: stdout, stderr: stderr)
+		cut(cut, stdout, stderr, left) gives StartedRun.cut(cut, stdout: stdout, stderr: stderr, left: left)
+	end 'run'
+end 'toldCut'
 
 // startedRun is the one start of a program by a runner: the executable at exe, through runner, with the arguments and the
 // standard input, in directory, or in the runner's working directory for inheritedDirectory, in the runner's environment with
@@ -503,6 +580,14 @@ function deadlineOf(start RunStart) returns WaitDeadlineMs
 	return try start.launch.deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time")
 end 'deadlineOf'
 
+// keptStreamBytes is the most that a collected run keeps of one stream, so that a program that writes without end does not take the
+// machine's memory. The library cuts a stream there and says nothing, so the run says it (toldCut).
+let keptStreamBytes = 16 * 1024 * 1024 as ByteLimit
+
+function fillsKept(stream String) returns bool
+	return stream.byteLength() >= keptStreamBytes as Count
+end 'fillsKept'
+
 // collectedRun runs start, given text as its standard input, and collects its output.
 function collectedRun(start RunStart, text String) returns StartedRun
 	var config = Configuration.create(start.executable.clone(), deadline: deadlineOf(start), workingDirectory: start.directory.clone())
@@ -510,13 +595,15 @@ function collectedRun(start RunStart, text String) returns StartedRun
 	config.launcherRoute = start.launch.route.clone()
 	config.environment = start.environment.clone()
 	config.standardInput = InputSource.none if text == "" else InputSource.bytes(text.clone())
+	config.standardOutput = OutputDestination.collect(keptStreamBytes)
+	config.standardError = OutputDestination.collect(keptStreamBytes)
 	config.dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
 	config.runEnd = start.runEnd.clone()
 	config.endsTreeAtExit = endsTreeAtExit(start.runner)
 	let out = try config.run() otherwise (e) 'failed'
 		return unranOf(start, e: e)
 	end 'failed'
-	return exitedRun(start, status: out.status, stdout: out.stdout, stderr: out.stderr, treeEnd: out.exitTreeEnd, held: ast.StringList.create(0))
+	return toldCut(exitedRun(start, status: out.status, stdout: out.stdout, stderr: out.stderr, treeEnd: out.exitTreeEnd, held: ast.StringList.create(0)), collectedOut: out.stdout, collectedErr: out.stderr)
 end 'collectedRun'
 
 // fedRun runs start with a standard input that gets fedLine once its standard output shows the line anchor, until it exits (the
@@ -785,8 +872,8 @@ function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 		ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
 		detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
 		inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
-		statusLost(stdout, stderr) gives StartedRun.lost(stdout.clone(), stderr: stderr.clone())
-		outputHeld(streams, status, stdout, stderr, exitTreeEnd) gives exitedRun(start, status: status, stdout: stdout, stderr: stderr, treeEnd: exitTreeEnd, held: heldEntries(streams))
+		statusLost(stdout, stderr) gives toldCut(StartedRun.lost(stdout.clone(), stderr: stderr.clone()), collectedOut: stdout, collectedErr: stderr)
+		outputHeld(streams, status, stdout, stderr, exitTreeEnd) gives toldCut(exitedRun(start, status: status, stdout: stdout, stderr: stderr, treeEnd: exitTreeEnd, held: heldEntries(streams)), collectedOut: stdout, collectedErr: stderr)
 	end 'kind'
 end 'unranOf'
 

@@ -1271,6 +1271,9 @@ release's version as its heading when the release is cut.
   the child ended although nobody has read the trace's reports, where 0.7.0 ran to its deadline and threw `timeout`.
   Fix: none.
 
+- On macOS, `MachTask.attach` of the program's own process throws `notAttachable`, as a trace of its own thread is refused on
+  Linux. 0.7.0 gave the task, whose `suspend` stopped the caller for good.
+  Fix: attach to another process, which may be the program started again as a child.
 - On macOS, `details()` of the program's own process gives `peakResident` as a value, where it was `unsupported`. A
   program that took the absence as given for every live process on macOS takes another arm.
   Fix: match the `Reading` itself and do not decide by the system: another process's peak and every `peakCommit` stay
@@ -1346,17 +1349,14 @@ release's version as its heading when the release is cut.
   is read whatever its name.
   Fix: rename the file.
 
-#### Sampler
+#### Sampling another process
 
-- On Linux, `SampledProcess.base(held)` gives the held thread's thread pointer (x64's `fs_base`, arm64's `tpidr_el0`), as it gives the
-  TEB on Windows and the TSD on macOS. 0.7.0 always gave none.
-  Fix: a sampler that took none as the sign of a Linux process asks for the target with `#if os(Linux)`.
-- On Windows, `SampledProcess.cycles` answers `running` for a thread that is on a processor, as it does on Linux and macOS.
-  0.7.0 answered `settled` for every thread.
-  Fix: handle `running` in the `match`, or call `leastCycles()`.
-- `HeldRegisters.vectorLows` is gone: `SampledProcess.hold` reads only the program counter and general registers on every
-  system, avoiding a second register-state read per hold, so reading `held.registers.vectorLows` is now `E3019`.
-  Fix: call `try process.vectorLows(held)` (returning `Option with HeldRegisterWords`) while the thread is still held when vector registers are needed.
+- The library's `Sampler` is gone, on every system: `SampledProcess`, `SampleTimer` and every type beside them. 0.7.0 looked at a
+  running program from outside it.
+  Fix: start the program with `MAXON_CPU_PROFILE`, or call `CpuProfile.start` in it, and read the file with
+  `maxon profile report`.
+- On Windows `notAttachable()` panics: a `DebugPort` drives only a program that this process starts, so Windows refuses no trace.
+  Fix: call it on macOS and Linux alone, inside an `#if`.
 
 ### Added
 
@@ -1713,8 +1713,9 @@ release's version as its heading when the release is cut.
   from outside while stopped now reports that it ended.
 - `maxon build`, `check`, `test`, `lint`, `fmt`, and `maxon lsp` hung when a project directory held a named pipe, socket,
   or device with a source extension; non-regular files are now skipped.
-- `maxon profile run` could charge CPU samples to functions where a thread was sleeping or waiting instead of the
-  functions that ran.
+- `maxon profile run` charged CPU samples to functions where a thread was sleeping or waiting, and many to the runtime
+  that did not belong there, so the shares of the functions that ran were too low. The program now takes the samples
+  itself, each for CPU time that a thread has used.
 - A breakpoint on a line now stops once per run of the statement (including in short loops) and no longer stops before
   parameters are ready at the start of a function.
 - `finish`, `frame`, and DAP `stackTrace` now work on call stacks deeper than 100 calls, closure captures show their real

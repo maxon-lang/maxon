@@ -5,6 +5,8 @@
 
 	let FirstHeldPipeDeadlineMs = 2000
 
+	let NoProfileWords = "wrote no profile: the profile ended it at its timeout"
+
 	function lingeringProfile(consumes staged FilePath, options StringArray, programArguments StringArray) returns MxCollectedOutput
 		return runProfiler(staged, options: options, programArguments: programArguments)
 	end 'lingeringProfile'
@@ -16,7 +18,9 @@
 		let attempt = attempts.next()
 		let running = async lingeringProfile(staged.clone(), options: ["{TimeoutFlagPrefix}{attempt.deadlineMs}"], programArguments: [HeldPipeLingerArgument, "{meeting.port()}"])
 		let (run, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the process the target started")
-		if not (run.status.exitCode().holds(RefusedExitCode) and reportHasLineStartingWith(harness.outputLines(run.stdout), prefix: PartialPrefix)) then panic("the run failed with no target at its deadline: {run.status.description()}; {run.stdout}{run.stderr}")
+		// A target that the deadline ends before it came may have written no profile yet.
+		let reported = reportHasLineStartingWith(harness.outputLines(run.stdout), prefix: PartialPrefix) or (not came.isInTime() and run.stderr.contains(NoProfileWords))
+		if not (run.status.exitCode().holds(RefusedExitCode) and reported) then panic("the run failed with no target at its deadline: {run.status.description()}; {run.stdout}{run.stderr}")
 		attempt.requireNotEarly(answeredMs)
 		if not attempts.judges(came) 'unjudged'
 			meeting.close()

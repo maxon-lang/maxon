@@ -1,0 +1,45 @@
+let OwnPlaceFixtureName = "ownplace"
+
+let NeighbourFileName = "neighbour.txt"
+
+let FactsFileName = "facts.txt"
+
+let FactSeparator = "="
+
+function factOf(facts FilePath, key String) returns String
+	for line in harness.outputLines(harness.fileText(facts)) 'eachLine'
+		if line.startsWith("{key}{FactSeparator}") then return line.replaceFirst("{key}{FactSeparator}", with: "").clone()
+	end 'eachLine'
+	panic("profile tests: the gate could not run — {facts.path} states no `{key}`.")
+end 'factOf'
+
+function pathIn(facts FilePath, key String) returns FilePath
+	let spelled = factOf(facts, key: key)
+	return try FilePath.from(spelled) otherwise panic("profile tests: the gate could not run — the program reported {key} as '{spelled}', which is no path.")
+end 'pathIn'
+
+test 'the program the profile launches runs in place, under its own name, and leaves nothing beside it'
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: "profile-runs-the-program-in-place", fixture: OwnPlaceFixtureName)
+	let executable = harness.builtExecutable(staged)
+	let programDir = harness.programDirOf(executable)
+	harness.writeStagedFile(programDir.join(NeighbourFileName), content: "present\n")
+	_ = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: OwnPlaceFixtureName)
+	let before = entryNames(programDir)
+	let facts = staged.join(FactsFileName)
+	let run = runProfiler(staged, options: StringArray.create(0), programArguments: ["{facts.path}"])
+	try expectCompleted(run, subject: "the program that says where it runs")
+	try Expect.equal(harness.physicalPathOf(pathIn(facts, key: "executable")), expected: harness.physicalPathOf(executable), message: "the program runs from another file than the one that the profile was given.")
+	try Expect.equal(harness.physicalPathOf(pathIn(facts, key: "argv0")), expected: harness.physicalPathOf(executable), message: "the program's argv[0] is not the path of the executable that the profile was given.")
+	try Expect.equal(factOf(facts, key: "neighbour"), expected: "true", message: "the program looked for {NeighbourFileName} beside its own executable and did not find it.")
+	try Expect.equal(entryNames(programDir), expected: before, message: "the profile changed what stands beside the program.")
+	harness.discardStagedDir(staged)
+end 'the program the profile launches runs in place, under its own name, and leaves nothing beside it'
+
+function entryNames(dir FilePath) returns String
+	var names = StringArray.create(0)
+	for entry in try Directory.list(dir) otherwise panic("profile tests: the gate could not run — {dir.path} cannot be listed.") 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	return names.joined(separator: "\n")
+end 'entryNames'

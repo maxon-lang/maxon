@@ -20,7 +20,7 @@ and arm64 macOS, and it reads the debug info of an executable on every host. Wha
 | The locals | `maxon-bin/backend/locals.maxon` | Reads, once allocation is done, where each local and parameter is over each stretch of a function's code, or the constant a local's one register is, laying what a constant address names in the unit's `debugData`, and the function's frame. |
 | The types | `maxon-bin/backend/debugtypes.maxon` | Closes the types the locals name, with the types of their fields, cases and elements, and numbers them in the order of their names. |
 | The debugger | `maxon-bin/debugger/` | The session (`session.maxon`), the commands (`commands.maxon`), the engine that plants traps and runs, steps and walks to a stop (`engine.maxon`), the one wait for the program, its output, its debug stream and the client (`waits.maxon`), the one walk of a thread's frames, over a memory, a code source and the thread's base and with no engine (`walk.maxon`), symbol lookup and the frames a backtrace shows (`symbols.maxon`), values (`values.maxon`), the answers and their rendering (`replies.maxon`, `text.maxon`), the instruction lengths a breakpoint needs (`decode.maxon`) and the hosts (`host.maxon`, which states their contract, `host_windows.maxon`, `host_linux.maxon` and `host_macos.maxon`). |
-| The profiler | `maxon-bin/debugger/profile_*.maxon` | A second reader of the debugger's walk, launch and sidecar: the program's start (`profile_launch.maxon`), the memory of a held thread (`profile_memory.maxon`), the charging of each thread one sample per period of its own CPU time (`profile_sample.maxon`), the naming of a walked stack (`profile_names.maxon`), the lateness of the ticks (`profile_lateness.maxon`), the report and its renderings (`profile_report.maxon`) and the run (`profile_run.maxon`). |
+| The profiles | `maxon-bin/debugger/profile_*.maxon` | The report of a CPU or a heap profile, over the debugger's sidecar and its naming of a stack: the files' data (`profile_cpu.maxon`, `profile_heap.maxon`), the names (`profile_names.maxon`), the report and its renderings (`profile_report.maxon`), and the run of a program that samples itself (`profile_run.maxon`), which starts it as the debugger starts its child, untraced. |
 | The command | `maxon-bin/driver/debug.maxon` | The `maxon debug` entry point, including `--dump-info` and `--symbolize`. |
 | The program itself | `runtime/tracenames.maxon` | Names the calls of an ending program's trace from the sidecar beside its executable, reading at their offsets the records of functions, line rows, inline sites and ranges and files, with no code of the compiler's reader (docs/CLI_REFERENCE.md, "Stack traces"). |
 
@@ -59,8 +59,6 @@ contract (an exception stays unanswered until the program runs) and on the step-
 changed to `rt.returnPreempt` ([COMPILER](../COMPILER.md), "A stop at a return"). Every return address
 that a walk or a step reads goes through `originalReturn`, which gives the address the green thread's record keeps. A thread
 stopped in the stub stands in the caller of the changed return, and a step runs it on to that address as it runs a call over.
-The profiler's memory of a held thread copies the stack again until the word that keeps the address reads the same before and
-after the copy.
 
 **Resuming off a breakpoint.** The engine lifts the trap, single-steps the thread over the instruction and plants the trap
 again. Every other thread is suspended for that one step, so a trap is out only while the stepping thread runs.

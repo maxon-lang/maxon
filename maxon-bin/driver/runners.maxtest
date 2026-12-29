@@ -66,6 +66,7 @@ test 'the launcher of a run through WSL starts the program it is given and ends 
 			cannotStart(reason) gives panic("runners: the launcher is reported as not started: {reason}")
 			timedOut(report) gives panic("runners: the launched program outlived its deadline: {report}")
 			lost(report) gives panic("runners: the launched program lost its exit code: {report}")
+			cut(report) gives panic("runners: the launched program: {report}")
 		end 'run'
 		let code = target.shellExitCodeOf(out.status)
 		if code != launchedExit or out.stdout != "{program}\n{launchedArgument}\n" then panic("runners: the launched program ended with exit {code}, stdout {out.stdout} and stderr {out.stderr}")
@@ -526,6 +527,7 @@ function endOfRun(run ExecutableRun) returns String
 		cannotStart(reason) gives "did not start: {reason}"
 		timedOut(report) gives "outlived its deadline: {report}"
 		lost(report) gives "lost its exit code: {report}"
+		cut(report) gives "was cut: {report}"
 	end 'run'
 end 'endOfRun'
 
@@ -536,7 +538,8 @@ function timedOutOf(run ExecutableRun, what String) returns String
 		ran or
 		leftRunning or
 		cannotStart or
-		lost gives panic("runners: {what} {endOfRun(run)}")
+		lost or
+		cut gives panic("runners: {what} {endOfRun(run)}")
 	end 'run'
 end 'timedOutOf'
 
@@ -742,19 +745,25 @@ function notStartedReason(run ExecutableRun, what String) returns String
 		ran or
 		leftRunning or
 		timedOut or
-		lost gives panic("runners: {what}, whose start was to be refused, {endOfRun(run)}")
+		lost or
+		cut gives panic("runners: {what}, whose start was to be refused, {endOfRun(run)}")
 	end 'run'
 end 'notStartedReason'
 
-// exitCodeOfRan is the exit code of a run of what that ended by itself, which it must have.
-function exitCodeOfRan(run ExecutableRun, what String) returns ExitCode
+// outputOfRan is what a run of what gave that ended by itself, which it must have.
+function outputOfRan(run ExecutableRun, what String) returns ProgramOutput
 	return match run 'run'
-		ran(out) gives target.shellExitCodeOf(out.status)
+		ran(out) gives out.clone()
 		leftRunning or
 		cannotStart or
 		timedOut or
-		lost gives panic("runners: {what} {endOfRun(run)}")
+		lost or
+		cut gives panic("runners: {what} {endOfRun(run)}")
 	end 'run'
+end 'outputOfRan'
+
+function exitCodeOfRan(run ExecutableRun, what String) returns ExitCode
+	return target.shellExitCodeOf(outputOfRan(run, what: what).status)
 end 'exitCodeOfRan'
 
 // exitsBySource is the program that ends as `code` says by itself.
@@ -920,6 +929,7 @@ function compilerStdout(arguments StringArray, pins HashPins) returns String
 		cannotStart(reason) gives panic("runners: the compiler did not start: {reason}")
 		timedOut(report) gives panic("runners: the compiler timed out: {report}")
 		lost(report) gives panic("runners: the compiler lost its exit code: {report}")
+		cut(report) gives panic("runners: the compiler: {report}")
 	end 'run'
 end 'compilerStdout'
 
@@ -1090,6 +1100,7 @@ function leftSleeper(consumes run ExecutableRun, what String) returns (String, S
 		cannotStart(reason) gives panic("runners: {what} did not start: {reason}")
 		timedOut(report) gives panic("runners: {what} ran to its deadline: {report}")
 		lost(report) gives panic("runners: {what} lost its exit code: {report}")
+		cut(report) gives panic("runners: {what}: {report}")
 	end 'run'
 	if running.count() != 1 then panic("runners: {what} left one sleeper and is reported leaving {running.count()}: {running.joined(separator: ", ")}")
 	let entry = running.get(0).clone()
@@ -1169,6 +1180,7 @@ function endedKind(consumes run StartedRun) returns String
 		unstarted(reason) gives reason.clone()
 		outlived gives "outlived"
 		lost gives "lost"
+		cut gives "cut"
 	end 'run'
 end 'endedKind'
 
@@ -1190,6 +1202,7 @@ function requireWslEnd(code ExitInt, signal bool)
 		unstarted(reason) gives panic("runners: WSL refused the run: {reason}")
 		outlived gives panic("runners: WSL reported a deadline")
 		lost gives panic("runners: WSL lost the exit code")
+		cut gives panic("runners: WSL cut the output")
 	end 'run'
 	let expected = TerminationStatus.signalled(13) if signal else TerminationStatus.exited(code)
 	if status.description() != expected.description() or kept != "message" then panic("runners: WSL exit {code} with frame '{frame}' gave '{status.description()}', stderr '{kept}'")

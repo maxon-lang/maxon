@@ -7,58 +7,41 @@ function framesOf(path String, runtimeFrom Count) returns ProfileFrames
 	return frames
 end 'framesOf'
 
-function weighted(weight ProfileCharge) returns ProfileCounts
-	var values = ProfileCounts.create(0)
-	values.push(weight as Count)
-	return values
-end 'weighted'
-
-function charged(path String, samples ProfileCharge, identity Count) returns ChargedStack
-	return ChargedStack.make(framesOf(path, runtimeFrom: path.byteLength()), values: weighted(samples), identity: StackIdentity.thread(identity), truncated: false)
+// charged is a stack of that many samples.
+function charged(consumes frames ProfileFrames, samples Count, truncated bool = false) returns ChargedStack
+	return ChargedStack.make(frames, values: [samples] as ProfileCounts, captures: samples, truncated: truncated)
 end 'charged'
+
+function chargedPath(path String, samples Count, truncated bool = false) returns ChargedStack
+	return charged(framesOf(path, runtimeFrom: 99), samples: samples, truncated: truncated)
+end 'chargedPath'
+
+function chargedFrame(consumes frame ProfileFrame, samples Count) returns ChargedStack
+	var frames = ProfileFrames.create(0)
+	frames.push(frame)
+	return charged(frames, samples: samples)
+end 'chargedFrame'
 
 let runBilledNanos = 125000000 as Count
 
-// promptTicks are the ticks of a machine that wakes a sleeper soon.
-function promptTicks() returns LatenessQuantiles
-	return LatenessQuantiles.of(60000, ninthDecile: 90000)
-end 'promptTicks'
+function cpuRunEnded(consumes ending ProfileEnding, consumes durationNanos Option with Count, consumes bill CpuBill, minPercent ProfileShare = 0.0) returns ProfileRun
+	return ProfileRun.make("app.exe", ending: ending, kind: ProfileRunKind.cpu(100, durationNanos: durationNanos, lostSamples: 0, foreignLibraries: false, bill: bill), minPercent: minPercent)
+end 'cpuRunEnded'
 
-// uncountedWaits is what a run says of its looks on a system that does not tell a thread that waits for a processor.
-function uncountedWaits() returns ProcessorWaits
-	return ProcessorWaits.of(Option.none, oneProcessor: false)
-end 'uncountedWaits'
-
-function cpuRun(completed bool, durationNanos Count, minPercent ProfileShare) returns ProfileRun
-	let ending = ProfileEnding.exited(Option.some(0 as Count)) if completed else ProfileEnding.stillRunning
-	let billed = Option.some(runBilledNanos) if completed else Option.none as Option with Count
-	return ProfileRun.make("app.exe", ending: ending, kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: durationNanos, billedNanos: billed, late: promptTicks(), waits: uncountedWaits()), minPercent: minPercent)
-end 'cpuRun'
-
-// waitingRun is a completed run whose looks found a thread waiting for a processor so often.
-function waitingRun(waited Count, oneProcessor bool) returns ProfileRun
-	return ProfileRun.make("app.exe", ending: ProfileEnding.exited(Option.some(0 as Count)), kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: 100000000, billedNanos: Option.some(runBilledNanos), late: promptTicks(), waits: ProcessorWaits.of(Option.some(waited), oneProcessor: oneProcessor)), minPercent: 0.0)
-end 'waitingRun'
-
-function runOf(completed bool, minPercent ProfileShare) returns ProfileRun
-	return cpuRun(completed, durationNanos: 100000000, minPercent: minPercent)
-end 'runOf'
+function completedRun(minPercent ProfileShare = 0.0, durationNanos Count = 100000000) returns ProfileRun
+	return cpuRunEnded(ProfileEnding.exited(Option.some(0 as Count)), durationNanos: Option.some(durationNanos), bill: CpuBill.billed(runBilledNanos, withChildren: true), minPercent: minPercent)
+end 'completedRun'
 
 function sampleSet() returns ProfileAccumulator
 	var acc = ProfileAccumulator.cpu()
-	acc.add(charged("main work hot", samples: 6, identity: 1))
-	acc.add(charged("main work warm", samples: 3, identity: 1))
-	acc.add(charged("main fib fib fib", samples: 3, identity: 1))
-	acc.add(charged("spin", samples: 4, identity: 2))
-	acc.add(charged("main work hot", samples: 2, identity: 1))
-	var unnamed = ProfileFrames.create(0)
-	unnamed.push(ProfileFrame.unnamedText())
-	acc.add(ChargedStack.make(unnamed, values: weighted(2), identity: StackIdentity.thread(3), truncated: false))
-	var outside = ProfileFrames.create(0)
-	outside.push(ProfileFrame.outsideText())
-	acc.add(ChargedStack.make(outside, values: weighted(1), identity: StackIdentity.thread(4), truncated: false))
-	acc.add(ChargedStack.unreadableStack(weighted(1), identity: StackIdentity.thread(5)))
-	acc.add(ChargedStack.make(framesOf("work hot", runtimeFrom: 99), values: weighted(1), identity: StackIdentity.thread(6), truncated: true))
+	acc.add(chargedPath("main work hot", samples: 8))
+	acc.add(chargedPath("main work warm", samples: 3))
+	acc.add(chargedPath("main fib fib fib", samples: 3))
+	acc.add(chargedPath("spin", samples: 4))
+	acc.add(chargedFrame(ProfileFrame.unnamedText(), samples: 2))
+	acc.add(chargedFrame(ProfileFrame.systemPc(0x20), samples: 1))
+	acc.add(chargedFrame(ProfileFrame.externalCode(0x10), samples: 1))
+	acc.add(chargedPath("work hot", samples: 1, truncated: true))
 	return acc
 end 'sampleSet'
 
@@ -71,175 +54,120 @@ function expectNeither(what String, report ProfileReport, inText String, inJson 
 	if report.json().contains(inJson) then panic("profile report: {what}: its json holds {inJson}")
 end 'expectNeither'
 
-let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 from 9 captures, the heaviest of 6, at 900 Hz over 0.1s (requested 1000 Hz)\ncpu billed: 0.125s from the program's start to its end, its start and the profile's own cost in it included\nticks: woke 0.06 ms late in the middle, one in ten 0.09 ms or more: on a machine with processors to spare, a function that runs after a sleep may be charged as if it ran up to about 0.09 ms longer each time\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\nunsymbolized: 4 samples (17.4%)\nruntime: 2 samples (8.7%) in the runtime's own code, chiefly its scheduler and its monitor, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\nstacks: 1 truncated, 1 unreadable\n"
+let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 at 100 Hz over 0.1s\ncpu billed: 0.125s from the program's start to its end, its start, the profile's own cost and the children that it waited for in it included\nTOO FEW SAMPLES: under 100 samples, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run\nunsymbolized: 4 samples (17.4%)\nruntime: 2 samples (8.7%) in the runtime's own code, chiefly its scheduler and its monitor, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\nstacks: 1 truncated\n"
 
 test 'the text report ranks functions, tree and stacks and lists every row at a floor of zero'
-	let report = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
-	let want = "{completedHeader}\n=== hot functions (self time) ===\n 39.1%        9  hot\n 17.4%        4  spin\n 13.0%        3  fib\n 13.0%        3  warm\n  8.7%        2  [unnamed .text]\n  4.3%        1  [outside .text]\n  4.3%        1  [unreadable stack]\n  0.0%        0  main\n  0.0%        0  work\n  (0 functions below 0% not shown)\n\n=== call tree ===\n 60.9%       14  main\n 47.8%       11    work\n 34.8%        8      hot\n 13.0%        3      warm\n 13.0%        3    fib\n 13.0%        3      fib\n 13.0%        3        fib\n 17.4%        4  spin\n  8.7%        2  [unnamed .text]\n  4.3%        1  [outside .text]\n  4.3%        1  [unreadable stack]\n  4.3%        1  work\n  4.3%        1    hot\n  (0 nodes below 0% not shown)\n\n=== stacks ===\n  one row per stack that ran — an OS thread's or a green thread's — named by its outermost frame\n 60.9%       14  main\n 17.4%        4  spin\n  8.7%        2  [unnamed .text]\n  4.3%        1  [outside .text]\n  4.3%        1  [unreadable stack]\n  4.3%        1  work\n  (0 stacks below 0% not shown)\n"
+	let report = sampleSet().finish(completedRun())
+	let want = "{completedHeader}\n=== hot functions (self time) ===\n 39.1%        9  hot\n 17.4%        4  spin\n 13.0%        3  fib\n 13.0%        3  warm\n  8.7%        2  [unnamed .text]\n  4.3%        1  [external code 0x10]\n  4.3%        1  [system 0x20]\n  0.0%        0  main\n  0.0%        0  work\n  (0 functions below 0% not shown)\n\n=== call tree ===\n 60.9%       14  main\n 47.8%       11    work\n 34.8%        8      hot\n 13.0%        3      warm\n 13.0%        3    fib\n 13.0%        3      fib\n 13.0%        3        fib\n 17.4%        4  spin\n  8.7%        2  [unnamed .text]\n  4.3%        1  [external code 0x10]\n  4.3%        1  [system 0x20]\n  4.3%        1  work\n  4.3%        1    hot\n  (0 nodes below 0% not shown)\n\n=== stacks ===\n  one row per sampled call stack, named by its outermost frame\n 34.8%        8  main\n 17.4%        4  spin\n 13.0%        3  main\n 13.0%        3  main\n  8.7%        2  [unnamed .text]\n  4.3%        1  [external code 0x10]\n  4.3%        1  [system 0x20]\n  4.3%        1  work\n  (0 stacks below 0% not shown)\n"
 	expectText("the text report", got: report.text(), want: want)
 end 'the text report ranks functions, tree and stacks and lists every row at a floor of zero'
 
 test 'a floor folds the rows below it into a count, a subtree with its root'
-	let report = sampleSet().finish(runOf(true, minPercent: 10.0 as ProfileShare))
-	let want = "{completedHeader}\n=== hot functions (self time) ===\n 39.1%        9  hot\n 17.4%        4  spin\n 13.0%        3  fib\n 13.0%        3  warm\n  (5 functions below 10% not shown)\n\n=== call tree ===\n 60.9%       14  main\n 47.8%       11    work\n 34.8%        8      hot\n 13.0%        3      warm\n 13.0%        3    fib\n 13.0%        3      fib\n 13.0%        3        fib\n 17.4%        4  spin\n  (5 nodes below 10% not shown)\n\n=== stacks ===\n  one row per stack that ran — an OS thread's or a green thread's — named by its outermost frame\n 60.9%       14  main\n 17.4%        4  spin\n  (4 stacks below 10% not shown)\n"
+	let report = sampleSet().finish(completedRun(10.0))
+	let want = "{completedHeader}\n=== hot functions (self time) ===\n 39.1%        9  hot\n 17.4%        4  spin\n 13.0%        3  fib\n 13.0%        3  warm\n  (5 functions below 10% not shown)\n\n=== call tree ===\n 60.9%       14  main\n 47.8%       11    work\n 34.8%        8      hot\n 13.0%        3      warm\n 13.0%        3    fib\n 13.0%        3      fib\n 13.0%        3        fib\n 17.4%        4  spin\n  (5 nodes below 10% not shown)\n\n=== stacks ===\n  one row per sampled call stack, named by its outermost frame\n 34.8%        8  main\n 17.4%        4  spin\n 13.0%        3  main\n 13.0%        3  main\n  (4 stacks below 10% not shown)\n"
 	expectText("the text report", got: report.text(), want: want)
 end 'a floor folds the rows below it into a count, a subtree with its root'
 
 test 'a fractional floor is written as the number it is'
-	let report = sampleSet().finish(runOf(true, minPercent: 0.5 as ProfileShare))
+	let report = sampleSet().finish(completedRun(0.5))
 	if not report.text().contains(" functions below 0.5% not shown)") then panic("profile report: the floor 0.5 is not written as 0.5")
 end 'a fractional floor is written as the number it is'
 
 test 'the collapsed stacks list every path samples ended in, unfiltered and in ordinal order'
-	let report = sampleSet().finish(runOf(true, minPercent: 50.0 as ProfileShare))
-	let want = "[outside .text] 1\n[unnamed .text] 2\n[unreadable stack] 1\nmain;fib;fib;fib 3\nmain;work;hot 8\nmain;work;warm 3\nspin 4\nwork;hot 1\n"
+	let report = sampleSet().finish(completedRun(50.0))
+	let want = "[external code 0x10] 1\n[system 0x20] 1\n[unnamed .text] 2\nmain;fib;fib;fib 3\nmain;work;hot 8\nmain;work;warm 3\nspin 4\nwork;hot 1\n"
 	expectText("the collapsed stacks", got: report.folded(), want: want)
 end 'the collapsed stacks list every path samples ended in, unfiltered and in ordinal order'
 
 test 'the json document holds the whole report and ignores the floor'
-	let report = sampleSet().finish(runOf(true, minPercent: 50.0 as ProfileShare))
-	let functions = "[\{\"name\":\"hot\",\"selfSamples\":9,\"totalSamples\":9\},\{\"name\":\"spin\",\"selfSamples\":4,\"totalSamples\":4\},\{\"name\":\"fib\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"warm\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"[unnamed .text]\",\"selfSamples\":2,\"totalSamples\":2\},\{\"name\":\"[outside .text]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"[unreadable stack]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"main\",\"selfSamples\":0,\"totalSamples\":14\},\{\"name\":\"work\",\"selfSamples\":0,\"totalSamples\":12\}]"
-	let tree = "[\{\"path\":\"[outside .text]\",\"function\":\"[outside .text]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"[unnamed .text]\",\"function\":\"[unnamed .text]\",\"samples\":2,\"selfSamples\":2\},\{\"path\":\"[unreadable stack]\",\"function\":\"[unreadable stack]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"main\",\"function\":\"main\",\"samples\":14,\"selfSamples\":0\},\{\"path\":\"main;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"main;work\",\"function\":\"work\",\"samples\":11,\"selfSamples\":0\},\{\"path\":\"main;work;hot\",\"function\":\"hot\",\"samples\":8,\"selfSamples\":8\},\{\"path\":\"main;work;warm\",\"function\":\"warm\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"spin\",\"function\":\"spin\",\"samples\":4,\"selfSamples\":4\},\{\"path\":\"work\",\"function\":\"work\",\"samples\":1,\"selfSamples\":0\},\{\"path\":\"work;hot\",\"function\":\"hot\",\"samples\":1,\"selfSamples\":1\}]"
-	let stacks = "[\{\"root\":\"main\",\"samples\":14\},\{\"root\":\"spin\",\"samples\":4\},\{\"root\":\"[unnamed .text]\",\"samples\":2\},\{\"root\":\"[outside .text]\",\"samples\":1\},\{\"root\":\"[unreadable stack]\",\"samples\":1\},\{\"root\":\"work\",\"samples\":1\}]"
-	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"achievedRateHz\":900,\"requestedRateHz\":1000,\"ticks\":90,\"durationSeconds\":0.1,\"billedCpuSeconds\":0.125,\"tickLatenessNanos\":\{\"median\":60000,\"ninthDecile\":90000\},\"waitingThreads\":null,\"oneProcessor\":false,\"samples\":23,\"captures\":9,\"heaviestCapture\":6,\"samplesUnsymbolized\":4,\"samplesInRuntime\":2,\"runtimeCode\":\"chiefly the runtime's scheduler and its monitor\",\"stacksUnreadable\":1,\"stacksTruncated\":1,\"sparse\":true,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
+	let report = sampleSet().finish(completedRun(50.0))
+	let functions = "[\{\"name\":\"hot\",\"selfSamples\":9,\"totalSamples\":9\},\{\"name\":\"spin\",\"selfSamples\":4,\"totalSamples\":4\},\{\"name\":\"fib\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"warm\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"[unnamed .text]\",\"selfSamples\":2,\"totalSamples\":2\},\{\"name\":\"[external code 0x10]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"[system 0x20]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"main\",\"selfSamples\":0,\"totalSamples\":14\},\{\"name\":\"work\",\"selfSamples\":0,\"totalSamples\":12\}]"
+	let tree = "[\{\"path\":\"[external code 0x10]\",\"function\":\"[external code 0x10]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"[system 0x20]\",\"function\":\"[system 0x20]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"[unnamed .text]\",\"function\":\"[unnamed .text]\",\"samples\":2,\"selfSamples\":2\},\{\"path\":\"main\",\"function\":\"main\",\"samples\":14,\"selfSamples\":0\},\{\"path\":\"main;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"main;work\",\"function\":\"work\",\"samples\":11,\"selfSamples\":0\},\{\"path\":\"main;work;hot\",\"function\":\"hot\",\"samples\":8,\"selfSamples\":8\},\{\"path\":\"main;work;warm\",\"function\":\"warm\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"spin\",\"function\":\"spin\",\"samples\":4,\"selfSamples\":4\},\{\"path\":\"work\",\"function\":\"work\",\"samples\":1,\"selfSamples\":0\},\{\"path\":\"work;hot\",\"function\":\"hot\",\"samples\":1,\"selfSamples\":1\}]"
+	let stacks = "[\{\"root\":\"main\",\"samples\":8\},\{\"root\":\"spin\",\"samples\":4\},\{\"root\":\"main\",\"samples\":3\},\{\"root\":\"main\",\"samples\":3\},\{\"root\":\"[unnamed .text]\",\"samples\":2\},\{\"root\":\"[external code 0x10]\",\"samples\":1\},\{\"root\":\"[system 0x20]\",\"samples\":1\},\{\"root\":\"work\",\"samples\":1\}]"
+	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"rateHz\":100,\"durationSeconds\":0.1,\"billedCpuSeconds\":0.125,\"lostSamples\":0,\"samples\":23,\"captures\":23,\"samplesUnsymbolized\":4,\"samplesInRuntime\":2,\"runtimeCode\":\"chiefly the runtime's scheduler and its monitor\",\"stacksTruncated\":1,\"sparse\":true,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
 	expectText("the json document", got: report.json(), want: want)
 end 'the json document holds the whole report and ignores the floor'
 
-// spread is the sample set with ones more captures of one sample each: its heaviest capture stays the set's, of 6.
-function spread(ones Count) returns ProfileAccumulator
-	var acc = sampleSet()
-	for _ in 0 upto ones 'captures'
-		acc.add(charged("main work hot", samples: 1, identity: 1))
-	end 'captures'
-	return acc
-end 'spread'
+test 'a hundred samples are a measurement, and the report says so of fewer'
+	var acc = ProfileAccumulator.cpu()
+	acc.add(chargedPath("main hot", samples: table.predecessor(commandline.fewestProfileCaptures)))
+	let few = acc.finish(completedRun())
+	expectIn("the report of 99 samples", text: few.text(), part: "\nTOO FEW SAMPLES: under 100 samples, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run\n")
+	expectIn("the json of 99 samples", text: few.json(), part: "\"sparse\":true,")
+	acc.add(chargedPath("main warm", samples: 1))
+	expectNeither("a run of 100 samples", report: acc.finish(completedRun()), inText: "TOO FEW SAMPLES", inJson: "sparse")
+end 'a hundred samples are a measurement, and the report says so of fewer'
 
-test 'a hundred captures are a measurement only with none over a twentieth of the samples, and the report says what they lack'
-	let measured = spread(97).finish(runOf(true, minPercent: 0.0 as ProfileShare))
-	if measured.sparse() then panic("profile report: a capture of exactly a twentieth of the samples makes a run sparse")
-	expectNeither("a measured run is reported as too few or written sparse", report: measured, inText: "TOO FEW SAMPLES", inJson: "sparse")
-	if not measured.text().contains("samples: 120 from 106 captures, the heaviest of 6, at ") then panic("profile report: the samples line does not state the heaviest capture")
-	if not sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare)).sparse() then panic("profile report: nine captures are not sparse")
-	let heavy = spread(91).finish(runOf(true, minPercent: 0.0 as ProfileShare))
-	let text = heavy.text()
-	if not text.contains("\nTOO FEW SAMPLES: one capture carries 6 of the 114 samples, more than a twentieth, so where that one reading fell decides the shares below. Profile a longer run\n") then panic("profile report: a heavy capture is not named:\n{text}")
-	if text.contains("under 100 captures") then panic("profile report: a hundred captures are reported as under a hundred")
-	let json = heavy.json()
-	if not json.contains("\"captures\":100,\"heaviestCapture\":6,") or not json.contains("\"sparse\":true,") then panic("profile report: a heavy capture is not in the json:\n{json}")
-end 'a hundred captures are a measurement only with none over a twentieth of the samples, and the report says what they lack'
-
-let waitingAdvice = "Where most do, the machine has more work than processors and the shares are rough: profile with less running beside it"
-
-let oneProcessorAdvice = "The profile may use one processor only, and takes it from the program whenever it looks: allow it a second one"
-
-// expectWaiting holds the text of a run of nine captures to its line on the looks that found a thread waiting, and its json to the
-// fields.
-function expectWaiting(waited Count, oneProcessor bool, line String)
-	let report = sampleSet().finish(waitingRun(waited, oneProcessor: oneProcessor))
-	expectIn("the line on {waited} looks at a waiting thread", text: report.text(), part: "longer each time\nwaiting: {line}\n")
-	expectIn("the fields on {waited} looks at a waiting thread", text: report.json(), part: ",\"waitingThreads\":{waited},\"oneProcessor\":{oneProcessor},")
-end 'expectWaiting'
-
-test 'the report says how many looks found a thread waiting for a processor, and what mends it'
-	expectWaiting(0, oneProcessor: false, line: "0 of 9 looks at a thread that was ready to run found it waiting for a processor, and took no capture. {waitingAdvice}")
-	expectWaiting(2, oneProcessor: false, line: "2 of 11 looks at a thread that was ready to run found it waiting for a processor, and took no capture. {waitingAdvice}")
-	expectWaiting(991, oneProcessor: false, line: "991 of 1000 looks at a thread that was ready to run found it waiting for a processor, and took no capture. {waitingAdvice}")
-	expectWaiting(991, oneProcessor: true, line: "991 of 1000 looks at a thread that was ready to run found it waiting for a processor, and took no capture. {oneProcessorAdvice}")
-	let uncounted = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
-	if uncounted.text().contains("waiting:") then panic("profile report: a run on a system that does not tell a waiting thread has a line on them:\n{uncounted.text()}")
-end 'the report says how many looks found a thread waiting for a processor, and what mends it'
-
-test 'a run that is short of captures for want of a second processor is not told to run longer'
-	let few = sampleSet().finish(waitingRun(991, oneProcessor: true)).text()
-	expectIn("the few captures of a profile with one processor", text: few, part: "\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement\nunsymbolized: ")
-	let heavy = spread(91).finish(waitingRun(991, oneProcessor: true)).text()
-	expectIn("the heavy capture of a profile with one processor", text: heavy, part: "so where that one reading fell decides the shares below\nunsymbolized: ")
-	let crowded = sampleSet().finish(waitingRun(991, oneProcessor: false)).text()
-	expectIn("the few captures of a profile on a crowded machine", text: crowded, part: "rather than a measurement. Profile a longer run, or raise the rate\n")
-end 'a run that is short of captures for want of a second processor is not told to run longer'
-
-test 'a run rests on its goal of captures only with that many and none over a twentieth'
-	let goal = Option.some(commandline.fewestProfileCaptures as ProfileCaptureGoal)
-	if spread(90).restsOn(goal.clone()) then panic("profile report: 99 captures rest on a goal of 100")
-	if spread(91).restsOn(goal.clone()) then panic("profile report: a run with a capture over a twentieth rests on its goal")
-	if not spread(97).restsOn(goal.clone()) then panic("profile report: a run with a capture of exactly a twentieth does not rest on its goal")
-	if spread(97).restsOn(Option.some(107 as ProfileCaptureGoal)) then panic("profile report: 106 captures rest on a goal of 107")
-	if spread(97).restsOn(Option.none) then panic("profile report: a run with no goal rests on one")
-end 'a run rests on its goal of captures only with that many and none over a twentieth'
+test 'samples that were lost are no samples taken, however many'
+	var acc = ProfileAccumulator.cpu()
+	acc.add(ChargedStack.lost([5000] as ProfileCounts))
+	let report = acc.finish(completedRun())
+	if not report.sparse() then panic("profile report: 5000 lost samples are a measurement")
+	expectIn("the unsymbolized line", text: report.text(), part: "unsymbolized: 0 samples (0.0%)\n")
+end 'samples that were lost are no samples taken, however many'
 
 test 'a run ended at its captures says so in place of an exit code, and is not partial'
-	let run = ProfileRun.make("app.exe", ending: ProfileEnding.atCaptures(200), kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: 100000000, billedNanos: Option.some(runBilledNanos), late: promptTicks(), waits: uncountedWaits()), minPercent: 0.0)
-	let report = sampleSet().finish(run)
-	if not report.text().startsWith("profile: app.exe\nended at 200 captures: the profile ended the program, as --captures= asks, so this profile describes the part that ran\nsamples: 23 from 9 captures, ") then panic("profile report: a run ended at its captures does not say so:\n{report.text()}")
+	let report = sampleSet().finish(cpuRunEnded(ProfileEnding.atCaptures(200), durationNanos: Option.none, bill: CpuBill.billed(runBilledNanos, withChildren: false)))
+	if not report.text().startsWith("profile: app.exe\nended at 200 captures: the profile ended the program, as --captures= asks, so this profile describes the part that ran\nsamples: 23 at 100 Hz\ncpu billed: 0.125s from the program's start to its end, its start and the profile's own cost in it included\n") then panic("profile report: a run ended at its captures does not say so:\n{report.text()}")
 	expectNeither("a run ended at its captures has an exit code", report: report, inText: "target exit code", inJson: "targetExitCode")
 	if report.text().contains("PARTIAL") then panic("profile report: a run ended at its captures is partial")
-	if not report.json().startsWith("\{\"exe\":\"app.exe\",\"endedAtCaptures\":200,\"runCompleted\":false,") then panic("profile report: the json of a run ended at its captures is:\n{report.json()}")
+	if not report.json().startsWith("\{\"exe\":\"app.exe\",\"endedAtCaptures\":200,\"runCompleted\":false,\"rateHz\":100,\"durationSeconds\":null,\"billedCpuSeconds\":0.125,") then panic("profile report: the json of a run ended at its captures is:\n{report.json()}")
 end 'a run ended at its captures says so in place of an exit code, and is not partial'
 
 test 'a run cut off is partial and has no exit code'
-	let report = sampleSet().finish(runOf(false, minPercent: 0.0 as ProfileShare))
+	let report = sampleSet().finish(cpuRunEnded(ProfileEnding.stillRunning, durationNanos: Option.none, bill: CpuBill.ungiven))
 	if not report.text().contains("PARTIAL: the program was still running when sampling stopped — this profile describes the part that ran\n") then panic("profile report: a cut off run is not partial")
 	expectNeither("a cut off run has an exit code", report: report, inText: "target exit code", inJson: "targetExitCode")
 	if not report.json().contains("\"runCompleted\":false") then panic("profile report: a cut off run is complete in its json")
 	if not report.text().contains("cpu billed: unknown: the system gave no figure for the program\n") or not report.json().contains("\"billedCpuSeconds\":null") then panic("profile report: a run the system billed nothing says a figure")
-	let whole = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	let whole = sampleSet().finish(completedRun())
 	if whole.text().contains("PARTIAL") then panic("profile report: a completed run is partial")
 end 'a run cut off is partial and has no exit code'
 
 test 'a stack of only runtime frames is listed in every table and counted in the runtime share'
 	var acc = ProfileAccumulator.cpu()
-	acc.add(ChargedStack.make(framesOf("rt.start main hot", runtimeFrom: 99), values: weighted(4), identity: StackIdentity.thread(1), truncated: false))
+	acc.add(chargedPath("rt.start main hot", samples: 4))
 	var frames = ProfileFrames.create(0)
 	frames.push(ProfileFrame.of("rt.start", runtime: true))
 	frames.push(ProfileFrame.of("rt.mark", runtime: true))
-	acc.add(ChargedStack.make(frames, values: weighted(2), identity: StackIdentity.thread(2), truncated: false))
-	let report = acc.finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	acc.add(charged(frames, samples: 2))
+	let report = acc.finish(completedRun())
 	expectText("the collapsed stacks", got: report.folded(), want: "rt.start;main;hot 4\nrt.start;rt.mark 2\n")
-	if not report.text().contains("samples: 6 from 2 captures") then panic("profile report: the runtime stack is not one of the captures")
+	if not report.text().contains("samples: 6 at 100 Hz") then panic("profile report: the runtime stack is not one of the captures")
 	if not report.text().contains("runtime: 2 samples (33.3%)") then panic("profile report: the runtime share is not a third")
 	expectIn("the function of the runtime stack", text: report.json(), part: "\{\"name\":\"rt.mark\",\"selfSamples\":2,\"totalSamples\":2\}")
 	expectIn("the node of the runtime stack", text: report.json(), part: "\{\"path\":\"rt.start;rt.mark\",\"function\":\"rt.mark\",\"samples\":2,\"selfSamples\":2\}")
 	expectIn("the runtime stack beside the program's", text: report.json(), part: "\"stacks\":[\{\"root\":\"rt.start\",\"samples\":4\},\{\"root\":\"rt.start\",\"samples\":2\}]")
 end 'a stack of only runtime frames is listed in every table and counted in the runtime share'
 
-test 'a stack is named by its outermost named frame, whatever order its captures came in'
-	var unnamedFirst = ProfileFrames.create(0)
-	unnamedFirst.push(ProfileFrame.of("", runtime: true))
-	unnamedFirst.push(ProfileFrame.of("zeta", runtime: false))
-	unnamedFirst.push(ProfileFrame.of("leaf", runtime: false))
-	var forward = ProfileAccumulator.cpu()
-	forward.add(ChargedStack.make(unnamedFirst.clone(), values: weighted(1), identity: StackIdentity.thread(7), truncated: false))
-	forward.add(charged("alpha leaf", samples: 1, identity: 7))
-	var backward = ProfileAccumulator.cpu()
-	backward.add(charged("alpha leaf", samples: 1, identity: 7))
-	backward.add(ChargedStack.make(unnamedFirst, values: weighted(1), identity: StackIdentity.thread(7), truncated: false))
-	let first = forward.finish(runOf(true, minPercent: 0.0 as ProfileShare)).json()
-	let second = backward.finish(runOf(true, minPercent: 0.0 as ProfileShare)).json()
-	let named = "\"stacks\":[\{\"root\":\"alpha\",\"samples\":2\}]\}"
-	if not first.endsWith(named) then panic("profile report: the stack is not named alpha when its captures come in one order:\n{first}")
-	if not second.endsWith(named) then panic("profile report: the stack is not named alpha when its captures come in the other order:\n{second}")
-end 'a stack is named by its outermost named frame, whatever order its captures came in'
+test 'a stack is named by its outermost named frame, and one with none by its innermost'
+	var frames = ProfileFrames.create(0)
+	frames.push(ProfileFrame.of("", runtime: true))
+	frames.push(ProfileFrame.of("zeta", runtime: false))
+	frames.push(ProfileFrame.of("leaf", runtime: false))
+	var acc = ProfileAccumulator.cpu()
+	acc.add(charged(frames, samples: 2))
+	acc.add(chargedFrame(ProfileFrame.externalCode(0x10), samples: 1))
+	let json = acc.finish(completedRun()).json()
+	if not json.endsWith("\"stacks\":[\{\"root\":\"zeta\",\"samples\":2\},\{\"root\":\"[external code 0x10]\",\"samples\":1\}]\}") then panic("profile report: the stacks are not named zeta and by the code outside the program:\n{json}")
+end 'a stack is named by its outermost named frame, and one with none by its innermost'
 
 test 'a recursive function is counted once in its total, and shares round to a tenth'
 	var acc = ProfileAccumulator.cpu()
-	acc.add(charged("fib fib fib fib", samples: 1, identity: 1))
-	acc.add(charged("other", samples: 2, identity: 2))
-	let report = acc.finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	acc.add(chargedPath("fib fib fib fib", samples: 1))
+	acc.add(chargedPath("other", samples: 2))
+	let report = acc.finish(completedRun())
 	if not report.json().contains("\{\"name\":\"fib\",\"selfSamples\":1,\"totalSamples\":1\}") then panic("profile report: a recursive function is counted more than once")
 	if not report.text().contains(" 33.3%        1  fib\n") then panic("profile report: a third is not 33.3%")
 	if not report.text().contains(" 66.7%        2  other\n") then panic("profile report: two thirds are not 66.7%")
 end 'a recursive function is counted once in its total, and shares round to a tenth'
 
-test 'the achieved rate is the ticks over the duration, and a duration is written to the millisecond'
-	var acc = sampleSet()
-	let floor = 1.0 as ProfileShare
-	if not acc.finish(cpuRun(false, durationNanos: 2500000000, minPercent: floor)).text().contains("at 36 Hz over 2.5s (requested 1000 Hz)") then panic("profile report: 90 ticks in 2.5 s are not 36 Hz over 2.5s")
-	if not acc.finish(cpuRun(false, durationNanos: 2050000000, minPercent: floor)).text().contains("at 44 Hz over 2.05s") then panic("profile report: 90 ticks in 2.05 s are not 44 Hz over 2.05s")
-	if not acc.finish(cpuRun(false, durationNanos: 3000000000, minPercent: floor)).text().contains("at 30 Hz over 3s") then panic("profile report: 90 ticks in 3 s are not 30 Hz over 3s")
-	let none = acc.finish(cpuRun(false, durationNanos: 0, minPercent: floor))
-	if not none.text().contains("at 0 Hz over 0s") then panic("profile report: a run of no time has a rate")
-	if not none.text().contains(" functions below 1% not shown)") then panic("profile report: a whole floor is not written without a fraction")
-end 'the achieved rate is the ticks over the duration, and a duration is written to the millisecond'
+test 'a duration is written to the millisecond'
+	for (nanos, text) in [(2500000000 as Count, "2.5"), (2050000000, "2.05"), (3000000000, "3"), (0, "0")] 'durations'
+		expectIn("the duration", text: sampleSet().finish(completedRun(durationNanos: nanos)).text(), part: "samples: 23 at 100 Hz over {text}s\n")
+	end 'durations'
+	expectIn("a whole floor", text: sampleSet().finish(completedRun(1.0)).text(), part: " functions below 1% not shown)")
+end 'a duration is written to the millisecond'
 
 test 'a folded path separates its frames with a semicolon and writes one in a name as a comma'
 	table.assertEqStr(collapsedPath("export::main{pathSeparator}export::test 'a;b'"), expected: "export::main;export::test 'a,b'", label: "a test's frame below main")

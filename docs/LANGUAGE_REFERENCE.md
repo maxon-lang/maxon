@@ -9276,7 +9276,7 @@ A closure moves a local it captures that owns its value (using the local afterwa
 parameter, `self`, a match binding or a loop variable; a scalar is copied. A closure that borrows does not escape:
 storing, returning or capturing it where it could outlive what it borrows is **E3925**. See [Closures](#closures).
 An `async` call lends its coroutine what it passes until the promise is awaited, rather than sharing it (see
-[Concurrency](#concurrency)). A value bound to its thread, a `MachinePin` and on Linux a `SampledProcess`, is
+[Concurrency](#concurrency)). A value bound to its thread, a `MachinePin` and on Linux a `DebugPort`, is
 captured by no closure and passed to no `async` call (**E3217**).
 
 ### Destructors

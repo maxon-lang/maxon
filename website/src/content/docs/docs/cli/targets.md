@@ -121,8 +121,7 @@ reports a message queued on a debugger's exception port, which it leaves there; 
 The executable is written by `macho.maxon`: a PIE `MH_EXECUTE` for arm64 with 16 KB
 pages, `__PAGEZERO` over the low 4 GB, `__TEXT` from the start of the file at 0x100000000 (the headers, `__text` and `__const`, the read-only data),
 `__DATA` (`__data`, then `__got` on a page of its own) and `__LINKEDIT`, and 14 load commands: the four segments,
-`LC_SYMTAB` and `LC_DYSYMTAB` (one local symbol of `__text`, `rt.sigreturn`, the trampoline the program's signals are
-delivered through, where the program has one, which the debugger's frame walk steps out of; none otherwise), `LC_LOAD_DYLINKER`, `LC_MAIN`, `LC_UUID` (the first 16 bytes of the code's
+`LC_SYMTAB` and `LC_DYSYMTAB` of an empty symbol table, `LC_LOAD_DYLINKER`, `LC_MAIN`, `LC_UUID` (the first 16 bytes of the code's
 SHA-256), `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (macOS 13.0 as the lowest version, 27.3 as the SDK), `LC_SOURCE_VERSION`, `LC_DYLD_CHAINED_FIXUPS`, an empty
 `LC_DYLD_EXPORTS_TRIE` and `LC_CODE_SIGNATURE`. `buildMachOImage` is given the Mach-O symbols to bind (`_exit`, the C name with the platform's underscore), one 8-byte slot of `__got` each, bound by name
 through chained fixups (`DYLD_CHAINED_PTR_64_OFFSET`, `DYLD_CHAINED_IMPORT`), and `writePointers` makes each word of the
@@ -133,7 +132,7 @@ by the library's `sha256` (`crypto/sha2`), as the build id of the code and the p
 `build` (and of the build tasks of `run`) is linker-signed and carries no entitlement. An image the compiler builds to run
 itself, in its temporary directory (`execute`, `maxon <file>.maxon`, `test`, `corpus`, `spec-test`, `selftest` and `fuzz
 --native`), is plain ad-hoc instead and carries the `get-task-allow` entitlement, as a plist blob and a DER blob in the
-CodeDirectory's special slots 5 and 7, so that another process of the same user may take its task, as a sampler does; macOS
+CodeDirectory's special slots 5 and 7, so that another process of the same user may take its task, as a debugger does; macOS
 takes no entitlement from a linker-signed signature. The tests of `maxon-bin/backend` build an executable that calls
 `_exit(0)`, signed both ways, and one that writes through a rebased pointer and exits with a byte that another one points
 to, and read them back: the load commands, the segments, the fixup chains from the page starts, and the signature's hashes

@@ -1,10 +1,6 @@
-// The profiled program of the case on a thread that sleeps between its bursts: `first` computes for about a period of the
-// case's sampling rate and `second` for about four, and the thread sleeps after each. The bursts are lengths of the thread's CPU
-// time, so the two keep their ratio to the period on every host that counts it in nanoseconds; Windows counts faster ticks,
-// which only shortens them. It does not end by itself: a case ends it with `--captures=`.
-//
-// It measures its bursts by its own CPU clock and prints their CPU time so far after every pair, so that the last line a case
-// reads leaves out less than one pair.
+// The profiled program of the case on a thread that sleeps between its bursts: `first` computes for 100 ms of the thread's CPU time and
+// `second` for 400 ms, and the thread sleeps after each, so `first` has a fifth of the CPU time. Windows counts a thread's time in faster
+// ticks than nanoseconds, which shortens both bursts alike. It does not end by itself: a case ends it with `--captures=`.
 
 typealias ExitCode = int(0 to 255)
 
@@ -19,90 +15,50 @@ let Modulus = 1000003
 // The steps between two readings of the thread's CPU time, far shorter than a burst.
 let StepsPerReading = 2000
 
-let FirstBurstTicks = 1000000
+let FirstBurstTicks = 100000000
 
-let SecondBurstTicks = 4000000
+let SecondBurstTicks = 400000000
 
-// Sleeps of two and three periods, taken in turn, so that a tick falls at no one point of a burst.
+// Sleeps of two and three milliseconds, taken in turn, so that no period of the profile's keeps step with the bursts.
 let ShortestGapMs = 2
 
 let GapLengths = 2
-
-let NanosPerMicro = 1000.0
-
-// Bursts is the ticks the bursts of each function took of the thread's CPU clock, and the ticks of that clock in a nanosecond.
-type Bursts
-	var residue as Residue
-	var first as CpuTicks
-	var second as CpuTicks
-	var ticksPerNano as FullRangeFloat
-
-	static function none() returns Bursts
-		#if os(Windows)
-			return Bursts{residue: 0, first: 0, second: 0, ticksPerNano: 0.0}
-		#else
-			return Bursts{residue: 0, first: 0, second: 0, ticksPerNano: 1.0}
-		#endif
-	end 'none'
-
-	// spinFor computes for a number of ticks and gives those it took.
-	function spinFor(mutates self, ticks CpuTicks) returns CpuTicks
-		#if os(Windows)
-			// Read outside the ticks, so that a burst's rate is at most the true one, and the fastest is that of a burst that nothing
-			// interrupted.
-			let startedAt = Clock.nowNanos()
-		#endif
-		let started = cpuTicks()
-		var ran = 0 as CpuTicks
-		while ran < ticks 'burst'
-			var i = 0 as Residue
-			while i < StepsPerReading 'steps'
-				residue = try (residue + i) mod Modulus otherwise panic("out of range")
-				i = i + 1
-			end 'steps'
-			ran = try cpuTicks() - started otherwise panic("a thread's CPU time went back")
-		end 'burst'
-		#if os(Windows)
-			let rate = (ran as FullRangeFloat) / (Clock.elapsedNanos(startedAt) as FullRangeFloat)
-			if rate > ticksPerNano then ticksPerNano = rate
-		#endif
-		return ran
-	end 'spinFor'
-
-	function nanosOf(ticks CpuTicks) returns CpuTicks
-		return try trunc((ticks as FullRangeFloat) / ticksPerNano) as CpuTicks otherwise panic("out of range")
-	end 'nanosOf'
-end 'Bursts'
 
 function cpuTicks() returns CpuTicks
 	return try Clock.threadCpuTicks() as CpuTicks otherwise panic("a thread's CPU time below zero")
 end 'cpuTicks'
 
-function first(mutates bursts Bursts)
-	let ran = bursts.spinFor(FirstBurstTicks)
-	bursts.first = try bursts.first + ran otherwise panic("out of range")
+function spinFor(ticks CpuTicks, residue Residue) returns Residue
+	let started = cpuTicks()
+	var acc = residue
+	while cpuTicks() - started < ticks 'burst'
+		var i = 0 as Residue
+		while i < StepsPerReading 'steps'
+			acc = try (acc + i) mod Modulus otherwise panic("out of range")
+			i = i + 1
+		end 'steps'
+	end 'burst'
+	return acc
+end 'spinFor'
+
+function first(residue Residue) returns Residue
+	return spinFor(FirstBurstTicks, residue: residue)
 end 'first'
 
-function second(mutates bursts Bursts)
-	let ran = bursts.spinFor(SecondBurstTicks)
-	bursts.second = try bursts.second + ran otherwise panic("out of range")
+function second(residue Residue) returns Residue
+	return spinFor(SecondBurstTicks, residue: residue)
 end 'second'
 
-function report(bursts Bursts)
-	print("bursts: {bursts.nanosOf(bursts.first)} {bursts.nanosOf(bursts.second)} ns at {round(bursts.ticksPerNano * NanosPerMicro)} ticks/us\n")
-end 'report'
-
 function main() returns ExitCode
-	var bursts = Bursts.none()
+	var residue = 0 as Residue
 	var round = 0 as Rounds
 	while true 'rounds'
-		first(bursts)
+		residue = first(residue)
 		sleep(ShortestGapMs + round mod GapLengths)
-		second(bursts)
-		report(bursts)
+		residue = second(residue)
 		sleep(ShortestGapMs + (round / GapLengths) mod GapLengths)
 		round = try round + 1 otherwise panic("out of range")
 	end 'rounds'
-	print("done {bursts.residue}\n")
+	print("done {residue}\n")
 	return 0
 end 'main'

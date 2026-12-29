@@ -23,7 +23,7 @@ reaches the same facilities through the safe standard-library API, and naming th
 | the `__ManagedMemory` and `__ManagedMemoryCursor` types, their statics, and a method called on such a value | `Array`, `ByteArray`, `String` |
 | `String.cstr()` and the `cstring` type | no public replacement |
 | `promise.inner` | `promise.isComplete()`, or `await` |
-| the `__ManagedFile`, `__ManagedDirectory`, `__ManagedSocket`, `__ManagedPages` and `__ManagedHandle` handle types and their statics | `File`, `Directory`, `TcpClient` and `TcpListener`; `DebugPort`, `ProcessTrace` and `SampleTimer` |
+| the `__ManagedFile`, `__ManagedDirectory`, `__ManagedSocket`, `__ManagedPages` and `__ManagedHandle` handle types and their statics | `File`, `Directory`, `TcpClient` and `TcpListener`; `DebugPort`, `ProcessTrace` and `MachTask` |
 
 The refusal names the door and, where one exists, the replacement:
 

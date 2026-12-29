@@ -1,0 +1,46 @@
+// Of a program whose threads only compute, the samples of a profile and those that it tells as lost stand for the CPU that the system billed the
+// program, to within a tenth (Go's TestCPUProfileMultithreadMagnitude). The program ends by itself, so no sample is lost with it.
+//
+// Linux alone counts the due samples against each thread's own clock. Kernels 5.9 to 5.15 have a fault that leaves the timer of a new thread
+// without its signals (golang/go#49065), and the case is left out there, as Go's is.
+
+#if os(Linux)
+	let CrunchFixtureName = "crunch"
+
+	let KernelReleaseFile = "/proc/sys/kernel/osrelease"
+
+	let FaultyMajor = 5
+
+	let FirstFaultyMinor = 9
+
+	let LastFaultyMinor = 15
+
+	let TenthDivisor = 10
+
+	// kernelLosesTimers is whether the kernel is one of those with the fault.
+	function kernelLosesTimers() returns bool
+		let release = harness.fileText(FilePath.init(KernelReleaseFile))
+		let minor = releasePart(release, position: 1)
+		return releasePart(release, position: 0) == FaultyMajor and minor >= FirstFaultyMinor and minor <= LastFaultyMinor
+	end 'kernelLosesTimers'
+
+	function releasePart(release String, position ElementIndex) returns PrintedNumber
+		let part = (try release.split(".").get(position) otherwise panic("profile tests: the gate could not run — the kernel's release is '{release}'")).clone()
+		return wholeDecimalValue(part, what: "a part of the kernel's release '{release}'")
+	end 'releasePart'
+#endif
+
+test 'the samples of a profile and its lost ones stand for the CPU the system billed the program, to within a tenth'
+	#if os(Linux)
+		if kernelLosesTimers() then return
+		let staged = builtFixture("profile-samples-cover-billed-cpu", fixture: CrunchFixtureName)
+		let run = try completedRun(staged, options: StringArray.create(0), subject: "the crunching fixture")
+		let billedMs = billedMillisOf(run.stdout)
+		let sampledMs = samplesDue(run.stdout) * DefaultPeriodMs
+		let tenth = billedMs / TenthDivisor
+		let figures = "The profile's samples and lost ones stand for {sampledMs} ms, and the system billed the program {billedMs} ms of CPU. The report was:{harness.LineFeed}{run.stdout}"
+		try Expect.isTrue(sampledMs + tenth >= billedMs, message: "samples of the program's CPU time were lost and not told. {figures}")
+		try Expect.isTrue(sampledMs <= billedMs + tenth, message: "the profile charged the program for CPU it never ran. {figures}")
+		harness.discardStagedDir(staged)
+	#endif
+end 'the samples of a profile and its lost ones stand for the CPU the system billed the program, to within a tenth'

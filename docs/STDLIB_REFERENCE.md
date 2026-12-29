@@ -42,7 +42,7 @@ end 'main'
 | [Core](#overview) | [Core Functions](#core-functions) |
 | [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, ByteSearch, Markdown |
 | [Collections](#array) | Array, ByteCopy, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
-| [I/O and processes](#file) | File, Link, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
+| [I/O and processes](#file) | File, Link, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, CpuProfile |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL, PercentEncoding |
 | [Data](#json) | Json, Base64, Hex, Compression, Archives, Pem, Der, Key material, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
 | [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, RandomSource, SeededRandom, Math, Bits, Primitive Extensions, Foreign |
@@ -207,7 +207,8 @@ A program reaches the same facilities through the library:
 | Terminal colour, what a standard stream is open on, raw standard input | `Console.stdoutWantsColor()`, `Console.kind(StandardStream.output)`, `Console.stdin().readBytes(n)` |
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
 | Asking a coroutine to end early, its promise still awaited | [`p.requestCancel()`](LANGUAGE_REFERENCE.md#cancellation-and-dropped-promises) |
-| Driving or sampling another process | [Debuggee](#debuggee), [Sampler](#sampler) |
+| Driving another process | [Debuggee](#debuggee) |
+| Where the program's own CPU time goes | [CpuProfile](#cpuprofile) |
 
 ### The runtime tier
 
@@ -4780,7 +4781,7 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `streamHasEnded(stream StdioStream)` | `bool` | — | Whether a read of the child's `stdout` or `stderr` has found the end of that stream, answering at once. A read latches the end, so reading the stream through its reader moves this to `true`; a stream nothing reads stays `false`. A read that failed, a stream held at the run's deadline and a released handle answer `true`. |
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
-| `wait(deadline WaitDeadline = WaitDeadline.none)` | `TerminationStatus` | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([WaitDeadline](#waitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended or known to have ended. A deadline is held even where the child's status cannot be had: once the deadline has ended the tree, the wait takes the status if it is there and otherwise throws `timeout` (or `treeNotEnded`) at once. On Linux and macOS this is the case of a child whose tracer, such as a debugger in another process or, on Linux, a sampler that holds a thread, has not collected its end, for which `hasEnded()` is true; on macOS also of one whose exit has begun and does not finish, such as one whose terminal holds output that nobody reads, for which `hasEnded()` is false. Such a wait takes no status and does not let go of the child: `waitExit` answers `stillRunning` at its deadline, `details()` and `openProcess()` still answer, and a later `wait` gives how the child ended once it can be had, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A run with a deadline (`Subprocess.run`, `MxSubprocess.run`) throws `timeout` the same way and leaves the child to its reaper. A `RunEnd` that could not end the whole tree ends a wait beside it with `treeNotEnded`, and a later `wait` throws it too, or `timeout` once a later end has ended the tree; `pollExit()` gives the status once it can be had. `endAtDeadline()` ends a wait beside it as the wait's own deadline would. The wait that takes the child's status lets go of the child, as Go's `Process.Wait` does, on every host: once it returns `details()` and `openProcess()` throw `notFound`, `hasEnded()` is true, `waitExit` and another `wait` give its end again, and the run holds no handle of the child and has left no status of it untaken. On Linux and macOS the child is reaped, so `Process.open` of its id finds no process. On Windows every handle the run held to it is closed, and the process goes when the last handle any process holds to it closes, so `Process.open` of its id may still open the ended child for a while, and never another process: an id is not reused while a handle to it is open, and an `openProcess()` taken before the wait keeps the id the child's. The end of its tree after the wait still reaches every process the tree holds. On Linux the answer may come later than the deadline where the child had exited by then: the wait gives the run's `maxon-reaper` up to 5 seconds to report the child's status, and up to 5 more to reap the child, which only a reaper that is stopped from outside or starved of its processor uses up. A child whose exit status is not to be had throws `statusLost`, and a failed wait `ioFailed`, as does one whose coroutine is cancelled while it waits: the child runs on, and may be waited for again. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
+| `wait(deadline WaitDeadline = WaitDeadline.none)` | `TerminationStatus` | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([WaitDeadline](#waitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended or known to have ended. A deadline is held even where the child's status cannot be had: once the deadline has ended the tree, the wait takes the status if it is there and otherwise throws `timeout` (or `treeNotEnded`) at once. On Linux and macOS this is the case of a child whose tracer, such as a debugger in another process, has not collected its end, for which `hasEnded()` is true; on macOS also of one whose exit has begun and does not finish, such as one whose terminal holds output that nobody reads, for which `hasEnded()` is false. Such a wait takes no status and does not let go of the child: `waitExit` answers `stillRunning` at its deadline, `details()` and `openProcess()` still answer, and a later `wait` gives how the child ended once it can be had, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A run with a deadline (`Subprocess.run`, `MxSubprocess.run`) throws `timeout` the same way and leaves the child to its reaper. A `RunEnd` that could not end the whole tree ends a wait beside it with `treeNotEnded`, and a later `wait` throws it too, or `timeout` once a later end has ended the tree; `pollExit()` gives the status once it can be had. `endAtDeadline()` ends a wait beside it as the wait's own deadline would. The wait that takes the child's status lets go of the child, as Go's `Process.Wait` does, on every host: once it returns `details()` and `openProcess()` throw `notFound`, `hasEnded()` is true, `waitExit` and another `wait` give its end again, and the run holds no handle of the child and has left no status of it untaken. On Linux and macOS the child is reaped, so `Process.open` of its id finds no process. On Windows every handle the run held to it is closed, and the process goes when the last handle any process holds to it closes, so `Process.open` of its id may still open the ended child for a while, and never another process: an id is not reused while a handle to it is open, and an `openProcess()` taken before the wait keeps the id the child's. The end of its tree after the wait still reaches every process the tree holds. On Linux the answer may come later than the deadline where the child had exited by then: the wait gives the run's `maxon-reaper` up to 5 seconds to report the child's status, and up to 5 more to reap the child, which only a reaper that is stopped from outside or starved of its processor uses up. A child whose exit status is not to be had throws `statusLost`, and a failed wait `ioFailed`, as does one whose coroutine is cancelled while it waits: the child runs on, and may be waited for again. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
 | `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, or the wait for the tree of a child given a launcher route: [LauncherRoute](#launcherroute); [ExitTreeEnd](#exittreeend)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, and otherwise `left` with what is left ([TreeLeft](#treeleft)): `survived` when a process of the tree was seen to run on after those five seconds, `refused(osError)` when part of the tree runs because the system refused a signal of the end, and `unconfirmed(reason)` when nothing can say that the tree has ended: the time for the end passed before it was done, its processes could not all be listed, the kill was refused and no wait saw the child end within those five seconds, the handle is released, or, on Linux, the run's reaper was ended from outside before it: such an end ends the child and what descends from it, and a process of the tree whose parent had ended may run on. An end that left part of the tree running may be asked for again: it ends what is left, within a bound of its own, and its answer takes the place of the earlier one. A tree that has ended is ended once. |
 | `endAtDeadline()` | `TreeEnd` | — | Ends the child's run as a deadline the caller keeps ends it: the whole tree, as `endTree()` ends it, and each output stream with what its pipe holds, so a read parked on it returns. Where the child had exited by then, a stream whose pipe a process other than the child still held is held: its read gives what the pipe held and then throws `StreamError.outputHeld`; otherwise every stream reads to its end. Answers what `endTree()` answers. A read parks until its pipe ends or its run does, which this, `endTree()`, a `RunEnd`, a `wait` deadline and `release()` make; the child's exit alone ends no read. |
@@ -5310,12 +5311,12 @@ end 'DebuggeeError'
 `unwritable`: a write the debuggee refused, a write past `ProcessTrace`'s window, or a register block of the wrong size.
 `outOfBounds`: a `RegisterBlock` offset off a word boundary or past the end.
 
-A host that will not let this process trace another is refused in one text, which the sampler (`SamplerError.notAttachable`),
-the debugger, `maxon profile` and a Linux traced start that the kernel refuses (`StreamingSubprocess.spawnTraceable`) all give:
+A host that will not let this process trace another is refused in one text, which
+the debugger and a Linux traced start that the kernel refuses (`StreamingSubprocess.spawnTraceable`) all give:
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `notAttachable()` | `String` | The host's refusal to let this process trace another: what the host asks and how to give it. On macOS the task is given only for an image signed with `com.apple.security.get-task-allow`, to a user the developer tools let debug: run the program through `maxon execute` or `maxon test`, or sign a copy of it with the entitlement, and enable the developer tools (`sudo DevToolsSecurity -enable`). On Linux a process traces only one of its own user that no other tracer holds, unless it has `CAP_SYS_PTRACE`, and where Yama's `ptrace_scope` (`/proc/sys/kernel/yama/ptrace_scope`) is above 0, as it is read at the call, the text names its value and what each value refuses. On Windows a handle is given only to a process of the same user at the same or a higher integrity level, and none for a protected process. |
+| `notAttachable()` | `String` | The host's refusal to let this process trace another: what the host asks and how to give it. On macOS the task is given only for an image signed with `com.apple.security.get-task-allow`, to a user the developer tools let debug: run the program through `maxon execute` or `maxon test`, or sign a copy of it with the entitlement, and enable the developer tools (`sudo DevToolsSecurity -enable`). On Linux a process traces only one of its own user that no other tracer holds, unless it has `CAP_SYS_PTRACE`, and where Yama's `ptrace_scope` (`/proc/sys/kernel/yama/ptrace_scope`) is above 0, as it is read at the call, the text names its value and what each value refuses. Windows refuses none, since a `DebugPort` drives only a program that this process starts, and the call panics there. |
 
 The built-in `Debuggee` record starts the debuggee the Windows `DebugPort` drives.
 
@@ -5579,7 +5580,7 @@ hold. `close()` does the same early.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `MachTask.attach(processId DebuggeeProcessId)` | `MachTask` | `MachError.notAttachable`, `.noScratch` | Take the task of the process. |
+| `MachTask.attach(processId DebuggeeProcessId)` | `MachTask` | `MachError.notAttachable`, `.noScratch` | Take the task of another process: a program is refused its own (`notAttachable`), whose hold it could not let go. |
 | `name()` | `RegisterWord` | — | The name of the task's port in this process, the same for every right this process holds to it at once. |
 | `suspend()` | `bool` | — | Hold every thread of the task until `resume`, `close()` or the drop; a task held already stays held as it is. False where the task has ended. |
 | `resume()` | `bool` | — | Let the task go: the hold `suspend` made, or where there is none, the suspension a traced child starts in. False where the task has ended. |
@@ -5624,7 +5625,7 @@ end 'MachError'
 ```
 
 Why `MachTask.attach` or `claimExceptions()` failed: `notAttachable` (the system refused the task, as `notAttachable()` words
-it), `noScratch` (no
+it, or the process is the caller's own), `noScratch` (no
 pages for the scratch region or the table of holds could be reserved) or `unclaimed` (the task's exception ports could not be set, because the program
 has ended).
 
@@ -5765,7 +5766,7 @@ The profile that `MAXON_CPU_PROFILE` asked for is not the program's own: while i
 
 A write to the file that fails, as on a full disk, ends the profile there and not the program. The file keeps the samples from before, with no more after
 them, and the program hears of it from `stop`, which throws `incomplete`; until then `start` throws `alreadyRunning`. A profile that still runs as the program
-ends is ended with it, and its file is whole where the program ended by itself.
+ends is ended with it, and its file is whole where the program ended by itself, which waits for a `start` or a `stop` that is under way then.
 
 `wasm32-wasi` has no CPU profiler: there `start` throws `unsupported` and `stop` throws `notRunning`.
 
@@ -5806,198 +5807,6 @@ end 'CpuProfileStopError'
 | `CpuProfileStopError` member | Returns | Description |
 |------------------------------|---------|-------------|
 | `text()` | `String` | What went wrong, as a phrase for a message. |
-
-## Sampler
-
-A sampling profiler's view of another process, on every native target. `SampledProcess` holds a thread, reads its
-registers at the stop and its memory while it is held, and lets it run on; `cycles` reads a thread's CPU time without
-stopping it; `SampleTimer` paces the samples. A thread is held through its thread handle on `x64-windows`, its Mach thread
-port on `arm64-macos`, and `ptrace` on `arm64-linux` and `x64-linux`. A walk of a held thread's stack reads it through
-`read`, with `base` for the thread's local slots.
-
-### SampledProcess
-
-| `SampledProcess` member | Returns | Throws | Description |
-|-------------------------|---------|--------|-------------|
-| `SampledProcess.open(pid Pid)` | `SampledProcess` | `SamplerError.noSuchProcess`, `.noScratch`, `.notAttachable`, `.ownProcess`, `.threadNotPinned`, `.cycleCounterStood` | Open process `pid` for sampling and reserve its scratch regions. `notAttachable`: the host refused the process to the sampler (macOS its task port, Linux the trace, Windows a handle that reads its memory), as `notAttachable()` words it; `noSuchProcess` where no process runs with the id. `ownProcess`: on Linux, the caller's own process, whose threads Linux lets no process of their group trace. `threadNotPinned`: the calling green thread could not be pinned to its machine, which `ptrace` needs on Linux because it answers only the OS thread that attached, and which the cycle counter's calibration needs on Windows. `cycleCounterStood`: on Windows the calling thread's cycle counter did not advance while it was calibrated. On Linux, a main thread in uninterruptible sleep is waited on for up to 10 seconds and then taken as traceable. |
-| `SampledProcess.foreignCodeKeepsTheFrameChain()` | `bool` | — | True on macOS and Linux, where a frame-pointer walk may continue through code outside the sampled program; false on Windows. |
-| `SampledProcess.readLimit()` | `RegisterWord` | — | The most bytes one `read` answers. |
-| `threads()` | `SampledThreadArray` | — | Open every thread the process has now. Each stays open until `release` or `close`. |
-| `release(thread SampledThread)` | — | — | Close one thread this sampler opened, resuming it first where it is held. On Linux the release of a thread whose last hold answered `uninterruptible` or `unreadable` takes back the stop that hold asked for, which can be done only once the thread's wait is over, so it returns then, however long the wait is; where `threads()` handed the thread out more than once, the release of the last does. |
-| `cycles(thread SampledThread)` | `SampleReading` | `SamplerError.unknownThread` | The CPU nanoseconds the thread has run, read without stopping it: `thread_info` on macOS, the thread's `/proc` `schedstat` on Linux, and on Windows `QueryThreadCycleTime` over the cycle rate `open` measured against the clock of `Clock.nowNanos()`. `running`, with the least the thread has run, where the host reports it running: `TH_STATE_RUNNING` on macOS, state `R` on Linux, which a thread that waits for a processor has too, and on Windows the kernel's thread state Running (`NtQueryInformationThread`, `ThreadSystemThreadInformation`, Windows 10 and later), which only a thread on a processor has. A running thread's clock may be behind until it leaves its processor. `settled` otherwise. A held thread is read the same way, reads `settled` and stays held. A reading never falls below the thread's last one. On Linux, where a running thread's processor is the one the caller's own OS thread is on, `cycles` first moves the caller's to another processor that it may run on, so that the thread can run, and leaves its affinity as it was. |
-| `hasOneProcessor()` | `bool` | — | Whether a `cycles` reading found the caller's OS thread on the processor of a thread that was ready to run, and free to run on no other: the caller then takes that processor from the thread at every look. False on Windows and macOS. |
-| `dispatches(thread SampledThread)` | `Option with SampleDispatches` | `SamplerError.unknownThread` | The times the thread had been put on a processor at the latest `cycles` reading of it. A thread whose reading rose with no rise of this count was on a processor at the earlier one, where a thread that was asleep, or waiting for a processor, has been put on one since. Linux counts them; none on Windows and macOS, before a reading, and where the system gives no count. |
-| `billedCycles()` | `Option with SampleCycles` | — | The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included. Windows uses `QueryProcessCycleTime` over the cycle rate `open` measured. The result is none on Linux and macOS, which bill no process through a handle, and on Windows where the query reads no cycles or the total exceeds `i64.max` nanoseconds. |
-| `hold(thread SampledThread)` | `SampleHold` | `SamplerError.unknownThread`, `.alreadyHeld`, `.ownProcess` | Stop the thread and keep it stopped until `resume`, reading its registers at the stop. `unknownThread` refuses a thread `threads()` did not hand out or `release` let go; `alreadyHeld` one this sampler holds; `ownProcess` every thread of the caller's own process, since the held thread could hold a lock the caller's next step takes. On Linux a thread in uninterruptible sleep, or one that enters it before its stop, answers `uninterruptible` at once. The stop may then come as the wait ends, and the thread stays stopped until the next call of `threads`, `hold`, `cycles`, `resume`, `modules`, `listedModules` or `release` finds it so and lets it run: after `uninterruptible`, and after `unreadable`, hold the thread again or release it. A thread that is exiting, or exits before its stop or while it stands in it, answers `threadGone`: the kernel stops no exiting thread for its tracer. On Windows a thread whose exit has begun, as the exit of its process begins every thread's, answers `threadGone`: it runs none of its code again, though a suspend and its registers still answer. |
-| `read(held HeldThread, address RegisterWord, count RegisterWord)` | `Option with ByteArray` | `SamplerError.unknownThread`, `.notHeld`, `.outOfWindow` | The `count` bytes of the process's memory at `address`, read while `held` is held; none where any of them is unreadable. The bytes are the caller's copy. `notHeld` once the thread is resumed; `outOfWindow` for more than `readLimit()` bytes. |
-| `copyPrefix(held HeldThread, address RegisterWord, count RegisterWord)` | `RegisterWord` | `SamplerError.unknownThread`, `.notHeld`, `.outOfWindow` | Copies up to `count` readable bytes of the process's memory at `address` into the sampler's window, stopping at the first unreadable page, and returns the byte count copied. `copiedBytes` materializes the bytes, even after `resume`. `notHeld` once the thread is resumed; `outOfWindow` for more than `readLimit()` bytes. |
-| `copiedBytes(count RegisterWord)` | `ByteArray` | `SamplerError.outOfWindow` | Materializes the first `count` bytes from the sampler's window into a `ByteArray`. `outOfWindow` for more than `readLimit()` bytes. |
-| `readWord(held HeldThread, address RegisterWord)` | `Option with RegisterWord` | `SamplerError.unknownThread`, `.notHeld` | One 64-bit word of the process's memory at `address`, read into scratch without overwriting the sampler's window; none where unreadable. `notHeld` once the thread is resumed. |
-| `vectorLows(held HeldThread)` | `Option with HeldRegisterWords` | `SamplerError.unknownThread`, `.notHeld` | The low 64 bits of each vector register of `held`, `xmm0` to `xmm15` on x64 and `v0` to `v31` on arm64, read on demand while `held` is held; none where the system refuses the state. `notHeld` once the thread is resumed. |
-| `base(held HeldThread)` | `Option with RegisterWord` | `SamplerError.unknownThread`, `.notHeld` | The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, its pthread's TSD on macOS, and its thread pointer on Linux (x64's `fs_base`, arm64's `tpidr_el0`); none where the system reports none, or the thread has not set one yet. |
-| `exitBegun(held HeldThread)` | `bool` | `SamplerError.unknownThread`, `.notHeld` | Whether the held thread's exit has begun since its hold, as the exit of its process begins every thread's: what is read of it then is what the exit left (on Windows its TEB reads as none), nothing of the stop it was held at. On Windows its exit status is no longer `STILL_ACTIVE`; on Linux it has left the stop it was held in; on macOS the system answers nothing of it. |
-| `resume(held HeldThread)` | — | `SamplerError.unknownThread`, `.notHeld` | Let the held thread run again; `notHeld` where it was resumed already. On Linux a thread that a kill took out of its stop may wait uninterruptibly on its way out: the resume waits for it for up to 10 seconds, and its `release` or the `close` for the rest. |
-| `modules(started InstantMs, deadlineMs DurationMs)` | `SampledModuleArray` | `SamplerError.noSuchProcess`, `.moduleListUnavailable` | The modules loaded in the process, once its loader has listed them: the module snapshot on Windows once the loader has finished initialising the process, and the dyld image list on macOS once dyld reports libSystem initialised. The list is read every few milliseconds until it is there, the process has ended (`noSuchProcess`) or `deadlineMs` has passed since `started`, a reading of `Clock.nowMs()` (`moduleListUnavailable`), and at least once whatever the deadline, so a loader the host starves or a process that is stopped is waited for as long as the caller's deadline allows. On macOS the list therefore holds every image the loader maps before the program's entry point, and an image whose entry cannot be read is left out, so a process that is exiting can answer a partial list. On Linux, whose images are static, an empty array while the process lives, and `noSuchProcess` once it has ended. |
-| `listedModules()` | `SampledModuleArray` | — | The modules the system lists for the process now, as `modules` lists them but with no wait: none while the loader has not listed them, nor for a process whose exit has taken its list, and on Linux, whose images are static. |
-| `close()` | — | — | Resume every thread it holds, then close every open thread, the process and the scratch regions. On Linux it detaches every thread it stopped, then unpins the calling green thread; call it on the green thread that opened the sampler. It lets a thread whose last hold answered `uninterruptible` or `unreadable` go as `release` does, so it returns once that thread's wait is over, after every thread it held runs again. A sampler dropped without `close()` does the same in its drop, so a thread it holds is never left stopped. |
-| `clone()` | — | — | Panics: a sampler owns one process's handles, so it is held in one place. |
-
-On Linux a `resume`, `release` or `close` of a thread that neither stops, nor waits uninterruptibly, nor exits within 10 seconds
-kills its process rather than leave it stopped; the time the thread spends in an uninterruptible wait is not counted. Stderr then carries one line per process:
-`sampler: thread <tid> of process <pid> could not be detached within 10000 ms, so the process was killed rather than left stopped`.
-A `release` or `close` that still waits for such a wait to end after 10 seconds says so on stderr, once for each thread it waits for, and goes on waiting:
-`sampler: thread <tid> of process <pid> could not be detached within 10000 ms, since it is in an uninterruptible wait, whose end the sampler waits for`.
-A thread that is exiting, or whose state the sampler cannot read, for want of a descriptor or since `/proc` hides the process, is waited for in the same way, and no
-process is killed for it. The line then ends in `since it is exiting, whose end the sampler waits for` or in
-`since its state cannot be read, so the sampler waits until it stops`.
-Only the OS thread that stopped a thread can let it go. Where another one of the sampler's program did, the process is killed at once:
-`sampler: thread <tid> of process <pid> could not be detached, which only the OS thread that seized it can do, so the process was killed rather than left stopped`.
-A thread that is no longer traced, as when its process executed another program from another thread, which takes the main thread's id, is not held by
-the sampler: letting it go only forgets it, and the process runs on.
-A main thread that has exited while other threads of its process run goes at once as well: the process runs on, and its parent learns of its end when it ends,
-up to about a second later where the sampler's program waits for nothing but a blocking call. Where the system refuses to watch the process, for want of a
-descriptor or on a Linux before 5.4, its parent learns of the end only when the sampler's program ends, and stderr says so:
-`sampler: thread <tid> of process <pid> could not be detached, since it has exited, and the system refused a watch for the end of its process, which its parent learns of only once this program ends`.
-
-### SampleHold
-
-```maxon
-union SampleHold
-	threadGone
-	uninterruptible
-	unreadable
-	held(thread HeldThread)
-end 'SampleHold'
-```
-
-What `SampledProcess.hold` found of one thread.
-
-| `SampleHold` case | Meaning |
-|-------------------|---------|
-| `threadGone` | The thread exited or is exiting, or the system refused to stop it. |
-| `uninterruptible` | On Linux, the thread is in a wait of the kernel that no stop reaches; it is not held. Hold it again later, or release it: a thread may wait so as it exits, before the system shows its exit, and a hold then answers `threadGone`. |
-| `unreadable` | The thread's registers could not be read; it is not held. |
-| `held(thread)` | A `HeldThread`, stopped until `resume`. |
-
-### SampleReading
-
-```maxon
-union SampleReading
-	settled(cycles SampleCycles)
-	running(atLeast SampleCycles)
-end 'SampleReading'
-```
-
-What `SampledProcess.cycles` read of one thread: `settled`, what it has run, or `running`, the least a thread the host reports running has run.
-
-| `SampleReading` member | Type | Description |
-|------------------------|------|-------------|
-| `leastCycles()` | `SampleCycles` | The nanoseconds the thread has run at least: all of them where the reading is settled. |
-
-### HeldThread
-
-A thread `SampledProcess.hold` stopped, with its registers read at the stop. Its memory is read through `SampledProcess.read`
-while it is held.
-
-| `HeldThread` member | Type | Description |
-|---------------------|------|-------------|
-| `thread` | `SampledThread` | The thread that is held. |
-| `registers` | `HeldRegisters` | Its registers at the stop. |
-
-### HeldRegisters
-
-The registers of a held thread, read at its one stop: its program counter and its general registers by their number on
-the processor, `rax` to `r15` in encoding order on x64, and `x0` to `x30` then `sp` on arm64. Vector registers are read
-on demand through `SampledProcess.vectorLows`.
-
-| `HeldRegisters` member | Returns | Description |
-|------------------------|---------|-------------|
-| `programCounter` | `RegisterWord` | The program counter. |
-| `general` | `HeldRegisterWords` | The general registers, by number. |
-| `stackPointer()` | `RegisterWord` | The stack pointer. |
-| `framePointer()` | `RegisterWord` | The frame pointer, `rbp` or `x29`. |
-| `linkRegister()` | `LinkRegister` | `holds(x30)` on arm64, `absent` on x64. |
-
-### SampledThread
-
-A thread of a sampled process, which `SampledProcess.threads()` opens and `release(thread)` or `close()` closes.
-
-| `SampledThread` member | Type | Description |
-|------------------------|------|-------------|
-| `id` | `SampledThreadId` | The thread's id. |
-
-### SampledModule
-
-A module loaded in a sampled process, which `SampledProcess.modules` lists. On Windows each UTF-16 unit above ASCII in the name
-reads as `?`, and `fileType` is 0; on macOS the name is the last component of the image's path and `fileType` is its Mach-O
-header's file type (2 for the executable).
-
-| `SampledModule` member | Type | Description |
-|------------------------|------|-------------|
-| `base`, `limit` | `RegisterWord` | The address range the module occupies. |
-| `name` | `String` | The module's name. |
-| `fileType` | `RegisterWord` | The module's file type. |
-
-### LinkRegister
-
-```maxon
-union LinkRegister
-	absent
-	holds(address RegisterWord)
-end 'LinkRegister'
-```
-
-A held thread's link register: `holds` on arm64, `absent` on x64, which keeps none.
-
-### SampleTimer
-
-| `SampleTimer` member | Returns | Throws | Description |
-|----------------------|---------|--------|-------------|
-| `SampleTimer.create(interval SampleIntervalNanos)` | `SampleTimer` | — | A periodic timer on the clock of `Clock.nowNanos()`, whose first deadline is `interval` after `create`. |
-| `wait()` | — | — | Park the calling green thread until the next deadline, as `sleep` parks it, so the other coroutines of its strand (a drain of the sampled child's output started with `async`) run meanwhile: the deadlines are on a grid, `create` plus a whole number of intervals, so the samples keep their rate, and a deadline already passed yields to them instead. Missed deadlines collapse into one: a `wait()` called an interval or more late returns at once a single time, its deadline the latest of the grid that is not after now, and the next is on the grid again. Panics after `close()`. |
-| `waitAt(offset SampleOffsetNanos)` | — | — | `wait()`, woken `offset` after the deadline it takes; the grid is not moved. A caller that draws each offset at random below the interval samples at a random point of every cell of the grid, at the grid's rate on average, and in step with no period of what it samples. Panics for an offset of an interval or more, and after `close()`. |
-| `lateness()` | `DurationNanos` | — | How long after the instant it slept to the last `wait()` or `waitAt()` returned; 0 before the first. |
-| `close()` | — | — | Mark the timer closed. |
-
-### SamplerError
-
-```maxon
-enum SamplerError implements Error
-	noSuchProcess
-	noScratch
-	unknownThread
-	outOfWindow
-	moduleListUnavailable
-	notAttachable
-	threadNotPinned
-	ownProcess
-	alreadyHeld
-	notHeld
-	cycleCounterStood
-end 'SamplerError'
-```
-
-What the sampler refuses: a process that does not exist (`noSuchProcess`), scratch pages that could not be reserved
-(`noScratch`), a thread that `threads()` did not hand out or `release` let go (`unknownThread`), a `read` of more than
-`readLimit()` bytes (`outOfWindow`), a module list the loader had not given by the deadline (`moduleListUnavailable`), a process the host will
-not let the sampler trace (`notAttachable`), a calling green thread that could not be pinned to its machine
-(`threadNotPinned`), the caller's own process, a hold of one of its threads or on Linux its open (`ownProcess`), a hold of a
-thread held already (`alreadyHeld`), a read or resume of a thread that is no longer held (`notHeld`), and a Windows cycle
-counter that did not advance while it was calibrated (`cycleCounterStood`).
-
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `message()` | `String` | What was refused, as a sentence a tool prints; for `notAttachable` the host's refusal as `notAttachable()` words it. |
-
-| Type | Definition |
-|------|------------|
-| `SampleCycles`, `SampledThreadId`, `SampleDispatches`, `SampleOffsetNanos` | `int(0 to u64.max)` |
-| `SampleIntervalNanos` | `int(1 to u64.max)` |
-| `HeldRegisterWords` | `Array with RegisterWord` |
-| `SampledThreadArray` | `Array with SampledThread` |
-| `SampledModuleArray` | `Array with SampledModule` |
-
-The module is declared under `#if not os(Wasi)`, so its names exist on every native target.
 
 ## TcpClient
 

@@ -118,7 +118,7 @@ The arms' flags, the output directory, the verification of the rows and the exit
   clock is raised in `aes.maxon` and `go/main.go` together.
 - **A cell** is the best `bestNanos` over the runs, shown as MB/s, or as microseconds per op for a workload that
   encrypts no bytes (the key setups). `--warmup` is 0 by default: each process already takes the best of its repeats.
-- **`--profile`** runs `maxon profile run` on each Maxon arm at repeats 1, divisor 10, saves the report as
+- **`--profile`** runs `maxon profile run` on each Maxon arm at repeats 20, divisor 1, which computes for a second or more, saves the report as
   `out/<lane>/<arm>/profile.txt` and prints its hot-function table. It needs a host that runs the lane
   natively.
 - **`--lane=wasm`** needs `vendor/wasmtime` (`tools/scripts/fetch-vendor.sh`); the log's `host` carries the

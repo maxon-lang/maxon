@@ -38,7 +38,7 @@ let Win64ContextRspOffset = 0x98
 
 let Win64ContextRbpOffset = 0xA0
 
-export let Win64ContextRipOffset = 0xF8
+let Win64ContextRipOffset = 0xF8
 
 let SuspendThreadFailed = 0xFFFFFFFF
 
@@ -200,19 +200,6 @@ public type RegisterBlock
 		return slot
 	end 'slotOf'
 
-	export function wordAtAnyOffset(offset RegisterOffset) returns RegisterWord throws DebuggeeError
-		let lane = offset mod WordBytes
-		let slot = try (offset - lane) as RegisterOffset otherwise panic("out of range")
-		let low = try self.word(slot)
-		if lane == 0 then return low
-		let high = try self.word(try (slot + WordBytes) as RegisterOffset otherwise panic("out of range"))
-		var bytes = wordToBytes(low)
-		for byte in wordToBytes(high) 'eachByte'
-			bytes.push(byte)
-		end 'eachByte'
-		return packedWord(bytes, from: lane as ElementIndex, past: bytes.count())
-	end 'wordAtAnyOffset'
-
 	/// Throws `outOfBounds` for an offset that is not a multiple of 8 or is at or past the block's end.
 	public function word(offset RegisterOffset) returns RegisterWord throws DebuggeeError
 		let slot = try self.slotOf(offset)
@@ -371,7 +358,7 @@ function windowsDebugCall(verb WindowsDebugVerb, a0 RegisterWord, a1 RegisterWor
 end 'windowsDebugCall'
 
 // win64SuspendThread and win64ResumeThread hold a thread and let it go: suspensions count, and each needs its resume. False
-// where the system refuses, as it does for a thread that has ended. A hold of the debugger's or the sampler's is made through
+// where the system refuses, as it does for a thread that has ended. A hold of the debugger's is made through
 // its __ManagedHeldThreads, which lets it go at the latest at its drop.
 function win64SuspendThread(thread RegisterWord) returns bool
 	return (windowsDebugCall(WindowsDebugVerb.suspendThread, a0: thread, a1: 0, a2: 0, a3: 0, a4: 0) and LowDwordMask) != SuspendThreadFailed
@@ -385,18 +372,11 @@ end 'win64ResumeThread'
 // and the xmm registers.
 let Win64ContextRegisterFile = Win64ContextControl or Win64ContextInteger or Win64ContextFloatingPoint
 
-export let Win64ContextControlAndInteger = Win64ContextControl or Win64ContextInteger
-
-// win64ReadContext reads a suspended thread's CONTEXT into scratch at `at` with its flags word set to `flags`.
-export function win64ReadContext(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns bool
-	scratch.setWord(try (at + Win64ContextFlagsOffset) as ScratchOffset otherwise panic("a CONTEXT past the scratch region"), value: flags)
-	return windowsDebugCall(WindowsDebugVerb.readContext, a0: thread, a1: scratch.addressOf(at), a2: 0, a3: 0, a4: 0) == Win32True
-end 'win64ReadContext'
-
 // win64ContextOf is the CONTEXT of a suspended thread, read through scratch at `at` with its flags word set to `flags`: the
 // families it names, in the low dword. None where the system refuses it.
 function win64ContextOf(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterBlock
-	if not win64ReadContext(thread, flags: flags, scratch: scratch, at: at) then return core.Option.none
+	scratch.setWord(try (at + Win64ContextFlagsOffset) as ScratchOffset otherwise panic("a CONTEXT past the scratch region"), value: flags)
+	if windowsDebugCall(WindowsDebugVerb.readContext, a0: thread, a1: scratch.addressOf(at), a2: 0, a3: 0, a4: 0) != Win32True then return core.Option.none
 	return core.Option.some(RegisterBlock.readFrom(scratch, at: at, length: Win64ContextBytes))
 end 'win64ContextOf'
 
@@ -518,13 +498,13 @@ end 'requireDebugScratchLayoutIsDisjoint'
 
 let Win64ContextBytes = 0x4D0 as ScratchBytes
 
-export let Win64ContextFloatingPoint = 0x00100008
+let Win64ContextFloatingPoint = 0x00100008
 
-export let Win64ContextGprBase = 0x78
+let Win64ContextGprBase = 0x78
 
-export let Win64ContextXmm0Offset = 0x1A0
+let Win64ContextXmm0Offset = 0x1A0
 
-export let Win64ContextXmmBytes = 16
+let Win64ContextXmmBytes = 16
 
 let Win64ContextSegWordOffset = 0x40
 
@@ -550,18 +530,16 @@ let PageExecuteReadWrite = 0x40
 
 let Win32True = 1
 
-/// The host's refusal to let this process trace another, the one text the sampler, the debugger and `maxon profile` give for
-/// it: what the host asks of the program and of this process, and how to give it. On Linux it names Yama's `ptrace_scope` where
-/// Yama is on, as it is read now.
+/// The host's refusal to let this process trace another, the one text every refusal of it gives: what the host asks of the
+/// program and of this process, and how to give it. On Linux it names Yama's `ptrace_scope` where Yama is on, as it is read now.
+/// Windows refuses none: a `DebugPort` drives only a program that this process starts.
 public function notAttachable() returns String
 	#if os(Macos)
 		return "macOS refuses the task: it gives it only for an image signed with the `com.apple.security.get-task-allow` entitlement, and only to a user the developer tools let debug. Run the program through `maxon execute` or `maxon test`, which sign it so, or sign a copy of it with the entitlement (`codesign -s - -f --entitlements <plist>`), and enable the developer tools (`sudo DevToolsSecurity -enable`, and this user in the `_developer` group)"
 	#elseif os(Linux)
 		return subprocess.linuxTraceRefusal()
-	#elseif os(Windows)
-		return "Windows refuses a handle to the process: it gives one only to a process of the same user at the same or a higher integrity level, and none for a protected process. Run this one as the program's user, or elevated"
 	#else
-		panic("notAttachable: this host traces no process")
+		panic("notAttachable: this host refuses no trace of a process")
 	#endif
 end 'notAttachable'
 
@@ -850,25 +828,11 @@ end 'stopProcess'
 
 	let VectorBlockBytes = 528 as ScratchBytes
 
-	// user_fpsimd_state holds v0 to v31 from its first byte.
-	export let TraceVectorZeroOffset = 0
-
 	public let TraceFramePointerOffset = 232
 
 	public let TraceStackPointerOffset = 248
 
 	public let TraceProgramCounterOffset = 256
-
-	// traceGeneralOffsets are where user_pt_regs holds each general register, by its number: x0 to x30, then sp.
-	export function traceGeneralOffsets() returns RegisterWordArray
-		var offsets = RegisterWordArray.create(0)
-		for number in 0 upto TraceGeneralRegisterCount 'registers'
-			offsets.push(number * WordBytes)
-		end 'registers'
-		return offsets
-	end 'traceGeneralOffsets'
-
-	let TraceGeneralRegisterCount = 32
 
 	// NT_ARM_TLS is the register set of tpidr_el0, the thread pointer, one word.
 	let NoteThreadPointer = 0x401
@@ -877,27 +841,15 @@ end 'stopProcess'
 
 	let VectorBlockBytes = 512 as ScratchBytes
 
-	// user_fpregs_struct, the FXSAVE area, holds xmm0 to xmm15 from byte 160.
-	export let TraceVectorZeroOffset = 160
-
 	public let TraceFramePointerOffset = 32
 
 	public let TraceStackPointerOffset = 152
 
 	public let TraceProgramCounterOffset = 128
 
-	// traceGeneralOffsets are where user_regs_struct holds each general register, by its number: rax, rcx, rdx, rbx, rsp, rbp,
-	// rsi, rdi, then r8 to r15. The struct keeps them in its own order, r15 first.
-	export function traceGeneralOffsets() returns RegisterWordArray
-		return [80, 88, 96, 40, 152, 32, 104, 112, 72, 64, 56, 48, 24, 16, 8, 0]
-	end 'traceGeneralOffsets'
-
 	// user_regs_struct holds fs_base, the thread pointer, after the general registers, rip, the flags and the segments.
 	let TraceThreadPointerOffset = 168
 #endif
-
-// TraceVectorBytes is how far apart the vector block holds two vector registers, each whole.
-export let TraceVectorBytes = 16
 
 let TraceScratchBytes = 0x1000 as ScratchBytes
 
@@ -1023,9 +975,9 @@ let NoTraceSignal = 0 as DebuggeeSignal
 	let SignalStop = 19 as DebuggeeSignal
 #endif
 
-export let TraceProcRoot = "/proc"
+let TraceProcRoot = "/proc"
 
-export let TraceProcTaskDirectory = "task"
+let TraceProcTaskDirectory = "task"
 
 let TraceProcStatFile = "stat"
 
@@ -1040,16 +992,6 @@ let TraceProcStateZombie = "Z"
 let TraceProcStateDead = "X"
 
 let TraceProcStateTraceStopped = "t"
-
-let TraceProcFieldSeparator = " "
-
-// The kernel's flags word is the seventh field of a stat record after the command, the state letter being the first (proc(5)).
-let TraceProcFlagsField = 6
-
-let TraceProcProcessorField = 36
-
-// PF_EXITING of the kernel's include/linux/sched.h, which do_exit sets before it tears the thread down.
-let TraceProcFlagExiting = 0x4
 
 let WaitSignalMask = 0x7F
 
@@ -1098,23 +1040,6 @@ public union TraceThreadState
 		end 'state'
 	end 'hasLeft'
 
-	// The kernel stops a thread for its tracer only on its way back to user code, which an exiting thread never makes: a
-	// PTRACE_INTERRUPT of one succeeds and no stop follows.
-	export function isLeaving() returns bool
-		return match self 'state'
-			absent gives true
-			present(code) gives hasLeftIn(code) or isExitingIn(code)
-		end 'state'
-	end 'isLeaving'
-
-	/// The processor the thread is on, or, where it waits for one, the processor it waits for; none where /proc tells nothing of it.
-	export function processor() returns core.Option with RegisterWord
-		return match self 'state'
-			absent gives core.Option.none
-			present(code) gives processorIn(code)
-		end 'state'
-	end 'processor'
-
 	public function isIn(state TraceProcessState) returns bool
 		let letter = match state 'letter'
 			running gives TraceProcStateRunning
@@ -1131,21 +1056,6 @@ end 'TraceThreadState'
 function hasLeftIn(code String) returns bool
 	return code.startsWith(TraceProcStateZombie) or code.startsWith(TraceProcStateDead)
 end 'hasLeftIn'
-
-function isExitingIn(code String) returns bool
-	if code.isEmpty() then return false
-	let fields = code.split(TraceProcFieldSeparator)
-	let field = try fields.get(TraceProcFlagsField) otherwise panic("a /proc stat record carries the thread's flags word")
-	let flags = try int.fromString(field) otherwise panic("a /proc stat record's flags word is a number")
-	return (flags and TraceProcFlagExiting) != 0
-end 'isExitingIn'
-
-function processorIn(code String) returns core.Option with RegisterWord
-	if code.isEmpty() then return core.Option.none
-	let fields = code.split(TraceProcFieldSeparator)
-	let field = try fields.get(TraceProcProcessorField) otherwise panic("a /proc stat record carries the thread's processor")
-	return core.Option.some(try int.fromString(field) as RegisterWord otherwise panic("a /proc stat record's processor is a number"))
-end 'processorIn'
 
 public enum TraceProcessState
 	running
@@ -1373,17 +1283,9 @@ public type ProcessTrace
 		return ptraceRequest(PtraceInterrupt, thread: thread, address: 0, data: 0)
 	end 'interrupt'
 
-	export function readGeneralRegisters(thread DebuggeeThreadId) returns bool
-		return self.generalBlockMoved(thread, writing: false)
-	end 'readGeneralRegisters'
-
 	export function generalRegister(offset ScratchOffset) returns RegisterWord
 		return self.scratch.word((TraceRegsSlot + offset) as ScratchOffset)
 	end 'generalRegister'
-
-	export function copyFrom(process DebuggeeProcessId, address DebuggeeAddress, destination RegisterWord, count RegisterWord) returns bool
-		return traceHostCall(TraceHostVerb.readTracee, a0: try process as RegisterWord otherwise panic("out of range"), a1: try address as RegisterWord otherwise panic("out of range"), a2: destination, a3: count, a4: self.scratch.addressOf(TraceReadCountSlot)) != 0
-	end 'copyFrom'
 
 	public function signalThread(process DebuggeeProcessId, thread DebuggeeThreadId, signal DebuggeeSignal) returns bool
 		return traceHostCall(TraceHostVerb.signalThread, a0: try process as RegisterWord otherwise panic("out of range"), a1: try thread as RegisterWord otherwise panic("out of range"), a2: signal as RegisterWord, a3: 0, a4: 0) != 0

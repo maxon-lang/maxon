@@ -75,7 +75,7 @@ harness's ([docs/benchmarks.md](../../docs/benchmarks.md#the-harnesses)).
 | `--n=<n>` | the size (default 11). 7, 10, 11 and 12 have known answers; for another size the C run is the oracle |
 | `--no-c` | leave out the C reference; refused for a size with no known answer |
 | `--clang=<file>` | the clang that builds it; else `C:\Program Files\LLVM\bin\clang.exe` on Windows, else the `PATH`'s |
-| `--profile` | print the hot functions of `maxon profile run` for each Maxon arm; `--profile-n` (default `--n`) and `--profile-hz` (default 1000) set the run. A run too short for the sampler to attach to is a failed verification |
+| `--profile` | print the hot functions of `maxon profile run` for each Maxon arm; `--profile-n` (default `--n`) and `--profile-hz` (default 100, at most 1000) set the run. At the default a run of a second has about 100 samples, and the report of a shorter one says `TOO FEW SAMPLES` |
 | `--self-compile` | time each arm's compiler building `maxon-bin`; an arm more than 5% slower than the first prints `HALT`, and the exit code stays 0 |
 | `--note=<text>` | append a row for each Maxon arm to [docs/fannkuch-benchmark-log.md](../../docs/fannkuch-benchmark-log.md) |
 | `--json` | write `<out-dir>/last-run.json` |

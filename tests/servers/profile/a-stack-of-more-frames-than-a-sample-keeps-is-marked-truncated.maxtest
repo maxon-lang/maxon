@@ -1,0 +1,27 @@
+// A sample keeps the 64 innermost frames of its stack. The hot leaf of the fixture sits beneath 80 recursive frames, so its stack is
+// counted as truncated and listed below a row that says so, and `main` at its other end is not in it.
+
+let DeepStackFixtureName = "deepstack"
+
+let DeepLeafFunctionName = "export::leaf"
+
+let DeepCallerFunctionName = "export::descend"
+
+let StacksLinePrefix = "stacks: "
+
+test 'a stack of more frames than a sample keeps names the innermost ones below a row that says so'
+	let staged = builtFixture("profile-deepstack", fixture: DeepStackFixtureName)
+	let run = try measuredRun(staged, options: goalOptions(FewestCaptures, options: [FastestSamplingFlag]), subject: "the deep-stack fixture", headers: [HotFunctionsHeader, CallTreeHeader, StacksHeader], because: "the leaf frame must be sampled above the floor.")
+	let tree = sectionRows(harness.outputLines(run.stdout), header: CallTreeHeader)
+	var leaves = 0 as Count
+	for (position, name) in rowNames(tree).enumerated() 'eachNode'
+		if name != DeepLeafFunctionName then continue
+		leaves = leaves + 1
+		let callers = callersOf(tree, position: position)
+		try Expect.equal(try callers.last() otherwise "", expected: TruncatedRowName, message: "the call tree does not place the stack of `{DeepLeafFunctionName}` below `{TruncatedRowName}`. It printed:{harness.LineFeed}{run.stdout}")
+		try Expect.isTrue(callers.contains(DeepCallerFunctionName) and not callers.contains(harness.MainFrameFunctionName), message: "the frames that are kept are not the innermost of the stack. It printed:{harness.LineFeed}{run.stdout}")
+	end 'eachNode'
+	try Expect.isTrue(leaves > 0, message: "the call tree does not list `{DeepLeafFunctionName}`. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.isTrue(countOnLine(run.stdout, prefix: StacksLinePrefix, field: SamplesLineCountField) > 0, message: "the report counts no truncated stack. It printed:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'a stack of more frames than a sample keeps names the innermost ones below a row that says so'

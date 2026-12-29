@@ -1,0 +1,23 @@
+// A program built for another target than the host's is refused by every command that starts a program, before anything starts,
+// naming the target it is built for: the case builds one for a target the host is not and holds the profile to that, on every
+// host.
+
+let LinuxTargetName = "x64-linux"
+
+let WindowsTargetName = "x64-windows"
+
+// foreignTargetName is a target that every host's profile refuses: x64-linux, and x64-windows where the host is x64-linux.
+function foreignTargetName() returns String
+	return WindowsTargetName if harness.hostTarget() == LinuxTargetName else LinuxTargetName
+end 'foreignTargetName'
+
+test 'the profile refuses a program built for another target, and says which'
+	let foreign = harness.stagedFixtureTree(FixturesDirName, caseLabel: "profile-refuses-an-image-this-compiler-did-not-write-foreign", fixture: HotWarmFixtureName)
+	let target = foreignTargetName()
+	let image = imageForTarget(foreign.join(harness.StagedProgramFileName), staged: foreign, targetOption: "--target={target}", imageName: harness.OutputFileStem)
+	try Expect.isFalse(harness.carriesBlob(image, magic: harness.SuperBlobMagic), message: "the {target} image {image.path} carries a Mach-O code signature, so it is not the foreign image this case needs.")
+	let foreignRun = runProfiler(foreign, options: goalOptions(FewestCaptures), executable: Option.some(image))
+	try expectRefused(foreignRun, subject: "a {target} image on a host that is not {target}")
+	try Expect.contains(foreignRun.stderr, needle: "built for {target}", message: "the refusal of a {target} image does not say which target the program is built for. It wrote to stderr: {foreignRun.stderr}")
+	harness.discardStagedDir(foreign)
+end 'the profile refuses a program built for another target, and says which'

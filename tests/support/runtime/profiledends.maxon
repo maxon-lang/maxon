@@ -17,7 +17,8 @@
 // wasm32-wasi has none of the facilities this file reaches (threads, processes): what follows is compiled for the other systems alone, as the runtime's own files are.
 #if os(Windows) or os(Linux) or os(macOS)
 	// What the writer does once the sample is in the file: it goes on a while after the profile's end has asked it to, so that an end that does not
-	// wait for it leaves no end record; it never comes back; it fails after it has been asked; it fails at once; or it is late and the ticker fails.
+	// wait for it leaves no end record; it never comes back; it fails after it has been asked; it fails at once; it is late and the ticker fails; or
+	// it goes on, or fails, once the program's end waits for the profile's lock. In a run of starterEndWaits the start waits for that, and the writer for nothing.
 	export let writerLate = 0 as Count
 
 	export let writerGone = 1 as Count
@@ -27,6 +28,12 @@
 	export let writerFails = 3 as Count
 
 	export let tickerFails = 4 as Count
+
+	export let writerEndWaits = 5 as Count
+
+	export let writerFailsEndWaits = 6 as Count
+
+	export let starterEndWaits = 7 as Count
 
 	// The record of a run: what its writer does, the note that says that the writer stands, and a note that nobody wakes.
 	let endWriterOffset = 0 as Count
@@ -119,8 +126,15 @@
 
 	// endingProfileBegun starts this run's profile, unless the run is to have none, and comes back once its sample is written and the writer stands.
 	export function endingProfileBegun(writer Count)
+		if not endingProfileStarted(writer) then return
+		sampleWritten()
+		if writer != writerFails then noteAwaited(__Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileHookWordOffset), offset: endStandsOffset)
+	end 'endingProfileBegun'
+
+	// endingProfileStarted is whether this run is to have a profile, which it starts.
+	export function endingProfileStarted(writer Count) returns bool
 		schedYield()
-		if ownArgument(profiledArgument) != profiledWord then return
+		if ownArgument(profiledArgument) != profiledWord then return false
 		let record = keep(endRecordBytes)
 		fillWords(record, bytes: endRecordBytes, word: 0)
 		__Raw.storeWord(record, offset: endWriterOffset, value: writer)
@@ -130,15 +144,19 @@
 		var osError as Count
 		let started = startCpuProfile(endPath(endAsked()), rate: profileRate, osError: osError)
 		if started != CpuProfileStart.started then panic("no profile started: {started.name}, errno {osError}")
-		sampleWritten()
-		if writer != writerFails then noteAwaited(record, offset: endStandsOffset)
-	end 'endingProfileBegun'
+		return true
+	end 'endingProfileStarted'
 
 	// endingAsks is where the profile may be held (profileHook).
 	function endingAsks(what Count, first Count, second Count) returns Count
 		if what == profileHookHeld then return 1 if first == testHoldNoProfileSource else 0
-		if what != profileHookThread then return 0
 		let profile = __Raw.cpuProfileAddress()
+		if what == profileHookStarted and __Raw.loadWord(__Raw.loadWord(profile, offset: cpuProfileHookWordOffset), offset: endWriterOffset) == starterEndWaits 'starter'
+			enterBlocking()
+			endAwaitsLock()
+			exitBlocking()
+		end 'starter'
+		if what != profileHookThread then return 0
 		if first == testHoldTickWake 'ticker'
 			let run = __Raw.loadWord(profile, offset: cpuProfileHookWordOffset)
 			let fails = __Raw.loadWord(run, offset: endWriterOffset) == tickerFails and __Raw.loadAcquire(run, offset: endStandsOffset) == noteWoken
@@ -154,10 +172,18 @@
 		notewakeup(record, offset: endStandsOffset)
 		if writer == writerGone then notesleep(record, offset: endNeverOffset)
 		notesleep(profile, offset: cpuProfileWakeOffset)
-		if writer == writerFailsAsked then panic("the writer fails")
-		threadNap(writerLateNanos)
+		if writer == writerEndWaits or writer == writerFailsEndWaits then endAwaitsLock()
+		if writer == writerFailsAsked or writer == writerFailsEndWaits then panic("the writer fails")
+		if writer != writerEndWaits then threadNap(writerLateNanos)
 		return 0
 	end 'endingAsks'
+
+	// endAwaitsLock comes back once the program's end waits for the profile's lock.
+	function endAwaitsLock()
+		while __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileEndLockOffset) != endWaitsForLock 'looks'
+			threadNap(endingNapNanos)
+		end 'looks'
+	end 'endAwaitsLock'
 
 	function noteAwaited(record Count, offset Count)
 		enterBlocking()
@@ -173,8 +199,8 @@
 		panic("nobody wakes the note")
 	end 'outsideEndAwaited'
 
-	// awaitEndAsked looks until the writer has been asked for the profile's end.
-	export function awaitEndAsked()
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileWakeOffset), was: 0), withinNanos: endedMs * nanosPerMilli) then panic("nobody asked for the profile's end")
-	end 'awaitEndAsked'
+	// awaitProfileStored looks until a word of the profile's that was 0 is stored.
+	export function awaitProfileStored(offset Count)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: offset), was: 0), withinNanos: endedMs * nanosPerMilli) then panic("nobody stored the profile's word at {offset}")
+	end 'awaitProfileStored'
 #endif

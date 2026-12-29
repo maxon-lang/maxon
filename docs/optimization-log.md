@@ -578,6 +578,24 @@ The four earliest rows predate the automated log; their numbers are reconstructe
 git, so they are accurate but were not written by the tool. They also predate the exponent table,
 which is why it starts empty.
 
+**2026-12-29 — `maxon profile run` HAS THE PROGRAM TAKE ITS OWN SAMPLES (#740).** Release 0.7.0, which looked at the program from
+outside, beside the change. x64-linux, kernel 6.18 with 250 ticks a second, 4 processors that other builds shared; each program compiled by
+the compiler that profiles it, at that compiler's default rate (1000 samples a second for 0.7.0, 100 for the change).
+
+| program | billed, 0.7.0 / change | samples, 0.7.0 / change | largest difference of a share |
+|---|---:|---:|---|
+| P-256 agreement and signatures, one thread | 20.6 s / 20.1 s | 20,574 / 2,012 | 1.5 points, `p256BorrowOut` 8.3% / 6.8% |
+| twelve services, each a handler with work of its own | 22.6 s / 22.0 s | 22,408 / 2,155 and 42 lost | 6.5 points, `work11` 8.1% / 14.6% |
+
+- **The ten hottest functions are the same ten** in each program. A share of 23% over 2,012 samples has a standard error of 0.9 points.
+- **0.7.0's shares of the services were too low.** It put 44% of its samples (43% in a second run) in the runtime's own code. The same calls made one after the other
+  with no service take 20.4 s of CPU of the 22 s that the system bills, so at most about 8% can have gone there: it charged threads
+  that slept or waited. The change puts 2.3% in the runtime and 94% in the handlers.
+- **Against the true shares**, each handler's time alone over the sum of all: among the samples of the handlers 0.7.0 is up to 3.8 points off
+  (`work12` 19.1% for 15.3%), the change up to 1.8.
+- **Text of a hello world**, with and without the scheduler, on the four native targets: 0 bytes more for the switch and for the sampler's end. That the end of a
+  program waits for a start or a stop of a profile that is under way costs 64 bytes on x64 and 128 on arm64 without the scheduler, and 512 to 640 with it.
+
 **2026-12-27 — ONE-WORD RESULTS OF `sets` AND `mutates` PARAMETERS COME BACK IN REGISTERS (#1062).** x64-linux, instructions
 counted by callgrind, one thread, a pinned hash seed; each compiler built by itself and given the same source. "Own code" leaves out
 the maps and the runtime, whose totals move by a few tenths of a percent between runs of one binary. No time was measured that

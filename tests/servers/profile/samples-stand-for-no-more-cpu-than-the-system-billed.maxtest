@@ -1,15 +1,34 @@
-// A thread is charged one sample per period of its CPU time from the profile's first reading of it, the first period starting at
-// a random point up to a period before that reading. So one run's samples stand for no more CPU than the system billed the
-// program, and a period more for each thread: above that, the profile charged the program for CPU it never ran. The threads
-// are counted as stacks: the fixture has no scheduler, so each thread has a stack of its own.
+// The samples of a profile and those that it tells as lost stand for no more CPU than the system billed the program and a period for each of its threads,
+// since a thread's first sample may come before a period of it is over.
+//
+// A tenth more is allowed on macOS, whose look at the threads that run overcounts on a crowded machine, and on Windows, where the bill itself is the
+// estimate: the system charges a thread for a whole tick of its clock, 15.6 ms, where it runs as the tick comes, while the samples go by the thread's own
+// cycles.
 
-test 'a profile charges a program no more samples than the CPU the system billed it, and a period more for each thread'
+let BilledSamples = 500
+
+// The rate of the case: a period is a millisecond, the unit that the report bills in.
+let BilledRateHz = 1000
+
+// The fixture computes on main's thread alone.
+let CpuBandThreads = 1
+
+// billAllowed is the most milliseconds that a profile may charge a program that the system billed so many.
+function billAllowed(billedMs PrintedNumber) returns PrintedNumber
+	#if os(macOS) or os(Windows)
+		let more = billedMs / 10
+	#else
+		let more = 0
+	#endif
+	return try billedMs + more + CpuBandThreads otherwise panic("profile tests: the gate could not run — a bill of {billedMs} ms past any count")
+end 'billAllowed'
+
+test 'a profile charges a program no more samples than the CPU the system billed it'
 	let staged = builtFixture("profile-samples-within-billed-cpu", fixture: CpuBandFixtureName)
-	let run = try measuredRun(staged, options: goalOptions(BilledCaptures, options: ["--rate={BilledRateHz}"]), subject: "the CPU-band fixture", headers: [StacksHeader], because: "the threads are counted off its stacks.")
-	let samples = totalSamples(run.stdout)
-	let threads = sectionRows(harness.outputLines(run.stdout), header: StacksHeader).count() as PrintedNumber
+	let run = try completedRun(staged, options: goalOptions(BilledSamples, options: ["--rate={BilledRateHz}"]), subject: "the CPU-band fixture")
+	let due = samplesDue(run.stdout)
 	let billedMs = billedMillisOf(run.stdout)
-	let bound = try billedMs + threads otherwise panic("profile tests: the gate could not run — a bill of {billedMs} ms past any count")
-	try Expect.isTrue(samples <= bound, message: "the profile charged {samples} samples at {BilledRateHz} Hz, past the {billedMs} ms of CPU the system billed the program and a period for each of its {threads} stacks: it charged the program for CPU it never ran. The report was:{harness.LineFeed}{run.stdout}")
+	let allowed = billAllowed(billedMs)
+	try Expect.isTrue(due <= allowed, message: "the profile charged {due} samples at {BilledRateHz} Hz, lost ones among them, past the {allowed} that the {billedMs} ms of CPU the system billed the program allow: it charged the program for CPU it never ran. The report was:{harness.LineFeed}{run.stdout}")
 	harness.discardStagedDir(staged)
-end 'a profile charges a program no more samples than the CPU the system billed it, and a period more for each thread'
+end 'a profile charges a program no more samples than the CPU the system billed it'

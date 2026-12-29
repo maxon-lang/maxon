@@ -7,9 +7,6 @@
 
 typealias ProfileCounts = Array with Count
 
-// ProfileCharge is the samples of one charge of CPU time.
-typealias ProfileCharge = int(1 to u64.max)
-
 // ProfileShare is a share of the run, in percent.
 export typealias ProfileShare = float(0.0 to 100.0)
 
@@ -17,62 +14,14 @@ export typealias ProfileShare = float(0.0 to 100.0)
 // programmer writes can, so one test tells a frame the profile could not name from one it could.
 let syntheticFramePrefix = "["
 
-let outsideTextName = "[outside .text]"
-
 let unnamedTextName = "[unnamed .text]"
-
-let unreadableStackName = "[unreadable stack]"
-
-let noCaptureName = "[no capture]"
 
 let lostSamplesName = "[lost samples]"
 
 let truncatedStackName = "[truncated]"
 
-// heaviestShareDivisor bounds what one capture may carry, this fraction of the samples: a thread caught seldom beside what it
-// ran has heavy captures, and a heavier one would decide a share by where that single reading fell.
-let heaviestShareDivisor = 20 as Count
-
-// ProfileCaptureGoal is the captures a run is asked to rest on before the profile ends it, none below what makes them a
-// measurement.
+// ProfileCaptureGoal is the samples a run is to take before the profile ends it, none below what makes them a measurement.
 export typealias ProfileCaptureGoal = int(100 to u64.max)
-
-// ProfileEvidence is whether a CPU profile's captures make its shares a measurement, and what they lack where not.
-enum ProfileEvidence
-	enough
-	fewCaptures
-	heavyCapture
-end 'ProfileEvidence'
-
-// evidenceOf is read by a finished report and by a run that is to end once it has enough, so the profile never ends a
-// program for captures its report then calls too few.
-function evidenceOf(captures Count, heaviest Count, samples Count, goal Count) returns ProfileEvidence
-	if captures < goal then return ProfileEvidence.fewCaptures
-	let spread = try heaviest * heaviestShareDivisor otherwise panic("profile: a capture's samples pass a word when its share is taken: no run lasts long enough to owe them")
-	if spread > samples then return ProfileEvidence.heavyCapture
-	return ProfileEvidence.enough
-end 'evidenceOf'
-
-// CaptureEvidence is what charges rest on: their samples, the captures they came from and the most samples one of those carries.
-type CaptureEvidence
-	var samples as Count
-	var captures as Count
-	var heaviest as Count
-
-	static function make(samples Count, captures Count, heaviest Count) returns CaptureEvidence
-		return CaptureEvidence{samples: samples, captures: captures, heaviest: heaviest}
-	end 'make'
-
-	static function nothing() returns CaptureEvidence
-		return CaptureEvidence.make(0, captures: 0, heaviest: 0)
-	end 'nothing'
-
-	function add(mutates self, other CaptureEvidence)
-		samples = mxdbg.saturatingSum(samples, plus: other.samples)
-		captures = mxdbg.saturatingSum(captures, plus: other.captures)
-		if other.heaviest > heaviest then heaviest = other.heaviest
-	end 'add'
-end 'CaptureEvidence'
 
 // pathSeparator joins a tree node's path. It is not the `;` of the folded format: below a space, so that the ordinal order
 // of the paths puts a node's subtree right after it, whatever its siblings' names are.
@@ -127,8 +76,6 @@ let nanosPerMilli = 1000000 as Count
 
 let millisInSecond = 1000 as Count
 
-let nanosPerSecond = 1000000000 as Count
-
 let secondsDecimals = 3 as Count
 
 let zeroPercentText = "0.0%"
@@ -148,9 +95,7 @@ let percentLegend = "share"
 // busiestRuntimeCode is the runtime's code that a CPU profile finds in a program that computes in its own.
 let busiestRuntimeCode = "scheduler and its monitor"
 
-let cpuStacksNote = "one row per stack that ran — an OS thread's or a green thread's — named by its outermost frame"
-
-let cpuFileStacksNote = "one row per sampled call stack, named by its outermost frame"
+let cpuStacksNote = "one row per sampled call stack, named by its outermost frame"
 
 let heapStacksNote = "one row per sampled allocation stack, named by its outermost frame"
 
@@ -196,31 +141,10 @@ export type ProfileFrame
 		return ProfileFrame{name: name, runtime: runtime}
 	end 'of'
 
-	// outsideText is the frame of a pc in no module of the process.
-	static function outsideText() returns ProfileFrame
-		return ProfileFrame{name: outsideTextName, runtime: false}
-	end 'outsideText'
-
-	// system is the frame of a pc in a module of the process other than the program, named by the module, from which no walk
-	// reached the program's code.
-	static function system(consumes module String) returns ProfileFrame
-		if module.isEmpty() then return ProfileFrame.outsideText()
-		return ProfileFrame{name: module, runtime: false}
-	end 'system'
-
 	// unnamedText is the frame of a pc in the program's text that no function record covers.
 	export static function unnamedText() returns ProfileFrame
 		return ProfileFrame{name: unnamedTextName, runtime: true}
 	end 'unnamedText'
-
-	static function unreadable() returns ProfileFrame
-		return ProfileFrame{name: unreadableStackName, runtime: false}
-	end 'unreadable'
-
-	// noCapture is the frame of CPU time whose thread was never caught running.
-	static function noCapture() returns ProfileFrame
-		return ProfileFrame{name: noCaptureName, runtime: false}
-	end 'noCapture'
 
 	static function lostSamples() returns ProfileFrame
 		return ProfileFrame{name: lostSamplesName, runtime: false}
@@ -239,101 +163,32 @@ export type ProfileFrame
 	end 'externalCode'
 
 	function synthetic() returns bool
-		return isSyntheticFrame(name)
+		return name.startsWith(syntheticFramePrefix)
 	end 'synthetic'
 end 'ProfileFrame'
 
 export typealias ProfileFrames = Array with ProfileFrame
 
-// StackIdentity tells the charges of one stack from those of every other.
-union StackIdentity
-	// walked is a stack whose walk reached its start, by where its outermost frame stands, which is the stack's own while it
-	// lives.
-	walked(outermost StackPlace)
-	// thread is a stack known by its thread alone: unreadable, or a walk that found no frame or stopped short.
-	thread(id Count)
-	// bucket is a row of a heap profile.
-	bucket(index Count)
-	// uncaptured is every thread's samples that no capture found, one row for them all.
-	uncaptured
-	// lost is the samples that were due and not taken, one row for them all.
-	lost
-
-	function key() returns String
-		return match self 'identity'
-			walked(outermost) gives outermost.key()
-			thread(id) gives "thread {id}, unwalked"
-			bucket(index) gives "bucket {index}"
-			uncaptured gives "no capture"
-			lost gives "lost samples"
-		end 'identity'
-	end 'key'
-
-	// taken is whether the charge is of samples that were taken.
-	function taken() returns bool
-		return match self 'identity'
-			walked or
-			thread or
-			bucket or
-			uncaptured gives true
-			lost gives false
-		end 'identity'
-	end 'taken'
-end 'StackIdentity'
-
-// ChargedStack is one charge of a logical stack: a thread's captures of it, a thread's samples that no capture found, or one
-// heap bucket, frames outermost first with at least one frame, and what it is charged: a count for each column of the report,
-// the weight first.
+// ChargedStack is one charge of a logical stack, a row of the stacks of its own: frames outermost first with at least one frame, and
+// what it is charged, a count for each column of the report, the weight first.
 type ChargedStack
 	var frames as ProfileFrames
 	// values is the charge, one count for each column; the weight is at least 1.
 	var values as ProfileCounts
-	// identity is equal for the charges of one stack, an OS thread's or a green thread's, and tells it from every other.
-	var identity as StackIdentity
+	// captures is how many readings of the stack the charge rests on, 0 for the samples that were due and not taken.
+	var captures as Count
 	// truncated is whether the walk stopped at its frame limit, so the outermost frames are missing.
 	var truncated as bool
-	// unreadable is whether the hold gave no registers, so frames is the one frame ProfileFrame.unreadable.
-	var unreadable as bool
-	// captures is how many captures the charge rests on, and heaviest the most weight one of them carries: one capture carrying
-	// the whole charge, unless sharedOver says otherwise.
-	var captures as Count
-	var heaviest as Count
 
-	static function make(consumes frames ProfileFrames, consumes values ProfileCounts, consumes identity StackIdentity, truncated bool) returns ChargedStack
-		let weight = weightOf(values)
-		return ChargedStack{frames: frames, values: values, identity: identity, truncated: truncated, unreadable: false, captures: 1, heaviest: weight}
+	static function make(consumes frames ProfileFrames, consumes values ProfileCounts, captures Count, truncated bool) returns ChargedStack
+		return ChargedStack{frames: frames, values: values, captures: captures, truncated: truncated}
 	end 'make'
 
-	static function unreadableStack(consumes values ProfileCounts, consumes identity StackIdentity) returns ChargedStack
-		var frames = ProfileFrames.create(0)
-		frames.push(ProfileFrame.unreadable())
-		var charged = ChargedStack.make(frames, values: values, identity: identity, truncated: false)
-		charged.unreadable = true
-		return charged
-	end 'unreadableStack'
-
-	// uncaptured is the charge of samples that rest on no capture.
-	static function uncaptured(consumes values ProfileCounts) returns ChargedStack
-		var frames = ProfileFrames.create(0)
-		frames.push(ProfileFrame.noCapture())
-		var charged = ChargedStack.make(frames, values: values, identity: StackIdentity.uncaptured, truncated: false)
-		charged.sharedOver(0, carrying: 0)
-		return charged
-	end 'uncaptured'
-
-	// lost is the charge of the samples that were due and not taken.
 	static function lost(consumes values ProfileCounts) returns ChargedStack
 		var frames = ProfileFrames.create(0)
 		frames.push(ProfileFrame.lostSamples())
-		var charged = ChargedStack.make(frames, values: values, identity: StackIdentity.lost, truncated: false)
-		charged.sharedOver(0, carrying: 0)
-		return charged
+		return ChargedStack.make(frames, values: values, captures: 0, truncated: false)
 	end 'lost'
-
-	function sharedOver(mutates self, taken Count, carrying Count)
-		captures = taken
-		heaviest = carrying
-	end 'sharedOver'
 end 'ChargedStack'
 
 // HeapView is which boxes a heap report counts.
@@ -343,49 +198,59 @@ export enum HeapView
 	exit
 end 'HeapView'
 
-// ProcessorWaits is what a CPU profile says of its looks at a thread that was ready to run and waited for a processor, of which it
-// takes no capture: how many there were, none where the system does not tell such a thread from one that runs; and whether the
-// profile may use one processor only, which it then takes from the program at every look.
-type ProcessorWaits
-	var waited as Option with Count
-	var oneProcessor as bool
+// CpuBill is the CPU that the system billed a program, which the profile that ran it alone can ask for.
+union CpuBill
+	unasked
+	ungiven
+	// withChildren is whether the figure holds what the children that the program waited for used as well.
+	billed(nanos Count, withChildren bool)
 
-	static function of(consumes waited Option with Count, oneProcessor bool) returns ProcessorWaits
-		return ProcessorWaits{waited: waited, oneProcessor: oneProcessor}
+	static function of(nanos Option with Count, withChildren bool) returns CpuBill
+		return match nanos 'nanos'
+			some(figure) gives CpuBill.billed(figure, withChildren: withChildren)
+			none gives CpuBill.ungiven
+		end 'nanos'
 	end 'of'
 
-	// line is the report's line on them, of a run that took the captures.
-	function line(captures Count) returns String
-		return match waited 'waited'
-			some(count) gives "waiting: {count} of {mxdbg.saturatingSum(count, plus: captures)} looks at a thread that was ready to run found it waiting for a processor, and took no capture. {self.advice()}\n"
-			none gives ""
-		end 'waited'
+	// line is the report's line on the bill, which counts what no sample stands for: a period not yet over at a thread's end, and what the
+	// system saw too late.
+	function line() returns String
+		return match self 'bill'
+			unasked gives ""
+			ungiven gives "{billedLinePrefix}unknown: the system gave no figure for the program\n"
+			billed(nanos, withChildren) gives "{billedLinePrefix}{secondsText(nanos)}s from the program's start to its end, its start{", the profile's own cost and the children that it waited for" if withChildren else " and the profile's own cost"} in it included\n"
+		end 'bill'
 	end 'line'
 
-	function advice() returns String
-		if oneProcessor then return "The profile may use one processor only, and takes it from the program whenever it looks: allow it a second one"
-		return "Where most do, the machine has more work than processors and the shares are rough: profile with less running beside it"
-	end 'advice'
-
-	// json is their fields, each followed by a comma.
+	// json is its field, followed by a comma.
 	function json() returns String
-		let count = match waited 'waited'
-			some(count) gives "{count}"
-			none gives "null"
-		end 'waited'
-		return "\"waitingThreads\":{count},\"oneProcessor\":{oneProcessor},"
+		return match self 'bill'
+			unasked gives ""
+			ungiven gives "\"billedCpuSeconds\":null,"
+			billed(nanos, _) gives "\"billedCpuSeconds\":{secondsText(nanos)},"
+		end 'bill'
 	end 'json'
-end 'ProcessorWaits'
+end 'CpuBill'
+
+// billsChildren is whether the system of a target bills an ended program with the children that it had waited for as well: Linux and macOS add what a
+// child used to its parent as the parent reaps it, and the times of a process on Windows are its own.
+function billsChildren(target String) returns bool
+	let known = ast.targetNamed(target)
+	if not known.isSome() then panic("debugger: a profiled program is built for {target}, which is no target")
+	return match known.unwrap().system 'system'
+		linux or
+		macos gives true
+		windows gives false
+		wasi gives panic("debugger: a program of {target} is profiled, which has no profile")
+	end 'system'
+end 'billsChildren'
 
 // ProfileRunKind is what a run's header says about how its figures were taken. It is the one place a report of CPU time differs
 // from one of heap: every table, the percentages and the three renderings are the same code over the columns.
 union ProfileRunKind
-	// cpu is a run sampled at requestedRateHz: the ticks the loop woke, the time from its first wake to its last, and the CPU the
-	// system billed the program, where it gave a figure; how late the ticks woke; and the looks that found a thread waiting for a processor.
-	cpu(requestedRateHz Count, ticks Count, durationNanos Count, billedNanos Option with Count, late LatenessQuantiles, waits ProcessorWaits)
-	// cpuFile is a self-sampled CPU profile read from a .mxcpu file, whose duration is none where the file is cut short; foreignLibraries is whether the
+	// cpu is a CPU profile that the program took of itself, whose duration is none where the file is cut short; foreignLibraries is whether the
 	// program may open a C library, which runs in a process that the profile has no samples of.
-	cpuFile(rateHz Count, durationNanos Option with Count, lostSamples Count, foreignLibraries bool)
+	cpu(rateHz Count, durationNanos Option with Count, lostSamples Count, foreignLibraries bool, bill CpuBill)
 	// heap is one view of the allocations, sampled every `rate` bytes on average; estimated is whether the figures are scaled from
 	// samples. selfCheck is the bytes the heap itself counted as allocated, for the one view that can be compared with it.
 	heap(view HeapView, rate Count, estimated bool, selfCheck Option with Count)
@@ -394,7 +259,6 @@ union ProfileRunKind
 	function words(weight String) returns KindWords
 		return match self 'kind'
 			cpu gives KindWords.make(cpuProfileTitle, functions: cpuFunctionsTitle, stacksNote: cpuStacksNote)
-			cpuFile gives KindWords.make(cpuProfileTitle, functions: cpuFunctionsTitle, stacksNote: cpuFileStacksNote)
 			heap gives KindWords.make(heapProfileTitle, functions: "hot functions (self {weight})", stacksNote: heapStacksNote)
 		end 'kind'
 	end 'words'
@@ -422,14 +286,14 @@ union ProfileEnding
 	exited(code Option with Count)
 	// aborted is a program that a panic or a fault ended before its exit door, or a profile's file that says it was ended by a failure.
 	aborted(code Option with Count)
-	// atCaptures is a program the profile ended once it rested on its goal of captures.
+	// atCaptures is a program the profile ended once it had its goal of samples.
 	atCaptures(goal ProfileCaptureGoal)
 	// stillRunning is a program whose end the profile had not seen when its deadline passed.
 	stillRunning
 	// lost is a program whose exit code can no longer come, which may still run.
 	lost(reason LossReason)
-	// cutOff is a profile file that ended before its end record was written.
-	cutOff
+	// cutOff is a profile file that ended before its end record was written, its code none where the report watched no run of it.
+	cutOff(code Option with Count)
 end 'ProfileEnding'
 
 // ProfileRun is what the run itself says, apart from the stacks it charged.
@@ -504,18 +368,15 @@ type ProfileAccumulator
 	var nodeDepths as ProfileCounts
 	var nodeValues as ProfileCounts
 	var nodeSelf as ProfileCounts
-	var stackOf as table.StringMap with Count
 	var stackRoots as StringArray
 	var stackValues as ProfileCounts
 	var totals as ProfileCounts
 	// added is the charges added, the serial of the last of which marks the functions it counted.
 	var added as Count
-	// captures is the captures the charges rest on, and heaviest the most weight one of them carries.
+	// captures is the readings the charges rest on.
 	var captures as Count
-	var heaviest as Count
 	var unsymbolized as Count
 	var inRuntime as Count
-	var unreadable as Count
 	var truncated as Count
 
 	// cpu is the accumulator of a CPU profile.
@@ -532,7 +393,7 @@ type ProfileAccumulator
 		let width = columns.count()
 		var totals = ProfileCounts.create(0)
 		growRow(totals, width: width)
-		return ProfileAccumulator{columns: columns, width: width, functionOf: table.StringMap.new(), functionNames: StringArray.create(0), functionSelf: ProfileCounts.create(0), functionTotal: ProfileCounts.create(0), functionSeen: ProfileCounts.create(0), nodeOf: table.StringMap.new(), nodePaths: StringArray.create(0), nodeNames: StringArray.create(0), nodeDepths: ProfileCounts.create(0), nodeValues: ProfileCounts.create(0), nodeSelf: ProfileCounts.create(0), stackOf: table.StringMap.new(), stackRoots: StringArray.create(0), stackValues: ProfileCounts.create(0), totals: totals, added: 0, captures: 0, heaviest: 0, unsymbolized: 0, inRuntime: 0, unreadable: 0, truncated: 0}
+		return ProfileAccumulator{columns: columns, width: width, functionOf: table.StringMap.new(), functionNames: StringArray.create(0), functionSelf: ProfileCounts.create(0), functionTotal: ProfileCounts.create(0), functionSeen: ProfileCounts.create(0), nodeOf: table.StringMap.new(), nodePaths: StringArray.create(0), nodeNames: StringArray.create(0), nodeDepths: ProfileCounts.create(0), nodeValues: ProfileCounts.create(0), nodeSelf: ProfileCounts.create(0), stackRoots: StringArray.create(0), stackValues: ProfileCounts.create(0), totals: totals, added: 0, captures: 0, unsymbolized: 0, inRuntime: 0, truncated: 0}
 	end 'over'
 
 	// add takes one charge. Every charge is in the tables, so that their rows add up to the totals; a stack whose frames are all
@@ -545,13 +406,11 @@ type ProfileAccumulator
 		if weight == 0 then panic("profile: a charged stack with no weight: neither kind charges a stack that has none")
 		added = table.successor(added)
 		captures = mxdbg.saturatingSum(captures, plus: stack.captures)
-		if stack.heaviest > heaviest then heaviest = stack.heaviest
 		addValues(totals, row: 0, values: stack.values)
 		if stack.truncated then truncated = mxdbg.saturatingSum(truncated, plus: stack.captures)
-		if stack.unreadable then unreadable = mxdbg.saturatingSum(unreadable, plus: stack.captures)
 		if runtimeOnly(stack.frames) then inRuntime = mxdbg.saturatingSum(inRuntime, plus: weight)
 		let leaf = table.itemAt(stack.frames, at: table.predecessor(frameCount))
-		if leaf.synthetic() and stack.identity.taken() then unsymbolized = mxdbg.saturatingSum(unsymbolized, plus: weight)
+		if leaf.synthetic() and stack.captures > 0 then unsymbolized = mxdbg.saturatingSum(unsymbolized, plus: weight)
 		var parent = Option.none as Option with Count
 		for at in 0 upto frameCount 'frames'
 			let frame = table.itemAt(stack.frames, at: at)
@@ -568,7 +427,10 @@ type ProfileAccumulator
 			end 'leafFrame'
 			parent = Option.some(node)
 		end 'frames'
-		self.chargeStack(stack.identity.key(), root: outermostNamedFrame(stack.frames), values: stack.values)
+		stackRoots.push(outermostNamedFrame(stack.frames))
+		for value in stack.values 'stackRow'
+			stackValues.push(value)
+		end 'stackRow'
 	end 'add'
 
 	// functionRow is the row of the function called name, a new one where this is its first frame.
@@ -606,34 +468,6 @@ type ProfileAccumulator
 		return row
 	end 'nodeRow'
 
-	// chargeStack keys by the stack alone: the captures of one stack can name different roots, a green thread caught in system
-	// code among them, and one row per name would split that stack.
-	function chargeStack(mutates self, identity String, root String, values ProfileCounts)
-		var slot as Count
-		if stackOf.find(identity, slot: slot) 'known'
-			let row = stackOf.valueAt(slot)
-			addValues(stackValues, row: row, values: values)
-			if namedBefore(root, current: table.itemAt(stackRoots, at: row)) then table.setItemAt(stackRoots, at: row, value: root.clone())
-			return
-		end 'known'
-		let row = stackRoots.count()
-		stackOf.insert(identity.clone(), value: row)
-		stackRoots.push(root.clone())
-		growRow(stackValues, width: width)
-		addValues(stackValues, row: row, values: values)
-	end 'chargeStack'
-
-	// restsOn is whether the captures charged, with the unsettled ones yet to be charged, are the evidence a run's goal asks
-	// for; a run with no goal asks for none.
-	function restsOn(goal Option with ProfileCaptureGoal, unsettled CaptureEvidence = CaptureEvidence.nothing()) returns bool
-		var all = CaptureEvidence.make(weightOf(totals), captures: captures, heaviest: heaviest)
-		all.add(unsettled)
-		return match goal 'goal'
-			some(sought) gives evidenceOf(all.captures, heaviest: all.heaviest, samples: all.samples, goal: sought as Count) == ProfileEvidence.enough
-			none gives false
-		end 'goal'
-	end 'restsOn'
-
 	// finish is the report of the run over the charges added.
 	function finish(run ProfileRun) returns ProfileReport
 		var functions = ProfileFunctionRows.create(0)
@@ -651,7 +485,7 @@ type ProfileAccumulator
 			stacks.push(ProfileStackRow.make(table.itemAt(stackRoots, at: at).clone(), values: rowValues(stackValues, row: at, width: width)))
 		end 'stacks'
 		stacks.sortBy(function(a ProfileStackRow, b ProfileStackRow) gives rankOrder(weightOf(a.values), b: weightOf(b.values), aName: a.rootFunction, bName: b.rootFunction))
-		return ProfileReport.make(run.clone(), columns: columns.clone(), totals: totals.clone(), captures: captures, heaviest: heaviest, unsymbolized: unsymbolized, inRuntime: inRuntime, stacksUnreadable: unreadable, stacksTruncated: truncated, functions: functions, nodes: nodes, stacks: stacks)
+		return ProfileReport.make(run.clone(), columns: columns.clone(), totals: totals.clone(), captures: captures, unsymbolized: unsymbolized, inRuntime: inRuntime, stacksTruncated: truncated, functions: functions, nodes: nodes, stacks: stacks)
 	end 'finish'
 end 'ProfileAccumulator'
 
@@ -663,17 +497,15 @@ export type ProfileReport
 	// whose leaf has no name and of those in the runtime's own code.
 	var totals as ProfileCounts
 	var captures as Count
-	var heaviest as Count
 	var unsymbolized as Count
 	var inRuntime as Count
-	var stacksUnreadable as Count
 	var stacksTruncated as Count
 	var functions as ProfileFunctionRows
 	var nodes as ProfileNodes
 	var stacks as ProfileStackRows
 
-	static function make(consumes run ProfileRun, consumes columns ProfileColumns, consumes totals ProfileCounts, captures Count, heaviest Count, unsymbolized Count, inRuntime Count, stacksUnreadable Count, stacksTruncated Count, consumes functions ProfileFunctionRows, consumes nodes ProfileNodes, consumes stacks ProfileStackRows) returns ProfileReport
-		return ProfileReport{run: run, columns: columns, totals: totals, captures: captures, heaviest: heaviest, unsymbolized: unsymbolized, inRuntime: inRuntime, stacksUnreadable: stacksUnreadable, stacksTruncated: stacksTruncated, functions: functions, nodes: nodes, stacks: stacks}
+	static function make(consumes run ProfileRun, consumes columns ProfileColumns, consumes totals ProfileCounts, captures Count, unsymbolized Count, inRuntime Count, stacksTruncated Count, consumes functions ProfileFunctionRows, consumes nodes ProfileNodes, consumes stacks ProfileStackRows) returns ProfileReport
+		return ProfileReport{run: run, columns: columns, totals: totals, captures: captures, unsymbolized: unsymbolized, inRuntime: inRuntime, stacksTruncated: stacksTruncated, functions: functions, nodes: nodes, stacks: stacks}
 	end 'make'
 
 	// weight is every charge added up in the weight column.
@@ -681,12 +513,11 @@ export type ProfileReport
 		return weightOf(totals)
 	end 'weight'
 
-	// takenTotal is a column's total. The weight of a profile file has its lost samples too, of which the rows and the shares are; its total is
+	// takenTotal is a column's total. The weight of a CPU profile has its lost samples too, of which the rows and the shares are; its total is
 	// of the samples taken alone, a capture each.
 	function takenTotal(column Count) returns Count
 		return match run.kind 'kind'
-			cpuFile gives captures
-			cpu or
+			cpu gives captures
 			heap gives table.itemAt(totals, at: column)
 		end 'kind'
 	end 'takenTotal'
@@ -696,46 +527,19 @@ export type ProfileReport
 		return table.itemAt(columns, at: weightColumn).name.clone()
 	end 'weightName'
 
-	// evidence is what a sampled CPU profile's captures lack. A heap profile's buckets are not readings of a thread, so they
-	// lack nothing.
-	function evidence() returns ProfileEvidence
-		return match run.kind 'kind'
-			cpu or
-			cpuFile gives evidenceOf(captures, heaviest: heaviest, samples: self.weight(), goal: commandline.fewestProfileCaptures)
-			heap gives ProfileEvidence.enough
-		end 'kind'
-	end 'evidence'
-
+	// sparse is whether a CPU profile has too few samples for its shares to be a measurement. A heap profile's buckets are not readings of a
+	// thread, so they lack nothing.
 	function sparse() returns bool
-		return self.evidence() != ProfileEvidence.enough
+		return match run.kind 'kind'
+			cpu gives captures < commandline.fewestProfileCaptures
+			heap gives false
+		end 'kind'
 	end 'sparse'
 
 	function sparseLine() returns String
-		return match self.evidence() 'evidence'
-			enough gives ""
-			fewCaptures gives "TOO FEW SAMPLES: under {commandline.fewestProfileCaptures} {self.readingsName()}, so the shares below are arithmetic on a handful of readings rather than a measurement{self.sparseAdvice("Profile a longer run", orOfARun: ", or raise the rate")}\n"
-			heavyCapture gives "TOO FEW SAMPLES: one capture carries {heaviest} of the {self.weight()} samples, more than a twentieth, so where that one reading fell decides the shares below{self.sparseAdvice("Profile a longer run")}\n"
-		end 'evidence'
+		if not self.sparse() then return ""
+		return "TOO FEW SAMPLES: under {commandline.fewestProfileCaptures} samples, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run\n"
 	end 'sparseLine'
-
-	// readingsName is what a CPU profile calls its captures: each of a file's is one sample.
-	function readingsName() returns String
-		return match run.kind 'kind'
-			cpu gives "captures"
-			cpuFile gives "samples"
-			heap gives panic("profile: the captures of a heap run, which are never too few")
-		end 'kind'
-	end 'readingsName'
-
-	// sparseAdvice is the advice as the line's last sentence, with what else a run may do, and nothing for a run whose captures fail for want of a second
-	// processor, which no longer run and no higher rate brings.
-	function sparseAdvice(advice String, orOfARun String = "") returns String
-		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "" if waits.oneProcessor else ". {advice}{orOfARun}"
-			cpuFile gives ". {advice}"
-			heap gives panic("profile: advice on captures for a heap run, which never calls its captures too few")
-		end 'kind'
-	end 'sparseAdvice'
 
 	// text is the report for a reader.
 	export function text() returns String
@@ -743,15 +547,14 @@ export type ProfileReport
 		out = "{out}{self.endingLine()}{self.measuredLines()}{self.partialLine()}{self.sparseLine()}"
 		out = "{out}unsymbolized: {unsymbolized} {self.weightName()} ({percentText(unsymbolized, total: self.weight())})\n"
 		out = "{out}{self.runtimeLine()}"
-		out = "{out}stacks: {stacksTruncated} truncated, {stacksUnreadable} unreadable\n"
+		out = "{out}stacks: {stacksTruncated} truncated\n"
 		return "{out}{self.functionsSection()}{self.treeSection()}{self.stacksSection()}"
 	end 'text'
 
 	// measuredLines is what the header says about the figures: how they were taken and what they add up to.
 	function measuredLines() returns String
 		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "samples: {self.weight()} from {captures} captures, the heaviest of {heaviest}, at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n{billedLine(billedNanos)}{late.line()}{waits.line(captures)}"
-			cpuFile(rateHz, durationNanos, lostSamples, foreignLibraries) gives cpuFileMeasuredLines(captures, rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples, foreignLibraries: foreignLibraries)
+			cpu(rateHz, durationNanos, lostSamples, foreignLibraries, bill) gives cpuMeasuredLines(captures, rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples, foreignLibraries: foreignLibraries, bill: bill)
 			heap(view, rate, estimated, selfCheck) gives "view: {view.name} ({heapViewMeaning(view)})\n{rateLine(rate, estimated: estimated)}total: {self.totalsText()} from {captures} sampled stacks\n{self.selfCheckLine(selfCheck, estimated: estimated)}"
 		end 'kind'
 	end 'measuredLines'
@@ -780,9 +583,9 @@ export type ProfileReport
 		return match run.ending 'ending'
 			exited(code) gives targetExit(code, before: targetExitLead, after: "\n")
 			aborted(code) gives targetExit(code, before: targetExitLead, after: "\n")
+			cutOff(code) gives targetExit(code, before: targetExitLead, after: "\n")
 			atCaptures(goal) gives "ended at {goal} captures: the profile ended the program, as {commandline.capturesFlagPrefix} asks, so this profile describes the part that ran\n"
 			stillRunning or
-			cutOff or
 			lost gives ""
 		end 'ending'
 	end 'endingLine'
@@ -801,8 +604,7 @@ export type ProfileReport
 	function runtimeLine() returns String
 		let share = "{inRuntime} {self.weightName()} ({percentText(inRuntime, total: self.weight())})"
 		return match run.kind 'kind'
-			cpu or
-			cpuFile gives "runtime: {share} in the runtime's own code, chiefly its {busiestRuntimeCode}, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\n"
+			cpu gives "runtime: {share} in the runtime's own code, chiefly its {busiestRuntimeCode}, which wake, park and watch the program's tasks: it grows with how often they sleep or wait. The tables list its rows\n"
 			heap gives "runtime: {share} allocated by the runtime's own code, whose rows the tables list\n"
 		end 'kind'
 	end 'runtimeLine'
@@ -913,8 +715,8 @@ export type ProfileReport
 		for column in 0 upto columns.count() 'totals'
 			out = "{out}\"{table.itemAt(columns, at: column).name}\":{self.takenTotal(column)},"
 		end 'totals'
-		out = "{out}\"captures\":{captures},{self.heaviestJson()}\"{self.weightName()}Unsymbolized\":{unsymbolized},\"{self.weightName()}InRuntime\":{inRuntime},{self.runtimeCodeJson()}"
-		out = "{out}\"stacksUnreadable\":{stacksUnreadable},\"stacksTruncated\":{stacksTruncated},"
+		out = "{out}\"captures\":{captures},\"{self.weightName()}Unsymbolized\":{unsymbolized},\"{self.weightName()}InRuntime\":{inRuntime},{self.runtimeCodeJson()}"
+		out = "{out}\"stacksTruncated\":{stacksTruncated},"
 		if self.sparse() then out = "{out}\"sparse\":true,"
 		var items = StringArray.create(0)
 		for column in columns 'columns'
@@ -945,33 +747,23 @@ export type ProfileReport
 			exited(code) gives "{targetExit(code, before: targetExitKey, after: ",")}\"runCompleted\":true,"
 			aborted(code) gives "{targetExit(code, before: targetExitKey, after: ",")}\"runCompleted\":false,"
 			atCaptures(goal) gives "\"endedAtCaptures\":{goal},\"runCompleted\":false,"
-			stillRunning or
-			cutOff gives "\"runCompleted\":false,"
+			cutOff(code) gives "{targetExit(code, before: targetExitKey, after: ",")}\"runCompleted\":false,"
+			stillRunning gives "\"runCompleted\":false,"
 			lost(reason) gives "\"ending\":\"lost\",\"reason\":{jsonrpc.quotedText(reason.words())},\"runCompleted\":false,"
 		end 'ending'
 	end 'endingJson'
 
 	function runtimeCodeJson() returns String
 		return match run.kind 'kind'
-			cpu or
-			cpuFile gives "\"runtimeCode\":\"chiefly the runtime's {busiestRuntimeCode}\","
+			cpu gives "\"runtimeCode\":\"chiefly the runtime's {busiestRuntimeCode}\","
 			heap gives ""
 		end 'kind'
 	end 'runtimeCodeJson'
 
-	function heaviestJson() returns String
-		return match run.kind 'kind'
-			cpu gives "\"heaviestCapture\":{heaviest},"
-			cpuFile or
-			heap gives ""
-		end 'kind'
-	end 'heaviestJson'
-
 	// kindJson is the header fields only this kind of run has, each followed by a comma.
 	function kindJson() returns String
 		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},\"billedCpuSeconds\":{secondsJson(billedNanos)},{late.json()}{waits.json()}"
-			cpuFile(rateHz, durationNanos, lostSamples, foreignLibraries) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsJson(durationNanos)},\"lostSamples\":{lostSamples},{"\"foreignLibraries\":true," if foreignLibraries else ""}"
+			cpu(rateHz, durationNanos, lostSamples, foreignLibraries, bill) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsJson(durationNanos)},{bill.json()}\"lostSamples\":{lostSamples},{"\"foreignLibraries\":true," if foreignLibraries else ""}"
 			heap(view, rate, estimated, selfCheck) gives "\"view\":\"{view.name}\",\"rate\":{rate},\"estimated\":{estimated},{self.selfCheckJson(selfCheck)}"
 		end 'kind'
 	end 'kindJson'
@@ -1021,10 +813,6 @@ type TreeRender
 	end 'make'
 end 'TreeRender'
 
-function isSyntheticFrame(name String) returns bool
-	return name.startsWith(syntheticFramePrefix)
-end 'isSyntheticFrame'
-
 function runtimeOnly(frames ProfileFrames) returns bool
 	for frame in frames 'frames'
 		if not frame.runtime then return false
@@ -1041,14 +829,6 @@ function outermostNamedFrame(frames ProfileFrames) returns String
 	end 'frames'
 	return table.itemAt(frames, at: table.predecessor(frames.count())).name.clone()
 end 'outermostNamedFrame'
-
-// namedBefore is whether candidate is the better name of a stack than current: a named frame over a placeholder, then the
-// lesser, so that the name a stack ends with does not depend on the order of its captures.
-function namedBefore(candidate String, current String) returns bool
-	let candidateNamed = not isSyntheticFrame(candidate)
-	if candidateNamed != (not isSyntheticFrame(current)) then return candidateNamed
-	return candidate < current
-end 'namedBefore'
 
 // rankOrder is the order of every ranked list: more weight first, equal ones by name, so that a report of one run is the same
 // every time and two can be compared.
@@ -1088,24 +868,41 @@ end 'MergedStack'
 
 typealias MergedStackRows = Array with MergedStack
 
-// MergedStacks maps distinct (frames, truncated) stacks to dense row numbers in the order first seen.
+// ReadingsOf is how many readings of a stack the values that it was charged rest on.
+typealias ReadingsOf = function(ProfileCounts) returns Count
+
+// MergedStacks are the distinct stacks that a profile charges, by their frames and whether the walk stopped short, in the order first seen,
+// and what each is charged, the figures of a row side by side as a ProfileAccumulator has them.
 type MergedStacks
 	var rowOf as table.StringMap with Count
 	var rows as MergedStackRows
+	var charges as ProfileCounts
 
 	static function new() returns MergedStacks
-		return MergedStacks{rowOf: table.StringMap.new(), rows: MergedStackRows.create(0)}
+		return MergedStacks{rowOf: table.StringMap.new(), rows: MergedStackRows.create(0), charges: ProfileCounts.create(0)}
 	end 'new'
 
-	function intern(mutates self, consumes frames ProfileFrames, truncated bool) returns Count
+	function charge(mutates self, consumes frames ProfileFrames, truncated bool, values ProfileCounts)
 		let key = stackKey(frames, truncated: truncated)
+		var at = rows.count()
 		var slot as Count
-		if rowOf.find(key, slot: slot) then return rowOf.valueAt(slot)
-		let at = rows.count()
-		rowOf.insert(key.clone(), value: at)
-		rows.push(MergedStack.make(frames, truncated: truncated))
-		return at
-	end 'intern'
+		if rowOf.find(key, slot: slot) 'known'
+			at = rowOf.valueAt(slot)
+		end 'known' else 'first'
+			rowOf.insert(key, value: at)
+			rows.push(MergedStack.make(frames, truncated: truncated))
+			growRow(charges, width: values.count())
+		end 'first'
+		addValues(charges, row: at, values: values)
+	end 'charge'
+
+	function chargeTo(mutates accumulator ProfileAccumulator, readingsOf ReadingsOf)
+		for at in 0 upto rows.count() 'rows'
+			let row = table.itemAt(rows, at: at)
+			let values = rowValues(charges, row: at, width: accumulator.width)
+			accumulator.add(ChargedStack.make(row.frames.clone(), values: values.clone(), captures: readingsOf(values), truncated: row.truncated))
+		end 'rows'
+	end 'chargeTo'
 end 'MergedStacks'
 
 function sum(a Count, plus Count) returns Count
@@ -1174,32 +971,23 @@ function roundedQuotient(numerator Count, denominator Count) returns Count
 	return quotient
 end 'roundedQuotient'
 
-function cpuFileMeasuredLines(samples Count, rateHz Count, durationNanos Option with Count, lostSamples Count, foreignLibraries bool) returns String
+function cpuMeasuredLines(samples Count, rateHz Count, durationNanos Option with Count, lostSamples Count, foreignLibraries bool, bill CpuBill) returns String
 	let over = match durationNanos 'duration'
 		some(nanos) gives " over {secondsText(nanos)}s"
 		none gives ""
 	end 'duration'
-	var out = "samples: {samples} at {rateHz} Hz{over}\n"
+	var out = "samples: {samples} at {rateHz} Hz{over}\n{bill.line()}"
 	if lostSamples > 0 then out = "{out}lost: {lostSamples} samples that were due and not taken: the system looked at the thread's clock too late, or the profile's buffer was full\n"
 	if foreignLibraries then out = "{out}C libraries: they run in a process of their own, whose CPU time is not in this profile\n"
 	return out
-end 'cpuFileMeasuredLines'
+end 'cpuMeasuredLines'
 
 function abortedPartialLine(kind ProfileRunKind) returns String
 	return match kind 'kind'
 		heap gives "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the heap up to there\n"
-		cpu gives "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the part that ran\n"
-		cpuFile gives "PARTIAL: the program failed, or a write of the profile's file did — this profile describes the part that ran\n"
+		cpu gives "PARTIAL: the program failed, or a write of the profile's file did — this profile describes the part that ran\n"
 	end 'kind'
 end 'abortedPartialLine'
-
-// achievedRateHz is the rate the loop woke at, which every share was measured over, rounded to whole hertz. It is not the
-// samples per second, which rise with the threads that run at once.
-function achievedRateHz(ticks Count, durationNanos Count) returns Count
-	if durationNanos == 0 then return 0
-	let perDuration = try ticks * nanosPerSecond otherwise panic("profile: the ticks of a run pass a word when its rate is taken: no run ticks that often")
-	return roundedQuotient(perDuration, denominator: durationNanos)
-end 'achievedRateHz'
 
 // heapViewMeaning is what a view counts, in the words of the header that names it.
 export function heapViewMeaning(view HeapView) returns String
@@ -1238,15 +1026,6 @@ function targetExit(code Option with Count, before String, after String) returns
 	if not code.isSome() then return ""
 	return "{before}{code.clone().unwrap()}{after}"
 end 'targetExit'
-
-// billedLine is the CPU the system billed the program, which counts what no sample stands for: its start before the profile's
-// first reading of a thread, a thread's run after its last, and the profile's own cost in the program.
-function billedLine(billedNanos Option with Count) returns String
-	return match billedNanos 'billed'
-		some(nanos) gives "{billedLinePrefix}{secondsText(nanos)}s from the program's start to its end, its start and the profile's own cost in it included\n"
-		none gives "{billedLinePrefix}unknown: the system gave no figure for the program\n"
-	end 'billed'
-end 'billedLine'
 
 // secondsJson is a duration as secondsText has it, or null where there is none.
 function secondsJson(duration Option with Count) returns String

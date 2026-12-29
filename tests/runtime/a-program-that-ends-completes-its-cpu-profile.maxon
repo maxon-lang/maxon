@@ -1,9 +1,10 @@
 // A program that comes to its end while its CPU profile runs ends the profile as a stop does: main's return and Process.exit, from whichever green
-// thread, wait for the writer, and the file has every sample and says that it is whole. A failure after that leaves the file so. Where a stop of
-// the program's own is under way the end leaves the profile to it, and does not wait for it.
+// thread, wait for the writer, and the file has every sample and says that it is whole. A failure after that leaves the file so. Where a stop or a
+// start of the program's own is under way the end waits for it: the stop's file has its end, and the profile that a start has begun is ended.
 //
-// The wait has no bound but for a thread that has failed meanwhile, and so waits for the exit claim: the writer, or one that has the spin word,
-// would hold the program's end back for good.
+// The wait for the writer has no bound but for a thread that has failed meanwhile, and so waits for the exit claim: the writer, or one that has the
+// spin word, would hold the program's end back for good. The wait for one that has the profile's lock always has one, and a green thread that keeps
+// it for good leaves the file with no end.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/members
@@ -18,7 +19,10 @@
 //> main returns: code 3, completed, 1 samples
 //> Process.exit on another green thread: code 4, completed, 1 samples
 //> a failure after the profile's end: code 2, completed, 1 samples
-//> Process.exit while a stop waits: code 4, no end, 1 samples
+//> Process.exit while a stop waits: code 4, completed, 1 samples
+//> Process.exit while a stop waits for a writer that fails: code 4, no end, 1 samples
+//> Process.exit while a start is under way: code 4, completed, 0 samples
+//> Process.exit while the profile's lock is kept for good: code 4, no end, 1 samples
 //> main returns and the writer fails: code 3, no end, 1 samples
 //> main returns and a thread fails with the spin word: code 3, no end, 1 samples
 
@@ -29,6 +33,12 @@ let testExits = "Process.exit on another green thread"
 let testFailsAfter = "a failure after the profile's end"
 
 let testStops = "Process.exit while a stop waits"
+
+let testStopFails = "Process.exit while a stop waits for a writer that fails"
+
+let testStarts = "Process.exit while a start is under way"
+
+let testKeeps = "Process.exit while the profile's lock is kept for good"
 
 let testWriterFails = "main returns and the writer fails"
 
@@ -42,7 +52,7 @@ function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
 		let way = endAsked()
 		if way == "" 'case'
-			endsTold([testReturns, testExits, testFailsAfter, testStops, testWriterFails, testSpinFails])
+			endsTold([testReturns, testExits, testFailsAfter, testStops, testStopFails, testStarts, testKeeps, testWriterFails, testSpinFails])
 			return 0
 		end 'case'
 		testEnds(way)
@@ -69,12 +79,15 @@ end 'main'
 			_ = profileEndedAtExit(mxcpuStatusCompleted)
 			panic("the program fails after its profile's end")
 		end 'after'
-		if way == testStops 'stops'
-			endingProfileBegun(writerGone)
-			_ = testGreen(__Raw.codeAddress("testStop"))
-			awaitEndAsked()
-			osExitAtOnce(testExitCode)
+		if way == testStops or way == testStopFails 'stops'
+			endingProfileBegun(writerEndWaits if way == testStops else writerFailsEndWaits)
+			testExitsPast(__Raw.codeAddress("testStop"), offset: cpuProfileMutexOffset)
 		end 'stops'
+		if way == testStarts then testExitsPast(__Raw.codeAddress("testStart"), offset: cpuProfileRunsOffset)
+		if way == testKeeps 'keeps'
+			endingProfileBegun(writerLate)
+			testExitsPast(__Raw.codeAddress("testKeep"), offset: cpuProfileMutexOffset)
+		end 'keeps'
 		if way == testWriterFails 'writer'
 			endingProfileBegun(writerFailsAsked)
 			return
@@ -99,6 +112,24 @@ end 'main'
 		osExitAtOnce(testExitCode)
 		return g
 	end 'testExit'
+
+	// testExitsPast ends the program once a green thread of code has stored a word of the profile's.
+	function testExitsPast(code Count, offset Count)
+		_ = testGreen(code)
+		awaitProfileStored(offset)
+		osExitAtOnce(testExitCode)
+	end 'testExitsPast'
+
+	function testStart(g Count) returns Count
+		_ = endingProfileStarted(starterEndWaits)
+		return g
+	end 'testStart'
+
+	function testKeep(g Count) returns Count
+		profileLock(__Raw.cpuProfileAddress())
+		outsideEndAwaited()
+		return g
+	end 'testKeep'
 
 	function testStop(g Count) returns Count
 		var osError as Count

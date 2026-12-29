@@ -1,3 +1,60 @@
+let childWaitMs = 10000 as Count
+
+// ChildEnd is how a program child ended: its exit code and the lines of its output.
+type ChildEnd
+	var code as Count
+	var lines as Count
+
+	static function make(code Count, lines Count) returns ChildEnd
+		return ChildEnd{code: code, lines: lines}
+	end 'make'
+end 'ChildEnd'
+
+// endedWithin waits for a program child's exit, which the child's own wait gives and ends its tree past childWaitMs, and panics,
+// as the test named by label, where the program was still running then, or where the wait itself lasted past it: a child that
+// finishes at its exit drains a pipe that a process left holding it, which the wait's own bound does not reach.
+function endedWithin(mutates child ProgramChild, label String) returns ChildEnd
+	let started = Clock.nowMs()
+	let code = match child.awaitOwnEnd(childWaitMs) 'exit'
+		some(exit) gives match exit 'known'
+			exited(code) gives code
+			lost(reason) gives panic("{label}: the program's exit is lost: {reason.words()}")
+		end 'known'
+		none gives panic("{label}: the program did not end in {childWaitMs} ms")
+	end 'exit'
+	if Clock.remainingMs(started, deadlineMs: childWaitMs as DurationMs) == 0 then panic("{label}: the program's end took {childWaitMs} ms or more to be waited for")
+	let lines = child.takeOutput().count()
+	return ChildEnd.make(code, lines: lines)
+end 'endedWithin'
+
+// LaunchRegistry is the scratch.Registry that a launch's copies are held in, as a process's is in the one its entry point creates;
+// the test ends it.
+type LaunchRegistry
+	var registry as scratch.Registry.owner
+
+	static function start() returns LaunchRegistry
+		return LaunchRegistry{registry: spawn scratch.Registry.create()}
+	end 'start'
+
+	function handle() returns scratch.Registry.handle
+		return registry.handle.clone()
+	end 'handle'
+
+	function ended(destructs self)
+		registry.stop()
+	end 'ended'
+end 'LaunchRegistry'
+
+// endingLaunch is a program of the system that ends at once by itself, with 0, after a line of output.
+function endingLaunch() returns ProgramLaunch
+	return match ast.Target.host().system 'system'
+		windows gives ProgramLaunch.make("C:\\Windows\\System32\\hostname.exe", arguments: StringArray.create(0))
+		linux or
+		macos gives ProgramLaunch.make("/bin/echo", arguments: ["one line"])
+		wasi gives panic("debugger: the compiler runs on no Wasi")
+	end 'system'
+end 'endingLaunch'
+
 // heldOutputProgram ends at once with a process in its tree that holds its standard output and error for a minute.
 function heldOutputProgram() returns ProgramLaunch
 	return ProgramLaunch.make("/bin/sh", arguments: ["-c", "sleep 60 & exit 0"])
@@ -28,7 +85,7 @@ end 'leftWords'
 
 // The child's own release behind the ProgramChild's back stands for an end that the system does not confirm, which no host makes at will.
 test 'what is known of a program is the answer of the last end of its tree, which names the program'
-	var child = startedChild(untracedLaunch().unwrap() if untracedLaunch().isSome() else ProgramLaunch.make("/bin/echo", arguments: StringArray.create(0)))
+	var child = startedChild(endingLaunch())
 	let process = child.processId()
 	child.unended = Option.some("an earlier end left it")
 	child.endTree()
@@ -51,15 +108,11 @@ function wroteWithoutYielding(child ProgramChild)
 end 'wroteWithoutYielding'
 
 test 'a take of the output gives what the program had written by then, though no reader has run'
-	var launch = ProgramLaunch.make("/bin/echo", arguments: ["one line"])
-	if table.onWindows() then launch = ProgramLaunch.make("C:\\Windows\\System32\\hostname.exe", arguments: StringArray.create(0))
-	for bounded in [true, false] 'takes'
-		var child = startedChild(launch)
-		wroteWithoutYielding(child)
-		let lines = (child.takeOutputBefore(u64.max) if bounded else child.takeOutput())
-		if lines.count() != 1 then panic("host child test: a take, bounded {bounded}, gave {lines.count()} of the line written before it")
-		child.finish()
-	end 'takes'
+	var child = startedChild(endingLaunch())
+	wroteWithoutYielding(child)
+	let lines = child.takeOutput()
+	if lines.count() != 1 then panic("host child test: a take gave {lines.count()} of the line written before it")
+	child.finish()
 end 'a take of the output gives what the program had written by then, though no reader has run'
 
 test 'a take of the output of a program that writes blank lines without pause ends'
@@ -110,7 +163,7 @@ function pieces(mutates pump WrittenLines) returns String
 	var output = OutputSink.new()
 	var counts = ""
 	while true 'turns'
-		gathered(pump, output: output, deadlineNanos: Option.none as Option with Count)
+		gathered(pump, output: output)
 		let lines = exchange(output.lines, value: StringArray.create(0))
 		output.queuedBytes = 0
 		if lines.count() == 0 then return counts
@@ -129,7 +182,7 @@ end 'the lines of a program that writes while its output is read are one piece u
 test 'a line that no other follows waits for one look more'
 	var slow = WrittenLines.make(1, perLook: 1)
 	var output = OutputSink.new()
-	gathered(slow, output: output, deadlineNanos: Option.none as Option with Count)
+	gathered(slow, output: output)
 	try Expect.equal(output.lines.count(), expected: 1, message: "the line is given")
 	try Expect.equal(slow.looks, expected: 2, message: "the looks for it")
 end 'a line that no other follows waits for one look more'
@@ -154,9 +207,7 @@ test 'held output is due at its instant or once it is a piece, and at once where
 end 'held output is due at its instant or once it is a piece, and at once where none was sent lately'
 
 test 'the instant of held output is waited for only while output is held'
-	var launch = ProgramLaunch.make("/bin/echo", arguments: ["one line"])
-	if table.onWindows() then launch = ProgramLaunch.make("C:\\Windows\\System32\\hostname.exe", arguments: StringArray.create(0))
-	var child = startedChild(launch)
+	var child = startedChild(endingLaunch())
 	let ask = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(u64.max))
 	child.parkHeld(ask)
 	let idle = child.waits.isParked(WakeSource.held)

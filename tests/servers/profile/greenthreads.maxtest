@@ -3,12 +3,13 @@
 // A profiler that could only see OS threads would be nearly useless for a Maxon program: the scheduler multiplexes green threads
 // onto a small pool of workers, so the fear is that every program is reported as spending its life inside the scheduler. The
 // answer is structural: a context switch saves and restores the stack pointer and the frame pointer, so an OS thread executing a
-// green thread has that green thread's own stack in its registers, and holding the worker is reading the task. Three consequences
+// green thread has that green thread's own stack in its registers, and sampling the worker is reading the task. Four consequences
 // are asserted:
 //   1. `spinA` and `spinB` appear as themselves, ranked by the work the fixture gives them;
-//   2. they appear as two separate stacks, each green thread's stack being its own allocation;
+//   2. they appear as two separate stacks, each of which starts where a green thread does and is whole;
 //   3. neither task is below `runtime::scheduleLoop` in the call tree, and the stacks of the runtime alone, a worker's in that loop
-//      among them, are at most a quarter of the run.
+//      among them, are at most a quarter of the run;
+//   4. no stack is truncated.
 //
 // The third is worth asserting because the symbol could be named: it is a real function of the emitted runtime and is listed in
 // the sidecar of this very fixture.
@@ -18,9 +19,8 @@
 //
 // The 2:1 ratio of the two tasks' work is deliberate: with equal work the two rows sit inside each other's noise and their order
 // is a coin flip. The tasks meet after every round, so the ratio of their work is the ratio of their CPU on any number of
-// processors. That both are above the floor, and in which order, is statistical: the captures the run ends at put the chance of
-// either failing far past anything a run meets, the order about 8 standard deviations clear. No capture of such a run carries
-// more than a twentieth of the samples, at any goal.
+// processors. That both are above the floor, and in which order, is statistical: the samples the run ends at put the chance of
+// either failing far past anything a run meets, the order about 8 standard deviations clear.
 
 let BusierTaskName = "export::spinA"
 
@@ -33,13 +33,15 @@ let GreenThreadStackCount = 2
 
 let MaxRuntimeShareDivisor = 4
 
+let NoneTruncatedLine = "stacks: 0 truncated"
+
 // The function that every green thread's stack starts in, by which the stacks section names it. A worker's own stack starts in
 // another.
 let GreenThreadStackName = "rt.greenStart"
 
 test 'two green threads are profiled as themselves and the scheduler is not'
 	let staged = builtFixture("profile-greenthreads", fixture: GreenThreadsFixtureName)
-	let run = try measuredRun(staged, options: goalOptions(OrderingCaptures, options: ["{EnvFlagPrefix}{TwoProcessorPin}"]), subject: "the green-thread fixture under {EnvFlagPrefix}{TwoProcessorPin}", headers: [HotFunctionsHeader, CallTreeHeader, StacksHeader], because: "the ordering of the two green threads below would be a coin flip.")
+	let run = try measuredRun(staged, options: goalOptions(OrderingCaptures, options: [FastestSamplingFlag, "{EnvFlagPrefix}{TwoProcessorPin}"]), subject: "the green-thread fixture under {EnvFlagPrefix}{TwoProcessorPin}", headers: [HotFunctionsHeader, CallTreeHeader, StacksHeader], because: "the ordering of the two green threads below would be a coin flip.")
 	let samples = totalSamples(run.stdout)
 	try requireBothTasksRanked(rowNames(significantRowsOf(run.stdout, header: HotFunctionsHeader)), section: HotFunctionsHeader, report: run.stdout)
 	let treeRows = significantRowsOf(run.stdout, header: CallTreeHeader)
@@ -53,6 +55,7 @@ test 'two green threads are profiled as themselves and the scheduler is not'
 		if name != BusierTaskName and name != QuieterTaskName then continue
 		try Expect.isFalse(callersOf(tree, position: position).contains(SchedulerWorkerLoopName), message: "the call tree lists `{name}` below `{SchedulerWorkerLoopName}`, the loop a worker runs between green threads. A task runs on a stack of its own, so a walk that went on from it into the worker's would report every Maxon program as spending its life in the scheduler. It printed:{harness.LineFeed}{run.stdout}")
 	end 'eachNode'
+	try Expect.isTrue(harness.outputLines(run.stdout).contains(NoneTruncatedLine), message: "the report has truncated stacks, though a green thread's here has few frames. It printed:{harness.LineFeed}{run.stdout}")
 	try expectRuntimeLine(run.stdout)
 	let counted = runtimeSamples(run.stdout)
 	try Expect.isTrue(counted * MaxRuntimeShareDivisor <= samples, message: "the report counts {counted} of its {samples} samples in the runtime's own code, more than one in {MaxRuntimeShareDivisor}. The fixture's two tasks do arithmetic for the whole run and the scheduler only dispatches between them, so a larger share means the profile folded the tasks' own samples into the runtime. It printed:{harness.LineFeed}{run.stdout}")

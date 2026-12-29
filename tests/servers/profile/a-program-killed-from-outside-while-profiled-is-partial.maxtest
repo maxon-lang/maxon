@@ -1,0 +1,64 @@
+// A program that something outside the profile kills has an exit code, as any program that ends has one, and the report states it. What the
+// program had yet to write of its profile is lost with it, so the report is marked PARTIAL. A kill gives exit code 1 on Windows, and elsewhere
+// the shell's 128 plus the signal's number.
+
+let KilledOnWindowsLine = "target exit code: 1"
+
+let KilledElsewhereLine = "target exit code: 137"
+
+let CutOffLine = "PARTIAL: the profile file was cut off before its end record — this profile describes the samples written before it ended"
+
+// The area of temporary files of a profile that a case looks into, in the staged directory.
+let ProfileAreaName = "temporary"
+
+let ProfileFileName = "profile.mxcpu"
+
+// Less than the runtime waits between two writes to the file.
+let SampledLookMs = 10
+
+// The bytes of a file that has a header and no record yet.
+let ProfileHeaderBytes = 48
+
+// profiledToItsId starts a profile of the endless program built in staged and waits until the program has said its process id and its file
+// has a record of its samples: a program that ends before that leaves no profile.
+function profiledToItsId(staged FilePath, what String) returns (StreamingSubprocess, ChildOutputReader, harness.KeptReader, String, ProcessHandle)
+	let arguments = profileArguments(harness.builtExecutable(staged), options: [FastestSamplingFlag], programArguments: StringArray.create(0))
+	let area = harness.stagingDir("{staged.join(ProfileAreaName).path}")
+	var overrides = EnvMap.create()
+	harness.nameTemporaryArea(overrides, dir: area)
+	let (profile, stdout, kept, heard) = harness.spawnedUntil(arguments, environment: Environment.inheritUpdating(overrides), what: what, needle: ProfiledIdWords, boundMs: ProfileRunDeadlineMs as DurationMs)
+	let owner = try profile.processId() otherwise panic("profile tests: the gate could not run — the profile has no process id.")
+	awaitSampled(harness.temporaryEntryOf(area, prefix: ProfileDirectoryPrefix, pid: owner, tail: "").join(ProfileFileName))
+	for line in harness.outputLines(heard) 'eachLine'
+		if not line.startsWith(ProfiledIdWords) then continue
+		let spelled = line.replace(ProfiledIdWords, with: "")
+		let pid = try Process.idFromName(spelled) otherwise panic("profile tests: the gate could not run — '{spelled}' is no process id.")
+		let program = try Process.open(pid) otherwise panic("profile tests: the gate could not run — the profiled program {pid} cannot be opened.")
+		return (profile, stdout, kept, heard, program)
+	end 'eachLine'
+	panic("profile tests: the gate could not run — {what} did not forward the program's id. It wrote to stderr: {heard}")
+end 'profiledToItsId'
+
+// awaitSampled waits for the first record in the file that a program writes its profile to. The deadline is for a hang alone.
+function awaitSampled(file FilePath)
+	let started = Clock.nowMs()
+	while true 'unsampled'
+		if (try File.readBinary(file) otherwise ByteArray.create(0)).count() > ProfileHeaderBytes then return
+		if Clock.remainingMs(started, deadlineMs: HangTimeoutMs as DurationMs) == 0 then panic("profile tests: the gate could not run — the program wrote no sample to {file.path} in {HangTimeoutMs} ms.")
+		sleep(SampledLookMs)
+	end 'unsampled'
+end 'awaitSampled'
+
+test 'a program killed from outside while it is profiled is partial, with the code of its kill'
+	let staged = builtFixture("profile-a-program-killed-from-outside", fixture: EndlessFixtureName)
+	let what = "`{ProfileRunLabel}` of a program killed under it"
+	var (profile, stdout, kept, heard, program) = profiledToItsId(staged, what: what)
+	try program.kill() otherwise panic("profile tests: the gate could not run — the profiled program cannot be killed.")
+	program.close()
+	let run = try harness.finishedAfterRelease(profile, stdout: stdout, kept: kept, heard: heard, what: what, hold: "the program ran under the profile", boundMs: ProfileRunDeadlineMs)
+	try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "{what} answered {run.status.description()}, not {RefusedExitCode}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+	let lines = harness.outputLines(run.stdout)
+	try Expect.isTrue(lines.contains(KilledOnWindowsLine) or lines.contains(KilledElsewhereLine), message: "{what} does not state the code of the kill. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.isTrue(lines.contains(CutOffLine), message: "{what} does not say that the profile was cut off. It printed:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'a program killed from outside while it is profiled is partial, with the code of its kill'

@@ -57,8 +57,6 @@ function heapStackFrames(reader mxdbg.MxdbgReader, callers mxdbg.MxheapFrames) r
 	return frames
 end 'heapStackFrames'
 
-typealias HeapSampleRows = Array with HeapSample
-
 // heapStackFault is why a bucket of the data cannot be named from the sidecar, none where every frame of every bucket is a return
 // address into a function of the debug info: the frames of a file of another build, or a damaged one, would otherwise name other
 // code.
@@ -115,7 +113,6 @@ end 'heapDataFault'
 // bytes the heap itself counted: the other views count boxes that were live at an instant, which it does not.
 export function heapReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxheapData, view HeapView, executable String, exitCode Option with Count, minPercent ProfileShare) returns ProfileReport
 	var stacks = MergedStacks.new()
-	var figures = HeapSampleRows.create(0)
 	for bucket in data.buckets 'buckets'
 		let held = viewSampleOf(bucket, view: view)
 		let sample = match consumes scaleHeapSample(held.objects, bytes: held.bytes, rate: data.rate) 'scaled'
@@ -123,27 +120,10 @@ export function heapReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxheapData, vi
 			none gives panic("heap profile: a scaled figure past a count, which heapDataFault refuses")
 		end 'scaled'
 		if sample.bytes == 0 then continue 'buckets'
-		let at = stacks.intern(heapStackFrames(reader, callers: bucket.frames), truncated: bucket.truncated)
-		if at == figures.count() 'first'
-			figures.push(sample)
-		end 'first' else 'merged'
-			let prev = table.itemAt(figures, at: at)
-			let both = match consumes prev.added(sample) 'sum'
-				some(figure) gives figure
-				none gives panic("heap profile: the figures of a stack pass a count, which heapDataFault refuses")
-			end 'sum'
-			table.setItemAt(figures, at: at, value: both)
-		end 'merged'
+		stacks.charge(heapStackFrames(reader, callers: bucket.frames), truncated: bucket.truncated, values: [sample.bytes, sample.objects] as ProfileCounts)
 	end 'buckets'
 	var accumulator = ProfileAccumulator.heap()
-	for at in 0 upto stacks.rows.count() 'stacks'
-		let row = table.itemAt(stacks.rows, at: at)
-		let fig = table.itemAt(figures, at: at)
-		var values = ProfileCounts.create(0)
-		values.push(fig.bytes)
-		values.push(fig.objects)
-		accumulator.add(ChargedStack.make(row.frames.clone(), values: values, identity: StackIdentity.bucket(at), truncated: row.truncated))
-	end 'stacks'
+	stacks.chargeTo(accumulator, readingsOf: function(_) gives 1)
 	var selfCheck = Option.none as Option with Count
 	if view == HeapView.allocated then selfCheck = Option.some(data.bytes)
 	let ending = match data.status 'status'

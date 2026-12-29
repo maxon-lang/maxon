@@ -9,8 +9,8 @@
 //
 // So the case does its own thresholding, which is the flakiest thing about this format: with no floor the tail is real lines (a
 // stray sample in an allocator or a system call adds a whole row), and masking a count does not help when what
-// varies is a line that exists. The case keeps the paths worth more than a twentieth of the samples all the lines carry, the
-// floor of every profile case, so no single capture makes a path of its own.
+// varies is a line that exists. The case keeps the paths worth more than a twentieth of the samples that the lines carry, the
+// floor of every profile case, and leaves the line of the lost samples out, which are of no path.
 //
 // A path above the floor has several frames, and a path below it need not: a single stray sample in a foreign module is a whole
 // collapsed stack of one segment. What is asked of every line is that it be a path and a count.
@@ -33,7 +33,7 @@ let InteriorFrameName = "export::work"
 
 test 'collapsed stacks carry every path the fixture runs, whatever floor the tool was given'
 	let staged = builtFixture("profile-folded", fixture: HotWarmFixtureName)
-	let run = runProfile(staged, options: goalOptions(OrderingCaptures, options: [FoldedFlag, "{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}"]), programArguments: StringArray.create(0))
+	let run = runProfile(staged, options: goalOptions(OrderingCaptures, options: [FastestSamplingFlag, FoldedFlag, "{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}"]), programArguments: StringArray.create(0))
 	try expectCompleted(run, subject: "the hot/warm fixture under {FoldedFlag}")
 	let paths = try foldedPathsAboveFloor(run.stdout)
 	try Expect.equal(paths.count(), expected: FoldedPathCount, message: "`{FoldedFlag}` printed {paths.count()} path(s) worth more than the floor of the run, and the fixture runs exactly {FoldedPathCount}: `{InteriorFrameName}` calls two leaves and nothing else in the program does work. One path would mean the format honoured the `{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}` it was handed, which it must not. It printed:{harness.LineFeed}{run.stdout}")
@@ -54,7 +54,7 @@ end 'requirePathEndsWith'
 
 // foldedPathsAboveFloor are the collapsed paths worth asserting about, in the order they were printed.
 function foldedPathsAboveFloor(report String) returns StringArray throws TestFailure
-	let lines = try foldedLines(report)
+	let lines = (try foldedLines(report)).filter(function(line FoldedLine) gives line.path != LostSamplesRowName)
 	let total = foldedSamples(lines)
 	var kept = StringArray.create(0)
 	for line in lines 'lines'

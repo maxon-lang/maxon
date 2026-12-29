@@ -3,16 +3,30 @@
 		if not rateOf("{commandline.fewestProfileRateHz}").isSome() then panic("profile: the fewest rate the roster states is refused")
 		if not rateOf("{commandline.mostProfileRateHz}").isSome() then panic("profile: the most rate the roster states is refused")
 		if not rateOf("{commandline.defaultProfileRateHz}").isSome() then panic("profile: the default rate the roster states is refused")
+		if commandline.defaultProfileRateHz != ir.mxcpuDefaultRate then panic("profile: the default rate is {commandline.defaultProfileRateHz}, and that of a program's own profile {ir.mxcpuDefaultRate}")
 		if rateOf("{table.predecessor(commandline.fewestProfileRateHz)}").isSome() then panic("profile: a rate below the roster's fewest is taken")
 		if rateOf("{sumCounts(commandline.mostProfileRateHz, b: 1)}").isSome() then panic("profile: a rate above the roster's most is taken")
 		if rateOf("1.5").isSome() or rateOf("").isSome() or rateOf("fast").isSome() then panic("profile: a rate that is no whole number is taken")
 	end 'the rates the roster states are the rates the profile takes, and no others'
 
+	// takesRate is whether a file of a profile may name the rate, the bounds of which are the runtime's.
+	function takesRate(rate Count) returns bool
+		let layout = mxdbg.MxcpuLayout.own()
+		let data = mxdbg.MxcpuData.make(ByteArray.create(8), rate: rate, textBase: 0, ended: Option.none, lostSamples: 0, samples: mxdbg.MxcpuSamples.create(0))
+		let read = try mxdbg.MxcpuData.parse(data.image(layout), layout: layout) otherwise return false
+		return read.rate == rate
+	end 'takesRate'
+
+	test 'the runtime takes the rates that the profile asks it for, and no others'
+		if not takesRate(commandline.fewestProfileRateHz) or not takesRate(commandline.mostProfileRateHz) then panic("profile: a rate that the roster states is none that a program samples itself at")
+		if takesRate(table.predecessor(commandline.fewestProfileRateHz)) or takesRate(sumCounts(commandline.mostProfileRateHz, b: 1)) then panic("profile: a program samples itself at a rate that the roster refuses")
+	end 'the runtime takes the rates that the profile asks it for, and no others'
+
 	test 'a capture goal is taken from the fewest captures the roster states, and no value below them'
 		if not captureGoalOf("{commandline.fewestProfileCaptures}").isSome() then panic("profile: the fewest captures the roster states are refused")
 		if not captureGoalOf("5000").isSome() then panic("profile: a goal above the fewest captures is refused")
 		if captureGoalOf("{table.predecessor(commandline.fewestProfileCaptures)}").isSome() then panic("profile: a goal below the roster's fewest is taken")
-		if captureGoalOf("0").isSome() or captureGoalOf("").isSome() or captureGoalOf("many").isSome() or captureGoalOf("100.5").isSome() then panic("profile: a goal that is no whole number of captures is taken")
+		if captureGoalOf("0").isSome() or captureGoalOf("").isSome() or captureGoalOf("many").isSome() or captureGoalOf("100.5").isSome() then panic("profile: a goal that is no whole number of samples is taken")
 	end 'a capture goal is taken from the fewest captures the roster states, and no value below them'
 
 	test 'a share is taken from 0 up to but not 100, and the default is one'
@@ -59,5 +73,7 @@
 		requireProfileRefused(["report", "--data=p.mxcpu", "app.exe", "--", "one"])
 		requireProfileRefused(["report", "--data=p.mxcpu", "--json", "--folded", "app.exe"])
 		requireProfileRefused(["run", "--data=p.mxcpu", "app.exe"])
+		requireProfileRefused(["run", "--env=MAXON_CPU_PROFILE=10:p.mxcpu", "app.exe"])
+		requireProfileRefused(["run", "--env=OTHER=1", "--env=MAXON_CPU_PROFILE=", "app.exe"])
 	end 'profile report takes a file and no launch, and run takes no file'
 #endif

@@ -1,8 +1,8 @@
 #if not os(Wasi)
-	// `maxon profile run|report`: `run` is the command line of debugger.runProfile, and `report` joins the .mxcpu file that a program wrote of
-	// itself to the executable's sidecar (debugger.cpuReportOf). The sidecar beside the executable is loaded and vouched for before
-	// anything starts or is read, since a profile with no symbols is a list of addresses. Stdout is the report alone, and this command's exit
-	// code says only whether the measured run completed; the program's own exit code is data in the report.
+	// `maxon profile run|report`: `run` starts the program with the variable that has it write a .mxcpu file of itself (debugger.runProfile), and
+	// both join such a file to the executable's sidecar (debugger.cpuReportOf). The sidecar beside the executable is loaded and vouched for
+	// before anything starts or is read, since a profile with no symbols is a list of addresses. Stdout is the report alone, and this command's
+	// exit code says only whether the measured run completed; the program's own exit code is data in the report.
 	// profileFailureExit is the exit of a refusal after the command line was read.
 	let profileFailureExit = 1 as ExitCode
 
@@ -12,9 +12,10 @@
 
 	let unreachedMinPercent = 100.0
 
-	let exitHoldVariable = "MAXON_PROFILE_EXIT_HOLD"
+	// profileScratchPrefix starts the name of the directory that a run's file is in.
+	let profileScratchPrefix = "maxon-profile-"
 
-	let holdOn = "on"
+	let profileFileName = "profile.mxcpu"
 
 	// ProfileCommandLine is what a `profile` command line asked for, the program's arguments among it. The deadline, the goal and the rate are
 	// none where the line does not state them, and data is empty.
@@ -114,7 +115,7 @@
 				if not line.rateHz.isSome() then return refusedProfileLine("{word}: the rate is a whole number of samples a CPU-second from {commandline.fewestProfileRateHz} to {commandline.mostProfileRateHz}")
 			end 'rate' else if hasPrefix(word, prefix: commandline.capturesFlagPrefix) 'captures'
 				line.captureGoal = captureGoalOf(afterPrefix(word, prefix: commandline.capturesFlagPrefix))
-				if not line.captureGoal.isSome() then return refusedProfileLine("{word}: the captures to end at are a whole number from {commandline.fewestProfileCaptures}")
+				if not line.captureGoal.isSome() then return refusedProfileLine("{word}: the samples to end at are a whole number from {commandline.fewestProfileCaptures}")
 			end 'captures' else if hasPrefix(word, prefix: commandline.minPercentFlagPrefix) 'minPercent'
 				match consumes minPercentOf(afterPrefix(word, prefix: commandline.minPercentFlagPrefix)) 'share'
 					some(share) then line.minPercent = share
@@ -123,7 +124,8 @@
 			end 'minPercent' else if hasPrefix(word, prefix: commandline.dataFlagPrefix) 'data'
 				line.data = afterPrefix(word, prefix: commandline.dataFlagPrefix).clone()
 			end 'data' else if isLaunchOption(word) 'launch'
-				let refusal = applyLaunchOption(line.program, option: word)
+				var refusal = applyLaunchOption(line.program, option: word)
+				if not refusal.isSome() and line.program.sets(ir.cpuProfileVariable) then refusal = Option.some("the environment variable '{ir.cpuProfileVariable}' is set by the profile itself: use {commandline.rateFlagPrefix}")
 				if refusal.isSome() then return refusedProfileLine("{word}: {refusal.unwrap()}")
 			end 'launch' else if commandline.isOption(word) 'unknown'
 				return refusedProfileLine("unknown option '{word}'")
@@ -176,10 +178,6 @@
 		return profileFailureExit
 	end 'refuseProfile'
 
-	function holdValue(variable String) returns String
-		return try Process.environmentVariable(variable) otherwise ""
-	end 'holdValue'
-
 	// profiled launches the program once the sidecar beside it describes this very build of it.
 	function profiled(line ProfileCommandLine, scratches scratch.Registry.handle) returns ExitCode
 		let exe = line.exe.clone()
@@ -191,18 +189,41 @@
 		end 'refused'
 		let launched = absolutePath(exe)
 		if not launched.isSome() then return refuseProfile("'{exe}' is not a path")
-		for variable in [exitHoldVariable, debugger.loaderHoldVariable] 'holds'
-			let value = holdValue(variable)
-			if value != "" and value != holdOn then return refuseProfile("{variable} is '{value}', and its one value is '{holdOn}': unset it, or set it to {holdOn}")
-		end 'holds'
 		var program = line.program.clone()
 		program.executable = launched.unwrap()
-		let request = debugger.ProfileRequest.make(program, timeoutMs: line.runDeadlineMs() as DurationMs, captureGoal: line.captureGoal.clone(), rateHz: line.runRate(), minPercent: line.minPercent, format: line.format(), exitHold: holdValue(exitHoldVariable) == holdOn, loaderHold: holdValue(debugger.loaderHoldVariable) == holdOn)
 		return match consumes loadSidecar(exe) 'loaded'
-			loaded(reader, code) gives debugger.runProfile(request, reader: reader, code: code, scratches: scratches)
+			loaded(reader, _) gives profiledOver(line, program: program, reader: reader, scratches: scratches)
 			refused(reason) gives refuseProfile("{exe}: {reason}")
 		end 'loaded'
 	end 'profiled'
+
+	// profiledOver runs the program over a directory of its own, which goes once the report is printed.
+	function profiledOver(line ProfileCommandLine, program debugger.ProgramLaunch, reader mxdbg.MxdbgReader, scratches scratch.Registry.handle) returns ExitCode
+		let layout = mxdbg.MxcpuLayout.read(reader)
+		if not layout.isSome() then return refuseLayout(line.exe)
+		let made = try madeInArea(scratches, area: try ast.temporaryFolderPath(), prefix: profileScratchPrefix, command: commandline.profileCommandName) otherwise (e) 'unmade'
+			return refuseProfile(e.message())
+		end 'unmade'
+		let directory = FilePath.init(made)
+		let request = debugger.ProfileRequest.make(program.clone(), timeoutMs: line.runDeadlineMs() as DurationMs, captureGoal: line.captureGoal.clone(), rateHz: line.runRate(), file: directory.join(profileFileName))
+		let exit = match consumes debugger.runProfile(request, reader: reader, layout: layout.clone().unwrap()) 'outcome'
+			ran(run) gives ranReported(line, request: request, layout: layout.unwrap(), reader: reader, run: run)
+			refused(code) gives code
+		end 'outcome'
+		_ = removeNamingStuck(scratches, directory: directory, command: commandline.profileCommandName, where: "in the directory of a profile")
+		return exit
+	end 'profiledOver'
+
+	// ranReported is the exit code of a run once its report is printed: the report's, unless the program could not be ended.
+	function ranReported(line ProfileCommandLine, request debugger.ProfileRequest, consumes layout mxdbg.MxcpuLayout, reader mxdbg.MxdbgReader, consumes run debugger.ProfiledRun) returns ExitCode
+		let unended = run.unended.clone()
+		let code = printedReportOf(line, executable: request.program.executable, file: request.file.path, layout: layout, reader: reader, run: Option.some(run))
+		return toolchild.saidEndedCode(commandline.profileCommandName, unended: unended, code: code)
+	end 'ranReported'
+
+	function refuseLayout(exe String) returns ExitCode
+		return refuseProfile("{exe}: the debug info holds no layout of a CPU profile: rebuild it with this compiler")
+	end 'refuseLayout'
 
 	// profileReported starts nothing, so the executable may be of another target than the host's.
 	function profileReported(line ProfileCommandLine) returns ExitCode
@@ -213,19 +234,30 @@
 	end 'profileReported'
 
 	function reportedAgainst(line ProfileCommandLine, reader mxdbg.MxdbgReader) returns ExitCode
-		let held = mxdbg.MxcpuLayout.read(reader)
-		if not held.isSome() then return refuseProfile("{line.exe}: the debug info holds no layout of a CPU profile: rebuild it with this compiler")
+		return match consumes mxdbg.MxcpuLayout.read(reader) 'layout'
+			some(layout) gives printedReportOf(line, executable: line.exe, file: line.data, layout: layout, reader: reader, run: Option.none)
+			none gives refuseLayout(line.exe)
+		end 'layout'
+	end 'reportedAgainst'
+
+	// printedReportOf prints the report of the file and gives its exit code. run is the run that was to write the file, none for `report`.
+	function printedReportOf(line ProfileCommandLine, executable String, file String, layout mxdbg.MxcpuLayout, reader mxdbg.MxdbgReader, run Option with debugger.ProfiledRun) returns ExitCode
 		var image as ByteArray
-		match consumes writtenData(line.data, absent: "no CPU profile at {line.data}") 'written'
+		let absent = match run 'watched'
+			some(seen) gives seen.wroteNone(executable, begun: false)
+			none gives "no CPU profile at {file}"
+		end 'watched'
+		match consumes writtenData(file, absent: absent) 'written'
 			read(bytes) then image = bytes
 			refused(reason) then return refuseProfile(reason)
 		end 'written'
-		let data = try mxdbg.MxcpuData.parse(image, layout: held.unwrap()) otherwise (e) 'unread'
-			return refuseProfile("{line.data}: {e.text()}")
+		let data = try mxdbg.MxcpuData.parse(image, layout: layout) otherwise (e) 'unread'
+			if e.isNoHeader() and run.isSome() then return refuseProfile(run.clone().unwrap().wroteNone(executable, begun: true))
+			return refuseProfile("{file}: {e.text()}")
 		end 'unread'
-		let report = try debugger.cpuReportOf(reader, data: data, executable: line.exe, minPercent: line.minPercent) otherwise (e) 'foreign'
+		let report = try debugger.cpuReportOf(reader, data: data, executable: executable, minPercent: line.minPercent, run: run) otherwise (e) 'foreign'
 			return refuseProfile(e.text())
 		end 'foreign'
 		return debugger.writtenReport(report, format: line.format())
-	end 'reportedAgainst'
+	end 'printedReportOf'
 #endif

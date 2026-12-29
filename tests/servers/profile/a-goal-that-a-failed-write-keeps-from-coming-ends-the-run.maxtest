@@ -1,0 +1,28 @@
+// A program goes on where a write of its profile's file fails, as on a full disk, but no sample comes to the file any more: the goal of `--captures=` can
+// never come, so the profile ends the program and says what became of the file. The command runs through `sh` with a limit on the size of a file, which
+// the program is given with it. Windows has no such limit that a program without privilege can set.
+
+#if not os(Windows)
+	let LimitedFileScript = "ulimit -f 8; exec \"$0\" \"$@\""
+
+	// More samples than a file under the limit has room for.
+	let GoalPastTheLimit = 1000000
+
+	let FailedWriteLine = "PARTIAL: the program failed, or a write of the profile's file did — this profile describes the part that ran"
+
+	test 'a goal that a failed write keeps from coming ends the run, which is partial'
+		let staged = builtFixture("profile-a-goal-past-a-failed-write", fixture: EndlessFixtureName)
+		let what = "`{ProfileRunLabel}` under a limit of a file's size"
+		var arguments = ["-c", LimitedFileScript, "{harness.testedCompilerPath().path}"]
+		for argument in profileArguments(harness.builtExecutable(staged), options: goalOptions(GoalPastTheLimit, options: [FastestSamplingFlag]), programArguments: StringArray.create(0)) 'arguments'
+			arguments.push(argument.clone())
+		end 'arguments'
+		let run = harness.spawnIn(Executable.name("sh"), arguments: arguments, staged: staged, what: what, deadline: ProfileRunDeadlineMs)
+		try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "{what} answered {run.status.description()}, not {RefusedExitCode}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+		let lines = harness.outputLines(run.stdout)
+		try Expect.isTrue(lines.contains(FailedWriteLine), message: "{what} does not say that a write of the file failed. It printed:{harness.LineFeed}{run.stdout}")
+		try Expect.isFalse(reportHasLineStartingWith(lines, prefix: TargetExitPrefix), message: "{what} gives an exit code for a program that the profile ended. It printed:{harness.LineFeed}{run.stdout}")
+		try Expect.atLeast(totalSamples(run.stdout), than: 1, message: "{what} has no sample from before the failed write. It printed:{harness.LineFeed}{run.stdout}")
+		harness.discardStagedDir(staged)
+	end 'a goal that a failed write keeps from coming ends the run, which is partial'
+#endif

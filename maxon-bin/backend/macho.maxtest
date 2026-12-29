@@ -115,7 +115,7 @@ end 'machoRebasedPointers'
 // testLayout is the layout of an image of codeBytes of code and dataBytes of data, whose words at relocated are rebased, and which
 // has no signal trampoline.
 function testLayout(codeBytes Count, dataBytes Count, consumes relocated project.CountList) returns ImageLayout
-	return ImageLayout.make(codeBytes, constSize: 0, dataSize: dataBytes, entryOffset: 0, relocated: relocated, signalTrampoline: Option.none)
+	return ImageLayout.make(codeBytes, constSize: 0, dataSize: dataBytes, entryOffset: 0, relocated: relocated)
 end 'testLayout'
 
 function libSystemImports(count Count) returns NameList
@@ -189,33 +189,8 @@ test 'mach o exit'
 	end 'elsewhere'
 	table.assertEqStr(target.machoIdentifierOf(try FilePath.from("bin/hello.v2.out") otherwise panic("not a path")), expected: "hello.v2", label: "identifier")
 	expectValue(linkeditMemory(file) mod target.machoPageBytes, expected: 0, label: "__LINKEDIT's memory in pages")
-	expectValue(symbolTableWord(file, field: symtabCountField), expected: 0, label: "the symbols of an image with no signal trampoline")
+	expectNoSymbols(file, commands: target.machoCommandsOf(file))
 end 'mach o exit'
-
-// The symbol table names rt.sigreturn, where the link keeps it, as a local symbol of __text at its address as linked, by
-// which a sampler of another process finds the trampoline (stdlib/system/sampler); LC_DYSYMTAB counts it local, and the
-// executable that has it runs.
-test 'mach o names its signal trampoline'
-	let code = machoExitCode()
-	let trampolineAt = try code.count() - arm64WordBytes otherwise panic("the exit program has no brk")
-	var image = buildMachOImage(ImageLayout.make(code.count(), constSize: 0, dataSize: 0, entryOffset: 0, relocated: project.CountList.create(0), signalTrampoline: Option.some(trampolineAt)), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
-	placeCode(image, at: 0, bytes: code)
-	let file = writtenImage(image, code: code, imports: libSystemImports(1), pointers: ImagePointerList.create(0), name: "maxon_macho_trampoline", attachable: false)
-	expectValue(symbolTableWord(file, field: symtabCountField), expected: 1, label: "symbols")
-	let symbol = symbolTableWord(file, field: symtabOffsetField)
-	let strings = symbolTableWord(file, field: symtabStringsField)
-	let name = target.readLittle(file, at: symbol, width: target.machoU32Bytes)
-	table.assertEqStr(readCString(file, at: target.sum(strings, b: name)), expected: ir.rtSymbol(ir.Rt.rtSigreturn), label: "the symbol's name")
-	expectValue(codeByte(file, at: target.sum(symbol, b: nlistTypeField)), expected: nSect, label: "the symbol's type")
-	expectValue(codeByte(file, at: target.sum(symbol, b: nlistSectionField)), expected: machoTextSectionNumber, label: "the symbol's section")
-	expectValue(target.readLittle(file, at: target.sum(symbol, b: nlistValueField), width: target.machoU64Bytes), expected: target.sum(machoTextVmAddr, b: target.sum(image.codeOffset, b: trampolineAt)), label: "the symbol's address")
-	let dysymtab = target.machoCommandOfKind(target.machoCommandsOf(file), kind: lcDysymtab)
-	expectValue(trampolineRanges.count(), expected: dysymtabRangeWords, label: "LC_DYSYMTAB's range fields")
-	for field in 0 upto dysymtabRangeWords 'ranges'
-		expectValue(target.readLittle(file, at: target.sum(dysymtab.start, b: target.sum(loadCommandHeaderSize, b: target.product(field, b: target.machoU32Bytes))), width: target.machoU32Bytes), expected: trampolineRanges.get(field), label: "LC_DYSYMTAB's range field {field}")
-	end 'ranges'
-	runAfterCodesign(image, name: "maxon_macho_trampoline_run", codesigns: Array.create(0), label: "the executable that names its trampoline")
-end 'mach o names its signal trampoline'
 
 // An image whose program C calls has the frames of its code (frametable.maxon) as __TEXT's third section, where Apple's unwinder looks for them by
 // the name, and is signed and runs as any other.
@@ -319,7 +294,7 @@ end 'expectPageHashes'
 
 // framedImage is testImage of an image with no data that has the frames of its code.
 function framedImage(codeBytes Count, frames FrameTable) returns Image
-	return buildMachOImage(ImageLayout.make(codeBytes, constSize: 0, dataSize: 0, entryOffset: 0, relocated: project.CountList.create(0), signalTrampoline: Option.none, frames: Option.some(frames.clone())), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
+	return buildMachOImage(ImageLayout.make(codeBytes, constSize: 0, dataSize: 0, entryOffset: 0, relocated: project.CountList.create(0), frames: Option.some(frames.clone())), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
 end 'framedImage'
 
 // The address in a section_64, after its two names.
@@ -333,28 +308,23 @@ function expectSection(file ByteArray, header Count, name String, offset Count, 
 	expectBytes(file, at: offset, expected: contents, count: contents.count(), label: name)
 end 'expectSection'
 
-// trampolineRanges are LC_DYSYMTAB's ranges of an image whose one symbol is local: the first local and their count, the first
-// external and their count, the first undefined and their count.
-let trampolineRanges = [0, 1, 1, 0, 1, 0]
-
-// The fields of LC_SYMTAB, and of an nlist_64, by their offset in it.
-let symtabOffsetField = 8 as Count
-
+// symtabCountField is where LC_SYMTAB has the count of the symbols.
 let symtabCountField = 12 as Count
 
-let symtabStringsField = 16 as Count
+// expectCommandField holds a field of a file's one load command of a kind to a value.
+function expectCommandField(file ByteArray, commands target.MachOCommands, kind Count, field Count, width Count, expected Count, label String)
+	let command = target.machoCommandOfKind(commands, kind: kind)
+	expectValue(target.readLittle(file, at: target.sum(command.start, b: field), width: width), expected: expected, label: label)
+end 'expectCommandField'
 
-let nlistTypeField = 4 as Count
-
-let nlistSectionField = 5 as Count
-
-let nlistValueField = 8 as Count
-
-// symbolTableWord is a 32-bit field of a file's LC_SYMTAB.
-function symbolTableWord(file ByteArray, field Count) returns Count
-	let command = target.machoCommandOfKind(target.machoCommandsOf(file), kind: lcSymtab)
-	return target.readLittle(file, at: target.sum(command.start, b: field), width: target.machoU32Bytes)
-end 'symbolTableWord'
+// expectNoSymbols holds a file to name no symbol: none in LC_SYMTAB, and every range and table of LC_DYSYMTAB empty.
+function expectNoSymbols(file ByteArray, commands target.MachOCommands)
+	expectCommandField(file, commands: commands, kind: lcSymtab, field: symtabCountField, width: target.machoU32Bytes, expected: 0, label: "the symbols of an executable")
+	let ranges = target.machoCommandOfKind(commands, kind: lcDysymtab)
+	for at in loadCommandHeaderSize upto dysymtabCommandSize 'bytes'
+		expectValue(codeByte(file, at: target.sum(ranges.start, b: at)), expected: 0, label: "byte {at} of LC_DYSYMTAB")
+	end 'bytes'
+end 'expectNoSymbols'
 
 test 'mach o rebased'
 	let file = machoRebasedImage()
@@ -512,8 +482,7 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	expectValue(target.sum(signatureOffsetOf(file), b: target.readLittle(file, at: target.sum(signature.start, b: target.lcDataSizeField), width: target.machoU32Bytes)), expected: linkeditEnd, label: "the signature ends __LINKEDIT")
 	let textSection = target.sum(text.start, b: target.segmentCommandBaseSize)
 	expectSection(file, header: textSection, name: "__text", offset: image.codeOffset, contents: code)
-	let entry = target.machoCommandOfKind(commands, kind: target.lcMain)
-	expectValue(target.readLittle(file, at: target.sum(entry.start, b: target.lcDataOffsetField), width: target.machoU64Bytes), expected: image.codeOffset, label: "entry")
+	expectCommandField(file, commands: commands, kind: target.lcMain, field: target.lcDataOffsetField, width: target.machoU64Bytes, expected: image.codeOffset, label: "entry")
 	let uuid = target.machoCommandOfKind(commands, kind: target.lcUuid)
 	let digest = sha256(code)
 	expectBytes(file, at: target.sum(uuid.start, b: target.uuidField), expected: digest, count: target.machoUuidBytes, label: "uuid")

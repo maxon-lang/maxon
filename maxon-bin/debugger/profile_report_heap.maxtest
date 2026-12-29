@@ -5,16 +5,16 @@ function figures(bytes Count, objects Count) returns ProfileCounts
 	return values
 end 'figures'
 
-function bucket(path String, bytes Count, objects Count, identity Count) returns ChargedStack
-	return ChargedStack.make(framesOf(path, runtimeFrom: path.byteLength()), values: figures(bytes, objects: objects), identity: StackIdentity.thread(identity), truncated: false)
+function bucket(path String, bytes Count, objects Count) returns ChargedStack
+	return ChargedStack.make(framesOf(path, runtimeFrom: path.byteLength()), values: figures(bytes, objects: objects), captures: 1, truncated: false)
 end 'bucket'
 
 function heapSet() returns ProfileAccumulator
 	var acc = ProfileAccumulator.heap()
-	acc.add(bucket("main build alloc", bytes: 4096, objects: 4, identity: 1))
-	acc.add(bucket("main build grow", bytes: 1024, objects: 1, identity: 2))
-	acc.add(bucket("main other", bytes: 512, objects: 8, identity: 3))
-	acc.add(ChargedStack.make(framesOf("rt.start rt.alloc", runtimeFrom: 0), values: figures(256, objects: 2), identity: StackIdentity.thread(4), truncated: false))
+	acc.add(bucket("main build alloc", bytes: 4096, objects: 4))
+	acc.add(bucket("main build grow", bytes: 1024, objects: 1))
+	acc.add(bucket("main other", bytes: 512, objects: 8))
+	acc.add(ChargedStack.make(framesOf("rt.start rt.alloc", runtimeFrom: 0), values: figures(256, objects: 2), captures: 1, truncated: false))
 	return acc
 end 'heapSet'
 
@@ -40,7 +40,7 @@ function expectNotIn(what String, text String, part String)
 	if text.contains(part) then panic("profile report: {what}: the report holds {part}\n{text}")
 end 'expectNotIn'
 
-let heapPeakHeader = "heap profile: app.exe\ntarget exit code: 0\nview: peak (the boxes live when the sampled heap held the most bytes)\nrate: 1 (every allocation is sampled, so the figures are exact)\ntotal: 5888 bytes, 15 objects from 4 sampled stacks\nunsymbolized: 0 bytes (0.0%)\nruntime: 256 bytes (4.3%) allocated by the runtime's own code, whose rows the tables list\nstacks: 0 truncated, 0 unreadable\n"
+let heapPeakHeader = "heap profile: app.exe\ntarget exit code: 0\nview: peak (the boxes live when the sampled heap held the most bytes)\nrate: 1 (every allocation is sampled, so the figures are exact)\ntotal: 5888 bytes, 15 objects from 4 sampled stacks\nunsymbolized: 0 bytes (0.0%)\nruntime: 256 bytes (4.3%) allocated by the runtime's own code, whose rows the tables list\nstacks: 0 truncated\n"
 
 test 'a heap report weighs its rows by bytes and carries the objects beside them'
 	let report = heapSet().finish(exactRun(HeapView.peak))
@@ -53,7 +53,7 @@ end 'a heap report weighs its rows by bytes and carries the objects beside them'
 
 test 'the json document of a heap report has a key for the bytes and one for the objects of every row'
 	let json = heapReport(HeapView.allocated, rate: 1, selfCheck: Option.none).json()
-	let header = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"view\":\"allocated\",\"rate\":1,\"estimated\":false,\"bytes\":5888,\"objects\":15,\"captures\":4,\"bytesUnsymbolized\":0,\"bytesInRuntime\":256,\"stacksUnreadable\":0,\"stacksTruncated\":0,\"columns\":[\{\"name\":\"bytes\",\"unit\":\"bytes\"\},\{\"name\":\"objects\",\"unit\":\"count\"\}],\"functions\":["
+	let header = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"view\":\"allocated\",\"rate\":1,\"estimated\":false,\"bytes\":5888,\"objects\":15,\"captures\":4,\"bytesUnsymbolized\":0,\"bytesInRuntime\":256,\"stacksTruncated\":0,\"columns\":[\{\"name\":\"bytes\",\"unit\":\"bytes\"\},\{\"name\":\"objects\",\"unit\":\"count\"\}],\"functions\":["
 	if not json.startsWith(header) then panic("profile report: the heap json does not start with its header:\n{json}")
 	expectIn("a function", text: json, part: "\{\"name\":\"alloc\",\"selfBytes\":4096,\"totalBytes\":4096,\"selfObjects\":4,\"totalObjects\":4\}")
 	expectIn("a node", text: json, part: "\{\"path\":\"main;build;alloc\",\"function\":\"alloc\",\"bytes\":4096,\"selfBytes\":4096,\"objects\":4,\"selfObjects\":4\}")
@@ -103,7 +103,7 @@ end 'a heap stack kept whole is listed in the tables though every frame is the r
 
 test 'a heap stack of bytes and no objects is a capture of its own'
 	var acc = ProfileAccumulator.heap()
-	acc.add(bucket("main", bytes: 1, objects: 0, identity: 1))
+	acc.add(bucket("main", bytes: 1, objects: 0))
 	let report = acc.finish(exactRun(HeapView.peak))
 	table.assertEqStr("{report.captures}", expected: "1", label: "the captures")
 	expectIn("the totals of one capture", text: report.text(), part: "total: 1 bytes, 0 objects from 1 sampled stacks\n")

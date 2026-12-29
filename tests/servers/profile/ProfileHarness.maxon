@@ -1,13 +1,13 @@
 // The shared half of the profile cases: staging a fixture, running `maxon profile run` at it, and reading the report back.
 //
-// A sampling profiler reports what a thread happened to be doing at the instants it was held, and two runs of one program never
+// A sampling profiler reports what a thread happened to be doing at the instants it was sampled, and two runs of one program never
 // agree to the sample: every case asserts a relationship (an order, a presence, an absence, a structure), never a count or a
 // percentage.
 //
 // Every run passes `--min-percent=0`, so the tool summarizes nothing, and a case keeps the rows worth more than a twentieth
 // of the samples the run collected. The floor scales with the run, so a slower or faster host moves no case's answer.
 //
-// A fixture whose run is measured does not end by itself: the profile ends it once it rests on the captures the case asks for
+// A fixture whose run is measured does not end by itself: the profile ends it once it has the samples the case asks for
 // (`goalOptions`), so how much evidence a case has is not a guess about the host's speed.
 //
 // Every free function and constant of this directory shares one namespace, whatever its visibility: what a case alone uses is
@@ -26,8 +26,6 @@ let ServiceLoopFixtureName = "serviceloop"
 
 let PreemptionFixtureName = "preemption"
 
-let SelfCopyFixtureName = "selfcopy"
-
 let EndsAtOnceFixtureName = "endsatonce"
 
 let CpuBandFixtureName = "cpuband"
@@ -35,6 +33,9 @@ let CpuBandFixtureName = "cpuband"
 let ChildStartsFixtureName = "childstarts"
 
 let EndlessFixtureName = "endless"
+
+// How the profile names the directory that its program writes to.
+let ProfileDirectoryPrefix = "maxon-profile-"
 
 // The words of the line the endless fixture says, before its process id.
 let ProfiledIdWords = "profiled: pid "
@@ -50,19 +51,12 @@ let HangTimeoutMs = 90000
 
 let ProfileRunDeadlineMs = 105000 as WaitDeadlineMs
 
-// The fewest captures the profile takes as a goal: for a run that asserts nothing about shares.
+// The fewest samples the profile takes as a goal: for a run that asserts nothing about shares.
 let FewestCaptures = 100
 
 // The goal of a run that orders rows or counts them: enough that the closest order asserted, 2:1, stands about 8 standard
-// deviations clear. That no one capture carries more than a twentieth of the samples holds at any goal.
+// deviations clear.
 let OrderingCaptures = 500
-
-// The goal of the runs on the CPU the system billed.
-let BilledCaptures = 500
-
-// The rate of the cases on the CPU the system billed: a period is a millisecond, the unit the report bills in to the nearest, so
-// what rounding takes from the bill is less than the period between two whole numbers of samples.
-let BilledRateHz = 1000
 
 let ProfileCommandWord = "profile"
 
@@ -74,7 +68,12 @@ let MinPercentFlagPrefix = "--min-percent="
 
 let EnvFlagPrefix = "--env="
 
-let FastestSamplingFlag = "--rate=10000"
+// The CPU time that a sample stands for at the rate of a run that names none.
+let DefaultPeriodMs = 10
+
+// The rate of the runs that end at a goal: whatever the system's tick is, no other has its samples sooner. The ones that the system tells of
+// too late are lost and are no part of the goal.
+let FastestSamplingFlag = "--rate=1000"
 
 let OneProcessorPin = "MAXON_MAX_PROCS=1"
 
@@ -90,16 +89,6 @@ let MacosTargetOption = "--target=arm64-macos"
 let GetTaskAllowEntitlement = "com.apple.security.get-task-allow"
 
 let MacosImageFileName = "macos-image"
-
-let PlistKeyClose = "</key>"
-
-let PlistTrue = "<true/>"
-
-let DerTagBoolean = 0x01
-
-let DerTagUtf8String = 0x0C
-
-let DerBooleanLength = 0x01
 
 let NoFloorShare = "0"
 
@@ -119,13 +108,14 @@ let TooFewSamplesPrefix = "TOO FEW SAMPLES:"
 
 let SyntheticFramePrefix = "["
 
-// The row of the CPU time of a thread that no tick found on a processor: a charge of no stack at all, so no walk that failed.
-let NoCaptureRowName = "[no capture]"
+// The row of the samples that were due and not taken: a charge of no stack at all, so no walk that failed.
+let LostSamplesRowName = "[lost samples]"
 
-// Which words of `samples: S from C captures, the heaviest of W, at …` carry the samples and the captures.
+// The row above every stack that has more frames than a sample keeps.
+let TruncatedRowName = "[truncated]"
+
+// Which word of `samples: S at …` carries the samples.
 let SamplesLineCountField = 1
-
-let SamplesLineCapturesField = 3
 
 // `cpu billed: <seconds>s from …`, the seconds to three decimals at most.
 let BilledLinePrefix = "cpu billed: "
@@ -155,15 +145,8 @@ let HotFunctionName = "export::hot"
 
 let WarmFunctionName = "export::warm"
 
-let AsciiSpace = 32
-
-let AsciiLineFeed = 10
-
-let AsciiTab = 9
-
 // A row may be asserted about when it holds more than a twentieth of the samples of its run: three times below the smallest
-// row the fixtures assert (~16% of the run) and five times above the tail (0-1%). No capture of a run that rests on enough
-// carries more, so none creates such a row by itself.
+// row the fixtures assert (~16% of the run) and five times above the tail (0-1%).
 let SignificanceDivisor = 20
 
 typealias PrintedNumber = int(0 to u64.max)
@@ -172,8 +155,9 @@ typealias NameSet = Set with String
 
 let ProfileRunLabel = "maxon profile run"
 
-// A run answers 0 when the measurement completed and 1 when it did not: a refusal, a program that ended before the sampler
-// attached, a deadline.
+let TargetExitPrefix = "target exit code:"
+
+// A run answers 0 when the measurement completed and 1 when it did not: a refusal, a program that was killed, a deadline.
 let RefusedExitCode = 1
 
 // A report of a run that was cut off begins a line with this.
@@ -229,21 +213,6 @@ function runProfiler(staged FilePath, options StringArray, programArguments Stri
 	return runProfile(staged, options: floored, programArguments: programArguments, environment: environment, executable: executable)
 end 'runProfiler'
 
-// profiledToItsId starts a profile of the endless program built in staged and waits until the program has said its process id,
-// which the profile forwards from the ticks, so the profile samples it by then.
-function profiledToItsId(staged FilePath, what String) returns (StreamingSubprocess, ChildOutputReader, harness.KeptReader, String, ProcessHandle)
-	let arguments = profileArguments(harness.builtExecutable(staged), options: StringArray.create(0), programArguments: StringArray.create(0))
-	let (profile, stdout, kept, heard) = harness.spawnedUntil(arguments, environment: Environment.inherit, what: what, needle: ProfiledIdWords, boundMs: ProfileRunDeadlineMs as DurationMs)
-	for line in harness.outputLines(heard) 'eachLine'
-		if not line.startsWith(ProfiledIdWords) then continue
-		let spelled = line.replace(ProfiledIdWords, with: "")
-		let pid = try Process.idFromName(spelled) otherwise panic("profile tests: the gate could not run — '{spelled}' is no process id.")
-		let program = try Process.open(pid) otherwise panic("profile tests: the gate could not run — the profiled program {pid} cannot be opened.")
-		return (profile, stdout, kept, heard, program)
-	end 'eachLine'
-	panic("profile tests: the gate could not run — {what} did not forward the program's id. It wrote to stderr: {heard}")
-end 'profiledToItsId'
-
 // expectCompleted holds the run to the exit code of a measurement that completed, which answers one question: whether the
 // measurement ended, the profiled program's own status being data inside the report.
 function expectCompleted(run MxCollectedOutput, subject String) throws TestFailure
@@ -270,26 +239,6 @@ function measuredRun(staged FilePath, options StringArray, subject String, heade
 	return run
 end 'measuredRun'
 
-// spoiledMacosImage is the arm64-macos image of the program of staged with the magic of one blob of its signature spoiled, which
-// the harness holds to be there before and gone after.
-function spoiledMacosImage(staged FilePath, magic harness.MagicWord, what String) returns FilePath throws TestFailure
-	let image = macosImageOf(staged.join(harness.StagedProgramFileName), staged: staged)
-	try Expect.isTrue(harness.carriesBlob(image, magic: magic), message: "the arm64-macos image {image.path} holds no {what}, so there is none to spoil.")
-	harness.spoilBlobMagic(image, magic: magic, what: what)
-	try Expect.isFalse(harness.carriesBlob(image, magic: magic), message: "the arm64-macos image {image.path} still holds its {what} after the harness spoiled it.")
-	return image
-end 'spoiledMacosImage'
-
-// expectSpoiledProgramRefused builds the program of staged for the host, spoils the magic of its signature, and holds the profile
-// to refuse it with a reason that carries the word.
-function expectSpoiledProgramRefused(staged FilePath, magic harness.MagicWord, what String, word String) throws TestFailure
-	let executable = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: HotWarmFixtureName)
-	harness.spoilBlobMagic(executable, magic: magic, what: what)
-	let run = runProfiler(staged, options: goalOptions(FewestCaptures))
-	try expectRefused(run, subject: "a program whose {what} is spoiled")
-	try Expect.contains(run.stderr, needle: word, message: "the refusal does not say {word}. It wrote to stderr: {run.stderr}")
-end 'expectSpoiledProgramRefused'
-
 // expectSections holds a report to carry every one of the sections.
 function expectSections(report String, headers StringArray) throws TestFailure
 	let lines = harness.outputLines(report)
@@ -298,8 +247,8 @@ function expectSections(report String, headers StringArray) throws TestFailure
 	end 'eachHeader'
 end 'expectSections'
 
-// expectEnoughSamples holds a report to the evidence its orderings rest on: under a hundred captures, or with one capture
-// carrying more than a twentieth of the samples, its shares are arithmetic on single readings, and the report says so itself.
+// expectEnoughSamples holds a report to the evidence its orderings rest on: under a hundred samples its shares are arithmetic on single
+// readings, and the report says so itself.
 function expectEnoughSamples(report String, because String) throws TestFailure
 	try Expect.isFalse(reportHasLineStartingWith(harness.outputLines(report), prefix: TooFewSamplesPrefix), message: "the profile reported too few samples, so {because} It printed:{harness.LineFeed}{report}")
 end 'expectEnoughSamples'
@@ -333,103 +282,12 @@ function macosImageOf(source FilePath, staged FilePath) returns FilePath
 	return imageForTarget(source, staged: staged, targetOption: MacosTargetOption, imageName: MacosImageFileName)
 end 'macosImageOf'
 
-let NeighbourFileName = "neighbour.txt"
-
-let CopiedImageFileName = "image-as-launched"
-
-let FactsFileName = "facts.txt"
-
-let FactSeparator = "="
-
-type SelfCopyRun
-	export let run as MxCollectedOutput
-	export let executable as FilePath
-	export let copiedImage as FilePath
-	export let facts as FilePath
-
-	static function of(run MxCollectedOutput, executable FilePath, copiedImage FilePath, facts FilePath) returns SelfCopyRun
-		return Self{run: run.clone(), executable: executable.clone(), copiedImage: copiedImage.clone(), facts: facts.clone()}
-	end 'of'
-end 'SelfCopyRun'
-
-function stagedSelfCopyTree(caseLabel String) returns FilePath
-	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: SelfCopyFixtureName)
-	harness.writeStagedFile(harness.programDirOf(harness.builtExecutable(staged)).join(NeighbourFileName), content: "present\n")
-	return staged
-end 'stagedSelfCopyTree'
-
-function buildSelfCopyProgram(caseLabel String) returns FilePath
-	let staged = stagedSelfCopyTree(caseLabel)
-	_ = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: SelfCopyFixtureName)
-	return staged
-end 'buildSelfCopyProgram'
-
-// profileSelfCopyProgram profiles the program that writes the image it runs from, and the facts it sees of itself, to the two
-// paths it is given.
-function profileSelfCopyProgram(staged FilePath) returns SelfCopyRun
-	let copiedImage = staged.join(CopiedImageFileName)
-	let facts = staged.join(FactsFileName)
-	let run = runProfiler(staged, options: StringArray.create(0), programArguments: ["{copiedImage.path}", "{facts.path}"])
-	return SelfCopyRun.of(run, executable: harness.builtExecutable(staged), copiedImage: copiedImage, facts: facts)
-end 'profileSelfCopyProgram'
-
-function factOf(facts FilePath, key String) returns String
-	for line in harness.outputLines(harness.fileText(facts)) 'eachLine'
-		if line.startsWith("{key}{FactSeparator}") then return line.replaceFirst("{key}{FactSeparator}", with: "").clone()
-	end 'eachLine'
-	panic("profile tests: the gate could not run — {facts.path} states no `{key}`.")
-end 'factOf'
-
 function namesGetTaskAllow(image FilePath) returns bool
 	return match harness.searchBytes(harness.fileBytes(image), needle: GetTaskAllowEntitlement.toByteArray()) 'found'
 		at gives true
 		absent gives false
 	end 'found'
 end 'namesGetTaskAllow'
-
-function grantsGetTaskAllow(image FilePath) returns bool
-	let bytes = harness.fileBytes(image)
-	return plistGrants(bytes) and derGrants(bytes)
-end 'grantsGetTaskAllow'
-
-function plistGrants(bytes ByteArray) returns bool
-	let key = "<key>{GetTaskAllowEntitlement}{PlistKeyClose}".toByteArray()
-	return match harness.searchBytes(bytes, needle: key) 'found'
-		at(start) gives harness.bytesMatchAt(bytes, needle: PlistTrue.toByteArray(), start: afterWhitespace(bytes, from: harness.indexPast(start, by: key.count())))
-		absent gives false
-	end 'found'
-end 'plistGrants'
-
-function afterWhitespace(bytes ByteArray, from ElementIndex) returns ElementIndex
-	var position = from
-	while isWhitespace(try bytes.get(position) otherwise 0) 'skip'
-		position = harness.indexPast(position, by: 1)
-	end 'skip'
-	return position
-end 'afterWhitespace'
-
-function isWhitespace(byte Byte) returns bool
-	return byte == AsciiSpace or byte == AsciiLineFeed or byte == AsciiTab
-end 'isWhitespace'
-
-function derGrants(bytes ByteArray) returns bool
-	let needle = derGetTaskAllowKey()
-	return match harness.searchBytes(bytes, needle: needle) 'found'
-		at(start) gives (try bytes.get(harness.indexPast(start, by: needle.count())) otherwise 0) != 0
-		absent gives false
-	end 'found'
-end 'derGrants'
-
-function derGetTaskAllowKey() returns ByteArray
-	let entitlement = GetTaskAllowEntitlement.toByteArray()
-	var key = ByteArray.create(0)
-	key.push(DerTagUtf8String)
-	key.push(try entitlement.count() as Byte otherwise panic("profile tests: the entitlement's name is longer than a DER length byte."))
-	key.append(entitlement)
-	key.push(DerTagBoolean)
-	key.push(DerBooleanLength)
-	return key
-end 'derGetTaskAllowKey'
 
 // reportHasLineStartingWith is whether the report carries a line with this prefix: asked where a line's presence matters and its
 // wording does not.
@@ -482,13 +340,6 @@ end 'significantRows'
 function significantRowsOf(report String, header String) returns StringArray
 	return significantRows(sectionRows(harness.outputLines(report), header: header), totalSamples: totalSamples(report))
 end 'significantRowsOf'
-
-// stacksNamed are the names of the stacks above the floor, held to be that many: one row per stack that ran.
-function stacksNamed(report String, count Count, because String) returns StringArray throws TestFailure
-	let names = rowNames(significantRowsOf(report, header: StacksHeader))
-	try Expect.equal(names.count(), expected: count, message: "the report lists {names.count()} stack(s) above the corpus's floor, and {count} ran. {because} It listed:{harness.LineFeed}{harness.terminatedLines(names)}")
-	return names
-end 'stacksNamed'
 
 // callersOf are the names of the frames above the call tree's row at position, innermost first: each is the nearest row before it
 // that starts its name further left.
@@ -578,12 +429,12 @@ function rowAt(rows StringArray, position ElementIndex) returns String
 	return (try rows.get(position) otherwise panic("profile tests: the gate could not run — position {position} came from this very list of {rows.count()} rows.")).clone()
 end 'rowAt'
 
-// syntheticNames are the names among names that a walk gave and no frame of the program did: `[outside .text]`, `[unnamed .text]`
-// and the like.
+// syntheticNames are the names among names that a walk gave and no frame of the program did: `[unnamed .text]`, `[system 0x…]` and the
+// like.
 function syntheticNames(names StringArray) returns StringArray
 	var found = StringArray.create(0)
 	for name in names 'eachName'
-		if name.startsWith(SyntheticFramePrefix) and name != NoCaptureRowName then found.push(name.clone())
+		if name.startsWith(SyntheticFramePrefix) and name != LostSamplesRowName then found.push(name.clone())
 	end 'eachName'
 	return found
 end 'syntheticNames'
@@ -594,11 +445,14 @@ function totalSamples(report String) returns PrintedNumber
 	return countOnLine(report, prefix: SamplesLinePrefix, field: SamplesLineCountField)
 end 'totalSamples'
 
-// capturesOf is how many stacks the profile charged, one for each hold that owed samples: the count its `TOO FEW SAMPLES` floor
-// is held to.
-function capturesOf(report String) returns PrintedNumber
-	return countOnLine(report, prefix: SamplesLinePrefix, field: SamplesLineCapturesField)
-end 'capturesOf'
+// The line of the samples that were due and not taken, which is there only where there are any.
+let LostLinePrefix = "lost: "
+
+// samplesDue is the samples that the report rests on and those it tells as lost.
+function samplesDue(report String) returns PrintedNumber
+	if not reportHasLineStartingWith(harness.outputLines(report), prefix: LostLinePrefix) then return totalSamples(report)
+	return try totalSamples(report) + countOnLine(report, prefix: LostLinePrefix, field: SamplesLineCountField) otherwise panic("profile tests: the samples of a report pass a word")
+end 'samplesDue'
 
 // runtimeSamples is how many of those samples stood in a stack whose every frame is of the runtime.
 function runtimeSamples(report String) returns PrintedNumber

@@ -34,7 +34,7 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
 ## The Runtime and the Standard Library
 
 - **[Go](https://go.dev).** The scheduler, the event queue under input and output, and the heap's page allocator follow Go's
-  runtime. In the library, the DNS client and the arithmetic of the P-256 curve follow Go's packages, and `Map` has the design of
+  runtime, and the CPU profile that a program takes of itself follows its `runtime/pprof`. In the library, the DNS client and the arithmetic of the P-256 curve follow Go's packages, and `Map` has the design of
   [Go's maps](https://go.dev/blog/swisstable).
 - **[TCMalloc](https://google.github.io/tcmalloc/design.html).** Freed memory moves between threads in batches, as in
   TCMalloc's transfer cache.

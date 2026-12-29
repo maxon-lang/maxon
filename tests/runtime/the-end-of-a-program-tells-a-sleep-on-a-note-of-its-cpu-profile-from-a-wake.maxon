@@ -1,0 +1,70 @@
+// The program's end reads the notes of its CPU profile while threads sleep on them: on Windows and macOS a note holds its sleeper until it is woken. The
+// writer that sleeps until it is asked has been asked for nothing, so where the profile's lock is kept for good the end goes on without it once its bound
+// has passed. And a stop that sleeps until the writer is done does not say that it is, so the end waits for the writer.
+//
+// The writer and the stop are threads of the test's own, and there is no file.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-target: x64-windows
+// expect-scheduler: used
+//> the lock kept for good beside a writer that sleeps: the end goes on without it
+//> a stop that sleeps until the writer is done: the end waits for the writer
+
+let testLooksNanos = 8000000000 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let profile = __Raw.cpuProfileAddress()
+		profileLock(profile)
+		__Raw.storeRelease(profile, offset: cpuProfileRunsOffset, value: set)
+		// Every thread is there before the first end, which leaves main with no processor to park or to start one with.
+		testSleeps(cpuProfileWakeOffset)
+		testSleeps(cpuProfileDoneOffset)
+		let begins = keep(wordBytes)
+		__Raw.storeWord(begins, offset: 0, value: 0)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testWrites"), argument: begins)
+		takeExitClaim(__Raw.threadContext())
+		let kept = profileEndLock(profile, status: mxcpuStatusCompleted)
+		print("the lock kept for good beside a writer that sleeps: the end {"goes on without it" if kept == unset else "has it"}\n")
+		__Raw.storeRelease(profile, offset: cpuProfileEndLockOffset, value: 0)
+		notewakeup(profile, offset: cpuProfileWakeOffset)
+		notewakeup(begins, offset: 0)
+		_ = profileEndLock(profile, status: mxcpuStatusCompleted)
+		let done = noteIsWoken(profile, offset: cpuProfileDoneOffset)
+		print("a stop that sleeps until the writer is done: the end {"waits for the writer" if done else "does not wait for the writer"}\n")
+		// By the door that the entry ends the program through: main has no processor to return with.
+		exitProgram(0, ending: ProgramEnd.returned)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testSleeps has a thread sleep on a note of the profile's. On Linux the note says nothing of a sleeper.
+	function testSleeps(offset Count)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testSleeper"), argument: offset)
+		#if not os(Linux)
+			testStored(offset)
+		#endif
+	end 'testSleeps'
+
+	function testSleeper(context Count)
+		notesleep(__Raw.cpuProfileAddress(), offset: testThreadArgument(context))
+		endTestThread(context)
+	end 'testSleeper'
+
+	// testWrites is the writer, done once the program's second end waits.
+	function testWrites(context Count)
+		notesleep(testThreadArgument(context), offset: 0)
+		testStored(cpuProfileEndLockOffset)
+		notewakeup(__Raw.cpuProfileAddress(), offset: cpuProfileDoneOffset)
+		endTestThread(context)
+	end 'testWrites'
+
+	function testStored(offset Count)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: offset), was: 0), withinNanos: testLooksNanos) then panic("nobody stored the profile's word at {offset}")
+	end 'testStored'
+#endif

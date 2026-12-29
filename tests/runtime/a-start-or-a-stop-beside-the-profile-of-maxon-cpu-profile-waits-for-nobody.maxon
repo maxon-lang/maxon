@@ -1,0 +1,49 @@
+// A program that MAXON_CPU_PROFILE has profiled learns from its own stop and its own start at once that the profile is none of its own: neither takes the
+// profile's lock, which a green thread would hold as the program ends. Here the thread that calls them holds the lock itself, so a wait for it would be a
+// deadlock.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledstarts
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+//> code 7: its stop: noneRan, its start: runs
+//> the profile: completed
+
+let runPath = "run.mxcpu"
+
+let ownPathOfProfile = "own.mxcpu"
+
+let ownRunMode = "its own stop and start"
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		schedYield()
+		if ownArgument(verbArgument) == ownRunMode 'run'
+			ownCallsReported()
+			return plainCode as ExitCode
+		end 'run'
+		let ended = startedUnder("100:{runPath}", mode: ownRunMode, starts: startedBySystem)
+		print("code {ended.code}: {ended.report}")
+		var samples as Count
+		print("the profile: {profileEnd(runPath, samples: samples)}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function ownCallsReported()
+		let profile = __Raw.cpuProfileAddress()
+		profileLock(profile)
+		var writeError as Count
+		let stopped = stopCpuProfile(writeError)
+		var osError as Count
+		let started = startCpuProfile(ownPathOfProfile, rate: 1000, osError: osError)
+		profileUnlock(profile)
+		writeText(standardError(), text: "its stop: {stopped.name}, its start: {started.name}\n")
+	end 'ownCallsReported'
+#endif

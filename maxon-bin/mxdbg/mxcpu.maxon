@@ -123,6 +123,24 @@ export union MxcpuReadError implements Error
 			trailing(used, held) gives "{MxcpuDataExtension} holds {held} bytes, past the {used} its records take"
 		end 'reason'
 	end 'text'
+
+	export function isNoHeader() returns bool
+		return match self 'reason'
+			noHeader gives true
+			notCpuProfile or
+			unsupportedVersion or
+			invalidRate or
+			unknownFlags or
+			unknownRecord or
+			unknownSampleFlags or
+			conflictingSampleFlags or
+			unwalkedSampleFrames or
+			invalidFrameCount or
+			invalidLostCount or
+			unknownStatus or
+			trailing gives false
+		end 'reason'
+	end 'isNoHeader'
 end 'MxcpuReadError'
 
 export type MxcpuData
@@ -149,48 +167,21 @@ export type MxcpuData
 		let headerFlags = readQword(image, offset: layout.flagsAt)
 		if headerFlags != 0 then throw MxcpuReadError.unknownFlags(headerFlags)
 		let textBase = readQword(image, offset: layout.textBaseAt)
-		let allowedSampleFlags = layout.sampleTruncated or layout.sampleSystem or layout.sampleExternal
 		var samples = MxcpuSamples.create(0)
 		var lostSamples = 0 as Count
 		var ended = Option.none as Option with MxcpuEnd
 		var at = layout.headerBytes
 		while at < total 'records'
-			if not wordFits(total, at: at, offset: layout.recTagAt) then break 'records'
-			let tag = readQword(image, offset: sumOf(at, b: layout.recTagAt))
-			if tag == layout.recSample 'sample'
-				if not wordFits(total, at: at, offset: layout.sampleFlagsAt) then break 'records'
-				let sflags = readQword(image, offset: sumOf(at, b: layout.sampleFlagsAt))
-				if (sflags and allowedSampleFlags) != sflags then throw MxcpuReadError.unknownSampleFlags(sflags)
-				let isSystem = (sflags and layout.sampleSystem) != 0
-				let isExternal = (sflags and layout.sampleExternal) != 0
-				if isSystem and isExternal then throw MxcpuReadError.conflictingSampleFlags
-				if not wordFits(total, at: at, offset: layout.sampleCountAt) then break 'records'
-				let frameCount = readQword(image, offset: sumOf(at, b: layout.sampleCountAt))
-				if frameCount == 0 or frameCount > layout.mostFrames then throw MxcpuReadError.invalidFrameCount(frameCount)
-				if (isSystem or isExternal) and frameCount != 1 then throw MxcpuReadError.unwalkedSampleFrames(frameCount)
-				let finish = sumOf(at, b: sampleFrameOffset(layout, index: frameCount))
-				if finish > total then break 'records'
-				samples.push(sampleAt(image, at: at, flags: sflags, frameCount: frameCount, layout: layout))
-				at = finish
-			end 'sample' else if tag == layout.recLost 'lost'
-				if not wordFits(total, at: at, offset: layout.lostCountAt) then break 'records'
-				let count = readQword(image, offset: sumOf(at, b: layout.lostCountAt))
-				if count == 0 then throw MxcpuReadError.invalidLostCount(count)
-				let finish = sumOf(at, b: layout.lostBytes)
-				if finish > total then break 'records'
-				lostSamples = saturatingSum(lostSamples, plus: count)
-				at = finish
-			end 'lost' else if tag == layout.recEnd 'endRec'
-				if not wordFits(total, at: at, offset: layout.endStatusAt) then break 'records'
-				let endStatus = try endStatusOf(readQword(image, offset: sumOf(at, b: layout.endStatusAt)), layout: layout)
-				let finish = sumOf(at, b: layout.endBytes)
-				if finish > total then break 'records'
-				if finish != total then throw MxcpuReadError.trailing(finish, held: total)
-				ended = Option.some(MxcpuEnd.make(endStatus, durationNanos: readQword(image, offset: sumOf(at, b: layout.endDurationAt))))
-				at = finish
-			end 'endRec' else 'unknown'
-				throw MxcpuReadError.unknownRecord(tag)
-			end 'unknown'
+			let found = try recordAt(image, at: at, layout: layout)
+			if not found.isSome() then break 'records'
+			let record = found.unwrap()
+			at = record.finish
+			match consumes record.held 'held'
+				sample(taken) then samples.push(taken)
+				lost(count) then lostSamples = saturatingSum(lostSamples, plus: count)
+				ended(last) then ended = Option.some(last)
+			end 'held'
+			if ended.isSome() and at != total then throw MxcpuReadError.trailing(at, held: total)
 		end 'records'
 		return MxcpuData{buildId: readBuildId(image, offset: layout.buildIdAt), rate: rate, textBase: textBase, ended: ended, lostSamples: lostSamples, samples: samples}
 	end 'parse'
@@ -235,6 +226,95 @@ export type MxcpuData
 		return reader.buildIdMatches(buildId)
 	end 'isOf'
 end 'MxcpuData'
+
+union MxcpuRecordHeld
+	sample(taken MxcpuSample)
+	lost(count Count)
+	ended(last MxcpuEnd)
+end 'MxcpuRecordHeld'
+
+// MxcpuRecord is a whole record of a file, and finish where the next one starts.
+type MxcpuRecord
+	var held as MxcpuRecordHeld
+	var finish as Count
+
+	static function make(consumes held MxcpuRecordHeld, finish Count) returns MxcpuRecord
+		return MxcpuRecord{held: held, finish: finish}
+	end 'make'
+end 'MxcpuRecord'
+
+// recordAt is the record at at, none for one that the file ends within.
+function recordAt(image ByteArray, at Count, layout MxcpuLayout) returns Option with MxcpuRecord throws MxcpuReadError
+	let total = image.count()
+	if not wordFits(total, at: at, offset: layout.recTagAt) then return Option.none
+	let tag = readQword(image, offset: sumOf(at, b: layout.recTagAt))
+	if tag == layout.recSample then return try sampleRecordAt(image, at: at, layout: layout)
+	if tag == layout.recLost 'lost'
+		if not wordFits(total, at: at, offset: layout.lostCountAt) then return Option.none
+		let count = readQword(image, offset: sumOf(at, b: layout.lostCountAt))
+		if count == 0 then throw MxcpuReadError.invalidLostCount(count)
+		let finish = sumOf(at, b: layout.lostBytes)
+		return Option.none if finish > total else Option.some(MxcpuRecord.make(MxcpuRecordHeld.lost(count), finish: finish))
+	end 'lost'
+	if tag != layout.recEnd then throw MxcpuReadError.unknownRecord(tag)
+	if not wordFits(total, at: at, offset: layout.endStatusAt) then return Option.none
+	let status = try endStatusOf(readQword(image, offset: sumOf(at, b: layout.endStatusAt)), layout: layout)
+	let finish = sumOf(at, b: layout.endBytes)
+	if finish > total then return Option.none
+	let last = MxcpuEnd.make(status, durationNanos: readQword(image, offset: sumOf(at, b: layout.endDurationAt)))
+	return Option.some(MxcpuRecord.make(MxcpuRecordHeld.ended(last), finish: finish))
+end 'recordAt'
+
+function sampleRecordAt(image ByteArray, at Count, layout MxcpuLayout) returns Option with MxcpuRecord throws MxcpuReadError
+	let total = image.count()
+	if not wordFits(total, at: at, offset: layout.sampleFlagsAt) then return Option.none
+	let flags = readQword(image, offset: sumOf(at, b: layout.sampleFlagsAt))
+	let allowed = layout.sampleTruncated or layout.sampleSystem or layout.sampleExternal
+	if (flags and allowed) != flags then throw MxcpuReadError.unknownSampleFlags(flags)
+	let isSystem = (flags and layout.sampleSystem) != 0
+	let isExternal = (flags and layout.sampleExternal) != 0
+	if isSystem and isExternal then throw MxcpuReadError.conflictingSampleFlags
+	if not wordFits(total, at: at, offset: layout.sampleCountAt) then return Option.none
+	let frameCount = readQword(image, offset: sumOf(at, b: layout.sampleCountAt))
+	if frameCount == 0 or frameCount > layout.mostFrames then throw MxcpuReadError.invalidFrameCount(frameCount)
+	if (isSystem or isExternal) and frameCount != 1 then throw MxcpuReadError.unwalkedSampleFrames(frameCount)
+	let finish = sumOf(at, b: sampleFrameOffset(layout, index: frameCount))
+	if finish > total then return Option.none
+	let taken = sampleAt(image, at: at, flags: flags, frameCount: frameCount, layout: layout)
+	return Option.some(MxcpuRecord.make(MxcpuRecordHeld.sample(taken), finish: finish))
+end 'sampleRecordAt'
+
+// MxcpuGrowth counts the samples of a file that its program still writes, whose last record may not be whole yet.
+export type MxcpuGrowth
+	var layout as MxcpuLayout
+	// at is where the first record that is not counted starts.
+	export var at as Count
+	export var samples as Count
+	// ended is the status of the end record, past which the file does not grow.
+	export var ended as Option with MxcpuStatus
+
+	export static function make(consumes layout MxcpuLayout) returns MxcpuGrowth
+		let first = layout.headerBytes
+		return MxcpuGrowth{layout: layout, at: first, samples: 0, ended: Option.none}
+	end 'make'
+
+	// add counts the whole records of bytes, which are the file's from at on.
+	export function add(mutates self, bytes ByteArray) throws MxcpuReadError
+		var from = 0 as Count
+		while from < bytes.count() 'records'
+			let found = try recordAt(bytes, at: from, layout: layout)
+			if not found.isSome() then break 'records'
+			let record = found.unwrap()
+			from = record.finish
+			match record.held 'held'
+				sample(_) then samples = saturatingSum(samples, plus: 1)
+				lost then break
+				ended(last) then ended = Option.some(last.status)
+			end 'held'
+		end 'records'
+		at = sumOf(at, b: from)
+	end 'add'
+end 'MxcpuGrowth'
 
 function wordFits(total Count, at Count, offset Count) returns bool
 	return sumOf(sumOf(at, b: offset), b: MxcpuWordBytes) <= total

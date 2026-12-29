@@ -1,649 +1,177 @@
-#if not os(Wasi)
-	// A profile run: the program started as the profile's child, its threads charged on the Sampler's ticks while it runs, and the
-	// report of what they ran.
-	// threadRefreshNanos is how often the thread list is read again: a listing opens every thread of the process anew, too costly a
-	// call for every tick.
-	let threadRefreshNanos = 100000000 as Count
+// A profile run: the program started with the variable that has it take a CPU profile of itself, its output forwarded while it runs, until it
+// ends, or the profile ends it at its timeout or at its goal of samples. The profile is the file that the program leaves.
 
-	let exitHoldPollMs = 1 as Count
+// goalLookMs is the time between two looks at the file of a run with a goal, which the runtime writes to about as often.
+let goalLookMs = 100 as Count
 
-	// loaderListedLine is MAXON_PROFILE_LOADER_HOLD's word that the loader of the program it held has listed the program's modules,
-	// which a profile case waits for before it lets the program end.
-	let loaderListedLine = "profile: hold: the loader listed the program's modules\n"
+// failedEndMs is how long a program whose profile has ended as a failure's is given to end by itself, as one that panicked soon does.
+let failedEndMs = 1000 as DurationMs
 
-	let exitHoldingLine = "profile: hold: holding a parked thread until the exit\n"
+export typealias ProfileRateHz = int(1 to 1000)
 
-	// macosSystemCallEncoding is `svc #0x80`, the instruction before the pc of a macOS thread in a call of the system.
-	let macosSystemCallEncoding = 0xD4001001 as Count
+// ProfileRequest is a run a front end asks for: the program, how long it may run before the profile ends it, the samples it is to take
+// before the profile ends it, where a goal is stated, the samples a second of CPU time, and the file the program writes its profile to.
+export type ProfileRequest
+	export var program as ProgramLaunch
+	var timeoutMs as DurationMs
+	var captureGoal as Option with ProfileCaptureGoal
+	var rateHz as ProfileRateHz
+	export var file as FilePath
 
-	export typealias ProfileRateHz = int(1 to 10000)
+	export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, consumes captureGoal Option with ProfileCaptureGoal, rateHz ProfileRateHz, consumes file FilePath) returns ProfileRequest
+		return ProfileRequest{program: program, timeoutMs: timeoutMs, captureGoal: captureGoal, rateHz: rateHz, file: file}
+	end 'make'
 
-	// ProfileRequest is a run a front end asks for: the program, how long it may run before the profile ends it, the captures it
-	// is to rest on before the profile ends it, where a goal is stated, the ticks a second of CPU time a thread is charged at, the
-	// share below which the text report folds a row, the report's format, and whether MAXON_PROFILE_EXIT_HOLD and
-	// MAXON_PROFILE_LOADER_HOLD ask for their testing holds.
-	export type ProfileRequest
-		var program as ProgramLaunch
-		var timeoutMs as DurationMs
-		var captureGoal as Option with ProfileCaptureGoal
-		var rateHz as ProfileRateHz
-		var minPercent as ProfileShare
-		var format as ProfileFormat
-		var exitHold as bool
-		var loaderHold as bool
+	// launch is the program with the variable last, whose value a later variable of its name would take.
+	function launch() returns ProgramLaunch
+		var launch = program.clone()
+		let refusal = launch.assign("{ir.cpuProfileVariable}={rateHz}:{file.path}")
+		if refusal.isSome() then panic("profile: the profile's own variable is refused: {refusal.unwrap()}")
+		return launch
+	end 'launch'
+end 'ProfileRequest'
 
-		export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, consumes captureGoal Option with ProfileCaptureGoal, rateHz ProfileRateHz, minPercent ProfileShare, format ProfileFormat, exitHold bool, loaderHold bool) returns ProfileRequest
-			return ProfileRequest{program: program, timeoutMs: timeoutMs, captureGoal: captureGoal, rateHz: rateHz, minPercent: minPercent, format: format, exitHold: exitHold, loaderHold: loaderHold}
-		end 'make'
+// ProfiledRun is a run that is over, as the profile saw it.
+export type ProfiledRun
+	// exit is the program's end, none where the timeout came first.
+	var exit as Option with ProgramExit
+	// endedAt is the goal at which the system took the profile's kill.
+	var endedAt as Option with ProfileCaptureGoal
+	var billedNanos as Option with Count
+	// unended is why the end of the program's tree left part of it running.
+	export var unended as Option with String
 
-		function period() returns ProfilePeriodNanos
-			return (nanosPerSecond / (rateHz as Count)) as ProfilePeriodNanos
-		end 'period'
-	end 'ProfileRequest'
+	static function make(consumes exit Option with ProgramExit, consumes endedAt Option with ProfileCaptureGoal, consumes billedNanos Option with Count, consumes unended Option with String) returns ProfiledRun
+		return ProfiledRun{exit: exit, endedAt: endedAt, billedNanos: billedNanos, unended: unended}
+	end 'make'
 
-	// RunDeadline is where a run's timeout, counted from the launch, passes: the profile ends the program there, and every wait of the
-	// profile on the program (its loader, MAXON_PROFILE_EXIT_HOLD's wait for its exit) ends there at the latest. A wait bounded by a
-	// guess of how long the program takes gives up on a program that a loaded host runs slowly.
-	type RunDeadline
-		let launchedMs as InstantMs
-		let timeoutMs as DurationMs
-
-		static function from(launchedMs InstantMs, timeoutMs DurationMs) returns RunDeadline
-			return RunDeadline{launchedMs: launchedMs, timeoutMs: timeoutMs}
-		end 'from'
-
-		function passed() returns bool
-			return Clock.remainingMs(launchedMs, deadlineMs: timeoutMs) == 0
-		end 'passed'
-	end 'RunDeadline'
-
-	// ProfileOutcome is the exit code of a run whose report is written, or why it measured nothing.
-	union ProfileOutcome
-		reported(code ExitCode)
-		refused(reason String)
-	end 'ProfileOutcome'
-
-	// runProfile runs the request's program under the profile, the sidecar's reader and the code it vouched for describing it, writes
-	// the report on standard output in the request's format and the program's output on standard error, and gives the exit code: 0
-	// for a program that ended by itself or that the profile ended at its capture goal, 1 for one it ended at its timeout and for
-	// a refusal, and above either commandline.treeNotEndedExitCode for a program that could not be ended. Windows reads a thread's
-	// cycle counter at the rate of the machine it pinned, and Linux holds every thread from one OS thread, so the run keeps to one
-	// machine from the launch to the end.
-	export function runProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes code ByteArray, scratches scratch.Registry.handle) returns ExitCode
-		if not Scheduler.pinToMachine() then return refusedProfile(LaunchRefusal.unstarted("no machine to sample the program from"))
-		let exit = launchedProfile(request, reader: reader, text: code, scratches: scratches)
-		Scheduler.unpinFromMachine()
-		return exit
-	end 'runProfile'
-
-	function refusedProfile(why LaunchRefusal) returns ExitCode
-		printError("profile: {why.words()}\n")
-		return toolchild.endedCode(why.unended, code: profileIncomplete)
-	end 'refusedProfile'
-
-	function launchedProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes text ByteArray, scratches scratch.Registry.handle) returns ExitCode
-		var program as ProfiledProgram
-		match consumes ProfiledProgram.launch(request.program, builtFor: reader.target(), scratches: scratches, loaderHold: request.loaderHold) 'launch'
-			launched(started) then program = started
-			refused(why) then return refusedProfile(why)
-		end 'launch'
-		let outcome = attachedProfile(request, program: program, reader: reader, text: text)
-		return closedProfile(program, outcome: outcome)
-	end 'launchedProfile'
-
-	// closedProfile takes what is left of the profiled program, which attachedProfile has left ended, and gives the profile's exit
-	// code: the outcome's, unless the program could not be ended, which it says.
-	function closedProfile(mutates program ProfiledProgram, consumes outcome ProfileOutcome) returns ExitCode
-		forwardOutput(program.child.takeOutput())
-		deleteHeldCopy(program.copy, scratches: program.scratches)
-		let unended = program.child.unended.clone()
-		return match consumes outcome 'outcome'
-			reported(code) gives toolchild.saidEndedCode(commandline.profileCommandName, unended: unended, code: code)
-			refused(reason) gives refusedProfile(LaunchRefusal.abandoned(reason, unended: unended))
-		end 'outcome'
-	end 'closedProfile'
-
-	// attachedProfile samples the launched program until it ends, on its own or killed once the captures rest on the request's
-	// goal, until its exit code is lost, or until the request's timeout, counted from its launch, passes, writes the report, and
-	// leaves the program ended in each case.
-	function attachedProfile(request ProfileRequest, mutates program ProfiledProgram, consumes reader mxdbg.MxdbgReader, consumes text ByteArray) returns ProfileOutcome
-		let deadline = RunDeadline.from(Clock.nowMs(), timeoutMs: request.timeoutMs)
-		let executable = request.program.executable.clone()
-		let pid = program.child.processId()
-		var process = try SampledProcess.open(pid) otherwise (e) 'open'
-			return unattached(program, executable: executable, error: e)
-		end 'open'
-		let placed = try imageBaseOf(process, reader: reader, deadline: deadline) otherwise (e) 'base'
-			return unattached(program, executable: executable, error: e)
-		end 'base'
-		if request.loaderHold then printError(loaderListedLine)
-		if not placed.isSome() 'unplaced'
-			program.child.finish()
-			return ProfileOutcome.refused("{executable}: the system lists no module that is the program's executable")
-		end 'unplaced'
-		let walk = FrameWalk.of(reader, imageBase: placed.unwrap(), textRva: FrameWalk.textRvaOf(reader))
-		var sampler = ProcessSampler.over(process, code: ImageCode.of(reader, text: text), walk: walk, exitHold: request.exitHold, deadline: deadline)
-		var charges = ThreadCharges.new(request.period())
-		let ticked = tickedRun(request, child: program.child, sampler: sampler, charges: charges, deadline: deadline)
-		let billed = match consumes sampler.billed() 'billed'
-			some(nanos) gives Option.some(nanos)
-			none gives program.child.billed.clone()
-		end 'billed'
-		// A program whose exit code was lost may run on, and is ended as one the deadline found running is.
-		let ended = program.child.ended
-		#if os(Linux)
-			if not ended then _ = program.child.signalled(Signal.kill)
-		#endif
-		let kind = ProfileRunKind.cpu(request.rateHz as Count, ticks: ticked.ticks, durationNanos: ticked.durationNanos, billedNanos: billed, late: ticked.lateness.quantiles(), waits: sampler.waitsOf(charges.waited))
-		let run = ProfileRun.make(executable, ending: endingOf(ticked.exit.clone(), endedAt: ticked.endedAt.clone()), kind: kind, minPercent: request.minPercent)
-		// The report comes before the close, which waits for a thread that stands in an uninterruptible wait, and a stalled disk makes
-		// one outlast even the kill. The finish comes after the close: the program's end is not reported while a thread of it is the
-		// sampler's to collect.
-		let code = writtenReport(charges.finish(run), format: request.format)
-		sampler.close()
-		if not ended then program.child.finish()
-		return ProfileOutcome.reported(code)
-	end 'attachedProfile'
-
-	// TickedRun is what the ticks of a run saw: the program's exit, where it came, the goal at which the profile killed it, where it
-	// did, and the ticks, with the time from the first to the last and how late they woke.
-	type TickedRun
-		var exit as Option with ProgramExit
-		var endedAt as Option with ProfileCaptureGoal
-		var ticks as Count
-		var durationNanos as Count
-		var lateness as TickLateness
-
-		static function make(consumes exit Option with ProgramExit, consumes endedAt Option with ProfileCaptureGoal, ticks Count, durationNanos Count, consumes lateness TickLateness) returns TickedRun
-			return TickedRun{exit: exit, endedAt: endedAt, ticks: ticks, durationNanos: durationNanos, lateness: lateness}
-		end 'make'
-	end 'TickedRun'
-
-	// tickedRun samples the program at each period until its exit comes or is lost, or the deadline passes.
-	function tickedRun(request ProfileRequest, mutates child ProgramChild, mutates sampler S, mutates charges ThreadCharges, deadline RunDeadline) uses S returns TickedRun where S implements ThreadSampler
-		var timer = SampleTimer.create(request.period() as SampleIntervalNanos)
-		charges.refresh(sampler)
-		var refreshedAt = Clock.nowNanos() as Count
-		var firstTick = 0 as Count
-		var lastTick = 0 as Count
-		var ticks = 0 as Count
-		var lateness = TickLateness.new()
-		var exit = Option.none as Option with ProgramExit
-		// endedAt is the goal at which the system took the profile's kill. The ticks go on past it to the program's end, which the
-		// system does not report while a thread of it is left pending for the sampler to let go.
-		var endedAt = Option.none as Option with ProfileCaptureGoal
-		while not exit.isSome() 'ticks'
-			lateness.add(awaitTick(timer, period: request.period()))
-			lastTick = Clock.nowNanos() as Count
-			if ticks == 0 then firstTick = lastTick
-			ticks = table.successor(ticks)
-			if minus(lastTick, by: refreshedAt) >= threadRefreshNanos 'refresh'
-				charges.refresh(sampler)
-				refreshedAt = lastTick
-			end 'refresh'
-			charges.tick(sampler)
-			// The period is counted from here: where the samples of many threads take one themselves, none would be left of the tick's, and a
-			// program that writes much would wait on its pipe.
-			forwardOutput(child.takeOutputBefore(plus(Clock.nowNanos() as Count, by: request.period() as Count)))
-			exit = child.endPolled()
-			if not exit.isSome() 'running'
-				// A kill the system refuses leaves the program's own end to a later poll.
-				if not endedAt.isSome() and charges.restsOn(request.captureGoal) 'rests'
-					if child.signalled(Signal.kill) then endedAt = request.captureGoal.clone()
-				end 'rests'
-				if deadline.passed() then break
-			end 'running'
-		end 'ticks'
-		timer.close()
-		return TickedRun.make(exit, endedAt: endedAt, ticks: ticks, durationNanos: minus(lastTick, by: firstTick), lateness: lateness)
-	end 'tickedRun'
-
-	// awaitTick waits for the next tick, taken at a uniformly random point of its cell of the timer's grid, so that no period of
-	// the program's own can keep step with the ticks, and gives how late it woke. The seed's timer does not tell that.
-	function awaitTick(mutates timer SampleTimer, period ProfilePeriodNanos) returns DurationNanos
-		#if bootstrap(true)
-			timer.wait()
-			return 0
-		#else
-			timer.waitAt(randomBelowPeriod(period) as SampleOffsetNanos)
-			return timer.lateness()
-		#endif
-	end 'awaitTick'
-
-	// endingOf is how a run ended that saw this exit of the program, if any, having killed it at endedAt's goal, if it did. Such a
-	// run is at its goal whether or not the code of the kill came.
-	function endingOf(consumes exit Option with ProgramExit, consumes endedAt Option with ProfileCaptureGoal) returns ProfileEnding
-		if not exit.isSome() then return ProfileEnding.stillRunning
-		if endedAt.isSome() then return ProfileEnding.atCaptures(endedAt.unwrap())
-		return match consumes exit.unwrap() 'exit'
-			exited(code) gives ProfileEnding.exited(Option.some(code))
-			lost(reason) gives ProfileEnding.lost(reason)
-		end 'exit'
-	end 'endingOf'
-
-	// unattached ends a program the sampler could not attach to; one that ended first is refused as the program's doing.
-	function unattached(mutates program ProfiledProgram, executable String, error SamplerError) returns ProfileOutcome
-		let ended = program.child.exitPolled().isSome()
-		if not ended then program.child.finish()
-		if ended or error == SamplerError.noSuchProcess then return ProfileOutcome.refused("{executable} ended before the sampler attached")
-		return ProfileOutcome.refused(samplerRefusal(executable, error: error))
-	end 'unattached'
-
-	// samplerRefusal is a refusal of the sampler as the profile prints it, after `profile: `: the program, and what was refused as
-	// the library words it, so an attach refusal is the debuggee library's text, as the debugger prints it.
-	function samplerRefusal(executable String, error SamplerError) returns String
-		return "{executable}: {error.message()}"
-	end 'samplerRefusal'
-
-	// forwardOutput writes a tick's lines in one write: a write a line would cost a flooding program's profile a system call for each.
-	function forwardOutput(lines StringArray)
-		if lines.isEmpty() then return
-		printError("{lines.joined(separator: "\n")}\n")
-	end 'forwardOutput'
-
-	// imageBaseOf is where the program's image is loaded: Linux places its ELF as linked, Windows lists the executable first among
-	// the process's modules, and macOS lists it as the one image whose file type is MH_EXECUTE. modules waits for the loader to list
-	// them until the run's deadline.
-	function imageBaseOf(mutates process SampledProcess, reader mxdbg.MxdbgReader, deadline RunDeadline) returns Option with Count throws SamplerError
-		return match ast.Target.host().system 'system'
-			linux gives Option.some(reader.imageBase())
-			windows gives firstModuleBase(try process.modules(deadline.launchedMs, deadlineMs: deadline.timeoutMs))
-			macos gives executableModuleBase(try process.modules(deadline.launchedMs, deadlineMs: deadline.timeoutMs))
-			wasi gives panic("debugger: the compiler runs on no Wasi")
-		end 'system'
-	end 'imageBaseOf'
-
-	function firstModuleBase(modules SampledModuleArray) returns Option with Count
-		if modules.count() == 0 then return Option.none
-		return Option.some(countOf(table.itemAt(modules, at: 0).base))
-	end 'firstModuleBase'
-
-	function executableModuleBase(modules SampledModuleArray) returns Option with Count
-		for module in modules 'modules'
-			if countOf(module.fileType) == target.mhExecute then return Option.some(countOf(module.base))
-		end 'modules'
-		return Option.none
-	end 'executableModuleBase'
-
-	typealias ProcessCell = Cell with SampledProcess
-
-	typealias HeldCell = Cell with HeldThread
-
-	// ProcessSampler is the process the profile samples, the threads it listed, and the code and the walk of the program.
-	type ProcessSampler implements ThreadSampler
-		// processCell is empty only while a walk owns the process (HeldMemory).
-		var processCell as ProcessCell
-		var threads as SampledThreadArray
-		// holding is the thread a hold stopped, until the walk or the resume lets it go.
-		var holding as HeldCell
-		var code as ImageCode
-		var walk as FrameWalk
-		// modules is the process's list of modules as last read, which names a stack no walk entered the program's code from.
-		var modules as SampledModuleArray
-		// exitHold is whether MAXON_PROFILE_EXIT_HOLD's testing hold has yet to hold a parked thread through the exit.
-		var exitHold as bool
-		var deadline as RunDeadline
-
-		static function over(consumes process SampledProcess, consumes code ImageCode, consumes walk FrameWalk, exitHold bool, deadline RunDeadline) returns ProcessSampler
-			var cell = ProcessCell.create("the sampled process")
-			cell.fill(process)
-			return ProcessSampler{processCell: cell, threads: SampledThreadArray.create(0), holding: HeldCell.create("the held thread"), code: code, walk: walk, modules: SampledModuleArray.create(0), exitHold: exitHold, deadline: deadline.clone()}
-		end 'over'
-
-		// listed lets go of every thread the process no longer lists and of the second handle of a thread it lists again, since each
-		// listing opens every thread anew.
-		function listed(mutates self) returns project.CountList
-			var process = self.processCell.take()
-			let found = process.threads()
-			var kept = SampledThreadArray.create(0)
-			for thread in threads 'known'
-				if listsThread(found, id: thread.id) 'stillListed'
-					kept.push(thread.clone())
-				end 'stillListed' else 'ended'
-					process.release(thread)
-				end 'ended'
+	// wroteNone is why there is no report of a run that left no file, or as begun says one with no header, which only a program that obeys the
+	// variable makes.
+	export function wroteNone(executable String, begun bool) returns String
+		let how = match exit 'exit'
+			some(known) gives match known 'known'
+				exited(code) gives "it ended with exit code {code}"
+				lost(_) gives "it ended, its exit code lost,"
 			end 'known'
-			for thread in found 'found'
-				if listsThread(threads, id: thread.id) 'again'
-					process.release(thread)
-				end 'again' else 'new'
-					kept.push(thread.clone())
-				end 'new'
-			end 'found'
-			self.processCell.fill(process)
-			threads = kept
-			var ids = project.CountList.create(0)
-			for thread in threads 'ids'
-				ids.push(thread.id as Count)
-			end 'ids'
-			return ids
-		end 'listed'
-
-		function readingOf(mutates self, thread Count) returns ThreadReading
-			let sampled = self.threadOf(thread)
-			var process = self.processCell.take()
-			let reading = threadReading(process, thread: sampled)
-			self.processCell.fill(process)
-			return reading
-		end 'readingOf'
-
-		function hold(mutates self, thread Count) returns ThreadHold
-			if holding.isFull() then panic("profile: thread {thread} was held while thread {holding.held().thread.id} stood held: a tick lets each go before its next hold")
-			let sampled = self.threadOf(thread)
-			var process = self.processCell.take()
-			let dispatched = dispatchesOf(process, thread: sampled)
-			let hold = try process.hold(sampled) otherwise (e) 'holding'
-				panic("profile: a thread the sampler listed cannot be held: {e.name}, though it is listed, of another process, and not held")
-			end 'holding'
-			return match consumes hold 'outcome'
-				threadGone gives self.endedHold(process)
-				uninterruptible gives ThreadHold.offProcessor(self.clockOf(process, thread: sampled))
-				unreadable gives ThreadHold.unreadable(self.clockOf(process, thread: sampled))
-				held(h) gives self.keptHold(process, held: h, dispatched: dispatched)
-			end 'outcome'
-		end 'hold'
-
-		// endedHold leaves the release of the thread to the listing that no longer finds it: an exiting thread may wait uninterruptibly,
-		// and its release would wait with it, past the run's deadline.
-		function endedHold(mutates self, consumes process SampledProcess) returns ThreadHold
-			self.processCell.fill(process)
-			return ThreadHold.gone
-		end 'endedHold'
-
-		// clockOf gives back the process of a hold that stopped nothing, and is the least the thread has run.
-		function clockOf(mutates self, consumes process SampledProcess, thread SampledThread) returns ThreadCpuNanos
-			var reading = process
-			let after = threadReading(reading, thread: thread)
-			self.processCell.fill(reading)
-			return after.least()
-		end 'clockOf'
-
-		// keptHold keeps a held thread for the walk or the resume that lets it go, its clock read while it stands still. A held thread
-		// reads as running only where the exit of its process took it out of its stop. One the system put on a processor after the
-		// count `dispatched` was not on one when the hold came, so the stop itself ran it: it is let go again, unless the testing
-		// hold still looks for a parked thread, which the walk of such a one is likeliest to find.
-		function keptHold(mutates self, consumes process SampledProcess, consumes held HeldThread, dispatched Option with ThreadDispatches) returns ThreadHold
-			var reading = process
-			let clock = threadReading(reading, thread: held.thread)
-			let running = match clock 'clock'
-				notRunning gives false
-				running gives true
-			end 'clock'
-			if running 'left'
-				if not exitBegunOf(reading, held: held) then panic("profile: a held thread reads as running with no exit of its process begun, which alone takes one out of its stop")
-				resumed(reading, held: held)
-				return self.endedHold(reading)
-			end 'left'
-			if not exitHold and dispatchedSince(reading, thread: held.thread, before: dispatched) 'waited'
-				resumed(reading, held: held)
-				self.processCell.fill(reading)
-				return ThreadHold.waited(clock.least())
-			end 'waited'
-			self.processCell.fill(reading)
-			holding.fill(held)
-			return ThreadHold.held(clock.least())
-		end 'keptHold'
-
-		// stackOf copies the held thread's stacks into the process window, checks exitBegun, and resumes the thread before
-		// materializing the last copy's bytes and walking the frozen snapshot.
-		function stackOf(mutates self, thread Count) returns Option with HeldStack
-			var captured = self.captureHold(thread)
-			if exitHold 'exitHold'
-				let probe = walk.frames(FrozenWindow.of(captured.takeWindow()), code: code, seed: captured.seed, base: captured.base)
-				if self.parks(probe.frames) and waitsInSystem(captured.memory, pc: captured.seed.pc) 'parked'
-					exitHold = false
-					var parked = captured.memory
-					self.processCell.fill(parked.process)
-					holding.fill(parked.held)
-					self.heldThroughExit(thread)
-					captured = self.captureHold(thread)
-				end 'parked'
-			end 'exitHold'
-			copyFurther(captured, walk: walk, code: code)
-			let exiting = exitBegunOf(captured.memory.process, held: captured.memory.held)
-			resumed(captured.memory.process, held: captured.memory.held)
-			if exiting 'exiting'
-				self.processCell.fill(captured.memory.process)
-				return Option.none
-			end 'exiting'
-			let walked = HeldWalk.of(FrozenWindow.of(captured.takeWindow()), walk: walk, code: code, seed: captured.seed, base: captured.base, thread: thread)
-			self.processCell.fill(captured.memory.process)
-			var module = Option.none as Option with String
-			if walked.physical.count() == 0 then module = self.moduleHolding(walked.pc)
-			return Option.some(namedStack(code.sidecar(), textBase: walk.textBase, textBytes: code.text.count(), pc: walked.pc, physical: walked.physical, truncated: walked.truncated, outermost: walked.outermost.clone(), thread: thread, module: module))
-		end 'stackOf'
-
-		// walked snapshots the held thread and walks its frozen snapshot, leaving it held.
-		function walked(mutates self, thread Count) returns HeldWalk
-			var captured = self.captureHold(thread)
-			let walked = HeldWalk.of(FrozenWindow.of(captured.takeWindow()), walk: walk, code: code, seed: captured.seed, base: captured.base, thread: thread)
-			var kept = captured.memory
-			self.processCell.fill(kept.process)
-			holding.fill(kept.held)
-			return walked
-		end 'walked'
-
-		// captureHold takes the process and the held thread out of their cells for the capture, whose memory gives them back.
-		function captureHold(mutates self, thread Count) returns HeldCapture with HeldMemory
-			let held = self.heldThread(thread)
-			var process = self.processCell.take()
-			let base = countOption(try process.base(held) otherwise (e) 'base'
-				panic("profile: the base of a held thread cannot be read: {e.name}, which only a thread not held gives")
-			end 'base')
-			let seed = contextSeed(registerFileOf(held.registers, arch: walk.arch))
-			return HeldCapture.begun(HeldMemory.over(process, held: held), walk: walk, code: code, seed: seed, base: base)
-		end 'captureHold'
-
-		// parks is whether a walk stands in the runtime's park of a thread with no processor (Go's mPark), at any depth below the
-		// system's wait it calls: no green thread waits on such a thread, so the exit hold can keep it past the program's end once it
-		// waits in the system (waitsInSystem).
-		function parks(physical PhysicalFrames) returns bool
-			if physical.count() == 0 then return false
-			for frame in namedLogicalFrames(code.sidecar(), textBase: walk.textBase, physical: physical) 'frames'
-				if frame.name == ir.ToolFunction.threadPark.rawValue then return true
-			end 'frames'
-			return false
-		end 'parks'
-
-		// waitsInSystem is whether a thread held in the runtime's park stands in the system's wait, so that the program can go on to
-		// its exit without it. On macOS the park is a condition under a mutex (the runtime's semasleep), which the thread holds until
-		// the system has the wait, and the wake of a thread held before that waits for the mutex for good, with a processor of the
-		// program's. No other system's park takes a lock.
-		function waitsInSystem(memory HeldMemory, pc Count) returns bool
-			#if os(macOS)
-				let before = try memory.process.read(memory.held, address: registerWordOf(minus(pc, by: arm64InstructionBytes)), count: registerWordOf(arm64InstructionBytes)) otherwise (e) 'read'
-					panic("profile: a held thread's instruction cannot be read: {e.name}, which only a thread not held gives")
-				end 'read'
-				return before.isSome() and word(before.unwrap(), at: 0, width: arm64InstructionBytes) == macosSystemCallEncoding
-			#else
-				return true
-			#endif
-		end 'waitsInSystem'
-
-		// heldThroughExit keeps the held thread held until the exit of its process begins or the run's deadline passes,
-		// MAXON_PROFILE_EXIT_HOLD's testing hold (CLI_REFERENCE.md, "Environment"), and writes on standard error that it holds the
-		// thread, before the wait, which a profile case waits for before it lets the program end, and then whether the exit began.
-		function heldThroughExit(mutates self, thread Count)
-			let held = self.heldThread(thread)
-			var process = self.processCell.take()
-			printError(exitHoldingLine)
-			var began = exitBegunOf(process, held: held)
-			while not began and not deadline.passed() 'exit'
-				sleep(exitHoldPollMs as Milliseconds)
-				began = exitBegunOf(process, held: held)
-			end 'exit'
-			self.processCell.fill(process)
-			holding.fill(held)
-			printError(exitHoldLine(began))
-		end 'heldThroughExit'
-
-		// moduleHolding is the name of the module of the process whose code holds pc, read from the list again when the list as last
-		// read holds none, since the program may have loaded a module since.
-		function moduleHolding(mutates self, pc Count) returns Option with String
-			let known = moduleIn(modules, pc: pc)
-			if known.isSome() then return known
-			var process = self.processCell.take()
-			modules = process.listedModules()
-			self.processCell.fill(process)
-			return moduleIn(modules, pc: pc)
-		end 'moduleHolding'
-
-		function resume(mutates self, thread Count)
-			let held = self.heldThread(thread)
-			var process = self.processCell.take()
-			resumed(process, held: held)
-			self.processCell.fill(process)
-		end 'resume'
-
-		// heldThread takes the thread hold kept, which must be the one named.
-		function heldThread(mutates self, thread Count) returns HeldThread
-			if holding.isEmpty() then panic("profile: thread {thread} was let go while no thread stood held: a walk or a resume follows its hold")
-			let held = holding.take()
-			if (held.thread.id as Count) != thread then panic("profile: thread {thread} was let go while thread {held.thread.id} stood held: a walk or a resume follows its own hold")
-			return held
-		end 'heldThread'
-
-		function threadOf(id Count) returns SampledThread
-			for thread in threads 'threads'
-				if (thread.id as Count) == id then return thread.clone()
-			end 'threads'
-			panic("profile: thread {id} is not among the threads the sampler listed, which alone give the ids")
-		end 'threadOf'
-
-		// waitsOf is what the report says of the looks that found a thread waiting for a processor, which the count of dispatches that
-		// Linux alone keeps tells.
-		function waitsOf(waited Count) returns ProcessorWaits
-			#if os(Linux)
-				return ProcessorWaits.of(Option.some(waited), oneProcessor: hasOneProcessor(processCell.held()))
-			#else
-				return ProcessorWaits.of(Option.none, oneProcessor: false)
-			#endif
-		end 'waitsOf'
-
-		// billed is the CPU the system billed the process, which Windows alone reads through a handle: the cycles of every thread the
-		// process ran.
-		function billed(mutates self) returns Option with Count
-			var process = self.processCell.take()
-			let cycles = process.billedCycles()
-			self.processCell.fill(process)
-			return match consumes cycles 'cycles'
-				some(taken) gives Option.some(cpuNanosOf(taken) as Count)
-				none gives Option.none
-			end 'cycles'
-		end 'billed'
-
-		function close(mutates self)
-			var process = self.processCell.take()
-			process.close()
-			self.processCell.fill(process)
-		end 'close'
-	end 'ProcessSampler'
-
-	function threadReading(mutates process SampledProcess, thread SampledThread) returns ThreadReading
-		let read = try process.cycles(thread) otherwise (e) 'cycles'
-			panic("profile: the CPU time of a thread the sampler listed cannot be read: {e.name}, which only an unlisted thread gives")
-		end 'cycles'
-		return match read 'reading'
-			settled(cycles) gives ThreadReading.notRunning(cpuNanosOf(cycles))
-			running(atLeast) gives ThreadReading.running(cpuNanosOf(atLeast))
-		end 'reading'
-	end 'threadReading'
-
-	// dispatchesOf is the times the thread has been put on a processor, none on a host that counts none. The seed's library has
-	// no such count.
-	function dispatchesOf(mutates process SampledProcess, thread SampledThread) returns Option with ThreadDispatches
-		#if bootstrap(true)
-			return Option.none
-		#else
-			let counted = try process.dispatches(thread) otherwise (e) 'counting'
-				panic("profile: a thread the sampler listed cannot be read: {e.name}, which only an unlisted thread gives")
-			end 'counting'
-			return match counted 'counted'
-				some(count) gives Option.some(count as ThreadDispatches)
-				none gives Option.none
-			end 'counted'
-		#endif
-	end 'dispatchesOf'
-
-	#if os(Linux)
-		// hasOneProcessor is SampledProcess.hasOneProcessor, which the seed's library does not have.
-		function hasOneProcessor(process SampledProcess) returns bool
-			#if bootstrap(true)
-				return false
-			#else
-				return process.hasOneProcessor()
-			#endif
-		end 'hasOneProcessor'
-	#endif
-
-	function dispatchedSince(mutates process SampledProcess, thread SampledThread, before Option with ThreadDispatches) returns bool
-		return match before 'before'
-			some(count) gives countedPast(dispatchesOf(process, thread: thread), count: count)
-			none gives false
-		end 'before'
-	end 'dispatchedSince'
-
-	// countedPast is false of a count the system gave no more, as of a thread that has ended.
-	function countedPast(now Option with ThreadDispatches, count ThreadDispatches) returns bool
-		return match now 'now'
-			some(later) gives later > count
-			none gives false
-		end 'now'
-	end 'countedPast'
-
-	function cpuNanosOf(cycles SampleCycles) returns ThreadCpuNanos
-		return try cycles as ThreadCpuNanos otherwise panic("profile: a thread's CPU time past a word: no thread runs long enough to pass it")
-	end 'cpuNanosOf'
-
-	function resumed(mutates process SampledProcess, held HeldThread)
-		try process.resume(held) otherwise (e) 'resume'
-			panic("profile: a held thread cannot be resumed: {e.name}, which only a thread not held gives")
-		end 'resume'
-	end 'resumed'
-
-	// exitBegunOf is whether the exit of a held thread has begun, which leaves nothing of the stop it was held at to read.
-	function exitBegunOf(mutates process SampledProcess, held HeldThread) returns bool
-		return try process.exitBegun(held) otherwise (e) 'exit'
-			panic("profile: the exit of a held thread cannot be read: {e.name}, which only a thread not held gives")
+			none gives "the profile ended it at its timeout"
 		end 'exit'
-	end 'exitBegunOf'
+		let disobeys = "" if begun else ", or it runs with privileges that its starter has not (set-user-id) and so obeys no {ir.cpuProfileVariable}"
+		return "{executable} wrote no profile: {how} before its first samples were written{disobeys}"
+	end 'wroteNone'
+end 'ProfiledRun'
 
-	// exitHoldLine is the line heldThroughExit writes, which a-thread-held-through-its-process-exit-is-dropped matches exactly.
-	function exitHoldLine(began bool) returns String
-		return "profile: hold: {"held through the exit" if began else "no exit"}\n"
-	end 'exitHoldLine'
+// ProfileOutcome is a run that is over, or the exit code of its refusal, which has been printed.
+export union ProfileOutcome
+	ran(run ProfiledRun)
+	refused(exit ExitCode)
+end 'ProfileOutcome'
 
-	function moduleIn(modules SampledModuleArray, pc Count) returns Option with String
-		for module in modules 'modules'
-			if countOf(module.base) <= pc and pc < countOf(module.limit) then return Option.some(module.name.clone())
-		end 'modules'
-		return Option.none
-	end 'moduleIn'
+// runProfile runs the request's program, whose sidecar is reader's and lays its profile out as layout says, forwards its output to standard
+// error and leaves it ended.
+export function runProfile(request ProfileRequest, reader mxdbg.MxdbgReader, layout mxdbg.MxcpuLayout) returns ProfileOutcome
+	let foreign = targetRefusal(request.program.executable, builtFor: reader.target())
+	if foreign.isSome() then return ProfileOutcome.refused(refusedProfile(LaunchRefusal.unstarted(foreign.unwrap())))
+	var child as ProgramChild
+	match consumes ProgramChild.startProgram(request.launch(), output: ProgramOutput.events, ring: Option.none, traced: false) 'start'
+		started(c) then child = c
+		refused(why) then return ProfileOutcome.refused(refusedProfile(why))
+	end 'start'
+	var growth = mxdbg.MxcpuGrowth.make(layout.clone())
+	return ProfileOutcome.ran(awaitedRun(request, child: child, growth: growth))
+end 'runProfile'
 
-	function listsThread(threads SampledThreadArray, id SampledThreadId) returns bool
-		for thread in threads 'threads'
-			if thread.id == id then return true
-		end 'threads'
-		return false
-	end 'listsThread'
+function refusedProfile(why LaunchRefusal) returns ExitCode
+	printError("{commandline.profileCommandName}: {why.words()}\n")
+	return toolchild.endedCode(why.unended, code: profileIncomplete)
+end 'refusedProfile'
 
-	function registerFileOf(registers HeldRegisters, arch ast.TargetArch) returns RegisterFile
-		let vectors = try target.registerFileSize(arch) - target.firstVectorOf(arch) otherwise panic("debugger: the register file of {ast.archName(arch)} ends before its first vector register, which no architecture's does")
-		return RegisterFile.make(arch, pc: countOf(registers.programCounter), general: countsOf(registers.general), vectorLows: project.CountList.filled(vectors, value: 0))
-	end 'registerFileOf'
+// awaitedRun waits for the program's end, for the loss of its exit code or for the timeout, which counts from here, and kills the program once
+// its file holds the goal's samples, whose end it then waits for. A program whose file has ended without them ends by itself too, unless a write of
+// the file failed: that one may run on for good, and never comes to its goal.
+function awaitedRun(request ProfileRequest, mutates child ProgramChild, mutates growth mxdbg.MxcpuGrowth) returns ProfiledRun
+	let launched = Clock.nowMs()
+	var exit = Option.none as Option with ProgramExit
+	var endedAt = Option.none as Option with ProfileCaptureGoal
+	var failedAt = Option.none as Option with InstantMs
+	var unasked = ClientLine.unasked()
+	while not exit.isSome() 'running'
+		forwardOutput(child.takeOutput())
+		var leftMs = Clock.remainingMs(launched, deadlineMs: request.timeoutMs) as Count
+		if leftMs == 0 'past'
+			exit = child.exitPolled()
+			break 'running'
+		end 'past'
+		if request.captureGoal.isSome() and not endedAt.isSome() then leftMs = min(leftMs, goalLookMs)
+		child.parkExit()
+		let came = child.next(unasked, ask: HostWait.within(leftMs), started: Clock.nowMs(), capped: false)
+		if came.contains(WakeSource.exit) 'ended'
+			exit = Option.some(child.exitTaken())
+		end 'ended' else if came.contains(WakeSource.lost) 'lost'
+			exit = Option.some(child.lossTaken())
+		end 'lost' else if came.contains(WakeSource.deadline) and request.captureGoal.isSome() and not endedAt.isSome() 'look'
+			// No report comes of a file that is damaged, so its program has no more to do.
+			if not grown(growth, file: request.file) then break 'running'
+			if growth.ended.isSome() 'over'
+				if growth.ended.clone().unwrap() == mxdbg.MxcpuStatus.completed then continue 'running'
+				if not failedAt.isSome() then failedAt = Option.some(Clock.nowMs())
+				if Clock.remainingMs(failedAt.clone().unwrap(), deadlineMs: failedEndMs) == 0 then break 'running'
+				continue 'running'
+			end 'over'
+			// A kill the system refuses leaves the program to a later look.
+			if growth.samples >= (request.captureGoal.clone().unwrap() as Count) and child.signalled(Signal.kill) then endedAt = request.captureGoal.clone()
+		end 'look'
+	end 'running'
+	return closedRun(child, exit: exit, endedAt: endedAt)
+end 'awaitedRun'
 
-	function countsOf(words HeldRegisterWords) returns project.CountList
-		var counts = project.CountList.create(0)
-		for w in words 'words'
-			counts.push(countOf(w))
-		end 'words'
-		return counts
-	end 'countsOf'
+// closedRun ends what is left of the program, whose exit was lost or did not come, and is its run.
+function closedRun(mutates child ProgramChild, consumes exit Option with ProgramExit, consumes endedAt Option with ProfileCaptureGoal) returns ProfiledRun
+	if not child.ended then child.finish()
+	forwardOutput(child.takeOutput())
+	return ProfiledRun.make(exit, endedAt: endedAt, billedNanos: child.billed.clone(), unended: child.unended.clone())
+end 'closedRun'
 
-	function countOption(word Option with RegisterWord) returns Option with Count
-		return match word 'word'
-			some(w) gives Option.some(countOf(w))
-			none gives Option.none
-		end 'word'
-	end 'countOption'
-#endif
+// grown counts what the file has gained since the last look, and is false of a file that no program of the layout writes. A file that is
+// not there yet, or that the system does not let be read now, has gained nothing.
+function grown(mutates growth mxdbg.MxcpuGrowth, file FilePath) returns bool
+	var reader = try File.openRead(file) otherwise return true
+	#if bootstrap(true)
+		// The seed's library reads a file from no place but the one it stands at.
+		_ = try reader.readBytes(growth.at as BytePos) otherwise ByteArray.create(0)
+		let bytes = try reader.readToEnd() otherwise ByteArray.create(0)
+	#else
+		let bytes = try reader.source.readAt(growth.at, most: i64.max as ReadCapacity) otherwise ByteArray.create(0)
+	#endif
+	try reader.source.close() otherwise ignore
+	try growth.add(bytes) otherwise return false
+	return true
+end 'grown'
+
+// forwardOutput writes a turn's lines in one write: a write a line would cost a flooding program's profile a system call for each.
+function forwardOutput(lines StringArray)
+	if lines.isEmpty() then return
+	printError("{lines.joined(separator: "\n")}\n")
+end 'forwardOutput'
+
+// endingOf joins the two halves of how a run ended: the end that the program wrote to its file, none where the file was cut off, and what the run
+// saw, none for a file that this command only reads. The file has no exit code, and a run cannot tell a whole file from a cut one.
+function endingOf(file Option with mxdbg.MxcpuEnd, run Option with ProfiledRun) returns ProfileEnding
+	var code = Option.none as Option with Count
+	if run.isSome() 'watched'
+		let seen = run.clone().unwrap()
+		if seen.endedAt.isSome() and not file.isSome() then return ProfileEnding.atCaptures(seen.endedAt.clone().unwrap())
+		if seen.exit.isSome() 'ended'
+			match seen.exit.clone().unwrap() 'exit'
+				exited(known) then code = Option.some(known)
+				lost(reason) then return ProfileEnding.lost(reason.clone())
+			end 'exit'
+		end 'ended' else if not file.isSome() 'runs'
+			return ProfileEnding.stillRunning
+		end 'runs'
+	end 'watched'
+	if not file.isSome() then return ProfileEnding.cutOff(code)
+	return match file.clone().unwrap().status 'status'
+		completed gives ProfileEnding.exited(code)
+		aborted gives ProfileEnding.aborted(code)
+	end 'status'
+end 'endingOf'

@@ -3,6 +3,8 @@
 // second end, which a failure of what the exit still does would make, leaves the first one's status. An end by a failure whose thread has the
 // spin word, or is the writer or the ticker of macOS, asks for nothing.
 //
+// A start or a stop that gives the lock back while the program's end waits for it leaves it to the end, so that no other gets between.
+//
 // The writer is a thread of the test's, which writes nothing.
 // with: runtime/cpuprofiles
 // with: runtime/frames
@@ -14,6 +16,7 @@
 // with: runtime/watches
 // unsupported-targets: x64-windows, wasm32-wasi
 // expect-scheduler: used
+//> the lock that is given back while the end waits: the end's
 //> an end on the profile's own threads: the writer is not asked
 //> an end with the spin word held: the writer is not asked
 //> the end of the profile: the writer is asked, status completed
@@ -37,6 +40,7 @@ function main() returns ExitCode
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt or testWatch)
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldAnyProfileSource)
 		stackStands()
+		testLockLeft(__Raw.cpuProfileAddress())
 		let profile = ringProfileBegun()
 		__Raw.storeWord(profile, offset: cpuProfileRunsOffset, value: set)
 		testEndAsThread(profile, offset: cpuProfileWriterOffset)
@@ -48,8 +52,7 @@ function main() returns ExitCode
 		_ = profileEndedAtExit(mxcpuStatusAborted)
 		unlockSamples(profile)
 		print("an end with the spin word held: the writer is {"asked" if testAsked(profile) else "not asked"}\n")
-		// That end has the lock for good, as its program ends, where this one goes on.
-		profileUnlock(profile)
+		testLockFreed(profile)
 		__Raw.storeRelease(__Raw.threadContext(), offset: contextProfileMarkOffset, value: __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset))
 		testEnd(profile)
 		_ = profileEndedAtExit(mxcpuStatusAborted)
@@ -59,6 +62,21 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Linux) or os(macOS)
+	function testLockLeft(profile Count)
+		profileLock(profile)
+		__Raw.storeRelease(profile, offset: cpuProfileEndLockOffset, value: endWaitsForLock)
+		profileUnlock(profile)
+		let left = __Raw.loadAcquire(profile, offset: cpuProfileEndLockOffset) == endHasLock and not mutexTryLock(profile, offset: cpuProfileMutexOffset)
+		print("the lock that is given back while the end waits: {"the end's" if left else "free"}\n")
+		testLockFreed(profile)
+	end 'testLockLeft'
+
+	// testLockFreed gives back the lock that an end has for good, as its program ends, where this one goes on.
+	function testLockFreed(profile Count)
+		__Raw.storeRelease(profile, offset: cpuProfileEndLockOffset, value: 0)
+		profileUnlock(profile)
+	end 'testLockFreed'
+
 	// testEndAsThread ends the profile on this thread while the profile has it for its writer or its ticker, by the word that names it.
 	function testEndAsThread(profile Count, offset Count)
 		let thread = __Raw.loadWord(profile, offset: offset)

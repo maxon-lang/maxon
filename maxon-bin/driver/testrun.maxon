@@ -1349,14 +1349,24 @@ end 'Observed'
 typealias ObservedList = Array with Observed
 
 // LaunchEnd is how a start of the executable of tests ended: the process ended, by its own exit or by a signal, its deadline
-// ended it, it could not start, with the reason, or it ran and its exit code was lost.
+// ended it, it could not start, with the reason, it ran and its exit code was lost, or its standard error was cut, which its records are on.
 union LaunchEnd
 	ran(status TerminationStatus)
 	// survivors is what a tree that the deadline's end did not wholly end adds to the report (survivorsNote).
 	outlived(survivors String)
 	unstarted(problem String)
 	lost
+	cut(cut OutputCut)
 end 'LaunchEnd'
+
+// launchEndOf is the end of a launch whose output was cut. Its standard output holds no record, so a cut of that alone cuts nothing.
+function launchEndOf(cut OutputCut) returns LaunchEnd
+	if cut.streams.contains(StdioStream.stderr) then return LaunchEnd.cut(OutputCut.make([StdioStream.stderr], status: cut.status.clone()))
+	return match cut.status 'status'
+		some(status) gives LaunchEnd.ran(status.clone())
+		none gives LaunchEnd.lost
+	end 'status'
+end 'launchEndOf'
 
 // Launch is what one start of the executable of tests gave: how it ended and its standard error. token is the one its command
 // line gave it, which the record of its end carries.
@@ -1382,16 +1392,31 @@ type Launch
 			outlived gives true
 			ran or
 			unstarted or
-			lost gives false
+			lost or
+			cut gives false
 		end 'ending'
 	end 'hitDeadline'
+
+	// untoldBy is why the records of the process are not all there, none where they are: it hit its deadline of timeoutMs, or it wrote
+	// more than the run keeps.
+	function untoldBy(timeoutMs Count) returns Option with String
+		if self.hitDeadline() then return Option.some("hit its deadline of {timeoutMs} ms{self.survivors()}")
+		return match ending 'ending'
+			cut(cut) gives Option.some(cut.deed())
+			ran or
+			outlived or
+			unstarted or
+			lost gives Option.none
+		end 'ending'
+	end 'untoldBy'
 
 	function neverStarted() returns bool
 		return match ending 'ending'
 			unstarted gives true
 			ran or
 			outlived or
-			lost gives false
+			lost or
+			cut gives false
 		end 'ending'
 	end 'neverStarted'
 
@@ -1402,6 +1427,7 @@ type Launch
 			ran or
 			outlived or
 			unstarted gives false
+			cut(cut) gives not cut.status.isSome()
 		end 'ending'
 	end 'lostExit'
 
@@ -1410,7 +1436,8 @@ type Launch
 			outlived(survivors) gives survivors.clone()
 			ran or
 			unstarted or
-			lost gives ""
+			lost or
+			cut gives ""
 		end 'ending'
 	end 'survivors'
 
@@ -1419,7 +1446,8 @@ type Launch
 		return match ending 'ending'
 			ran or
 			outlived or
-			lost gives walk.stray.joined(separator: "\n")
+			lost or
+			cut gives walk.stray.joined(separator: "\n")
 			unstarted(problem) gives problem.clone()
 		end 'ending'
 	end 'outsideTests'
@@ -1430,7 +1458,8 @@ type Launch
 			ran(status) gives endedItself(status, walk: walk) and target.shellExitCodeOf(status) as Count == backend.leakExitCode
 			outlived or
 			unstarted or
-			lost gives false
+			lost or
+			cut gives false
 		end 'ending'
 	end 'leaked'
 
@@ -1447,7 +1476,8 @@ type Launch
 			ran(status) gives Option.some(deathText(target.endWords(status), walk: walk)) if not endedItself(status, walk: walk) else Option.none
 			outlived or
 			unstarted or
-			lost gives Option.none
+			lost or
+			cut gives Option.none
 		end 'ending'
 	end 'deathReport'
 end 'Launch'
@@ -1635,6 +1665,7 @@ function runLaunch(plan LaunchPlan, directory String, select String, token Strin
 		unstarted(reason) gives Launch.unstarted(reason)
 		outlived(survivors, _, stderr) gives Launch.make(LaunchEnd.outlived(survivors), stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
 		lost(_, stderr) gives Launch.make(LaunchEnd.lost, stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
+		cut(cut, _, stderr, left) gives Launch.make(launchEndOf(cut), stderr: stderr, token: token.clone(), exitLeft: left)
 	end 'started'
 end 'runLaunch'
 
@@ -1914,10 +1945,11 @@ function executeShard(plan LaunchPlan, group TestGroup, indices Indices) returns
 	let reruns = AloneRuns.planned(plan.clone())
 	while remaining.count() > 0 'untilAnswered'
 		let launch = launchTests(plan, group: group, indices: remaining)
-		if launch.hitDeadline() 'deadline'
-			results.append(resultsPastTheDeadline(plan, group: group, remaining: remaining, launch: launch))
+		let untold = launch.untoldBy(plan.timeoutMs)
+		if untold.isSome() 'untold'
+			results.append(resultsOfUntold(plan, group: group, remaining: remaining, launch: launch, why: untold.unwrap()))
 			break 'untilAnswered'
-		end 'deadline'
+		end 'untold'
 		let judged = judgedLaunch(reruns, group: group, expected: remaining, launch: launch, walk: walkStream(launch))
 		results.append(judged.results.clone())
 		remaining = judged.unreached.clone()
@@ -1925,20 +1957,28 @@ function executeShard(plan LaunchPlan, group TestGroup, indices Indices) returns
 	return results
 end 'executeShard'
 
-// resultsPastTheDeadline are the results of the tests of a process that hit its deadline: the only one of it timed out, and more
-// are each run again alone, which it says, so a file that has outgrown the deadline passes at several times its length.
-function resultsPastTheDeadline(plan LaunchPlan, group TestGroup, remaining Indices, launch Launch) returns UnitResults
+// resultsOfUntold are the results of the tests of a process whose records are not all there, for the reason why: the only one of it takes
+// that as its result, and more are each run again alone, which it says, so a file that has outgrown the deadline or what is kept of its
+// output passes at several times its length.
+function resultsOfUntold(plan LaunchPlan, group TestGroup, remaining Indices, launch Launch, why String) returns UnitResults
 	var results = UnitResults.create(0)
 	if remaining.count() == 1 'alone'
-		results.push(timedOutResult(group, index: remaining.get(0), launch: launch))
+		let index = remaining.get(0)
+		results.push(match launch.ending 'ending'
+			cut(cut) gives cutResult(group, index: index, launch: launch, cut: cut)
+			outlived gives timedOutResult(group, index: index, launch: launch)
+			ran or
+			unstarted or
+			lost panic("test: a process whose records are all there is judged as one of which some are not")
+		end 'ending')
 		return results
 	end 'alone'
-	printError("{commandline.testCommandName}: {group.display}: the process of {remaining.count()} tests hit its deadline of {plan.timeoutMs} ms{launch.survivors()}, so each is run again in a process of its own\n")
+	printError("{commandline.testCommandName}: {group.display}: the process of {remaining.count()} tests {why}, so each is run again in a process of its own\n")
 	for index in remaining 'eachTest'
 		results.push(resultRunAlone(plan, group: group, index: index))
 	end 'eachTest'
 	return results
-end 'resultsPastTheDeadline'
+end 'resultsOfUntold'
 
 // resultRunAlone is the result of the test at index in a process of its own.
 function resultRunAlone(plan LaunchPlan, group TestGroup, index Count) returns UnitResult
@@ -1960,14 +2000,29 @@ function timedOutResult(group TestGroup, index Count, launch Launch) returns Uni
 		written.stderr = launch.stderr.sliceBytes(0, endPos: at).clone()
 		killed = "{killed}\n{trimSpace(launch.stderr.sliceBytes(at, endPos: launch.stderr.byteLength()))}"
 	end 'dumped'
-	let walk = walkStream(written)
-	var result = unitResultOf(group, index: index, outcome: UnitOutcome.timedOut, nanos: 0, output: walk.stray.joined(separator: "\n"))
-	for o in walk.observed 'observed'
-		if o.index == index then result = observedResult(group, observation: o, outcome: UnitOutcome.timedOut, stray: result.output)
-	end 'observed'
+	var result = untoldResult(group, index: index, launch: written, outcome: UnitOutcome.timedOut)
 	result.adds(killed)
 	return result
 end 'timedOutResult'
+
+// cutResult is the result of the one test of a process whose standard error was cut: the error that had failed it, and how what is kept
+// begins and ends. What the process wrote of its own end is lost, so its status is said.
+function cutResult(group TestGroup, index Count, launch Launch, cut OutputCut) returns UnitResult
+	var result = untoldResult(group, index: index, launch: launch, outcome: UnitOutcome.failed)
+	result.output = shownStream(result.output)
+	result.adds(cut.report(testReportSubject))
+	return result
+end 'cutResult'
+
+// untoldResult is the outcome with what the records that are there say of the test, and what it wrote.
+function untoldResult(group TestGroup, index Count, launch Launch, outcome UnitOutcome) returns UnitResult
+	let walk = walkStream(launch)
+	let stray = walk.stray.joined(separator: "\n")
+	for observation in walk.observed 'observed'
+		if observation.index == index then return observedResult(group, observation: observation, outcome: outcome, stray: stray)
+	end 'observed'
+	return unitResultOf(group, index: index, outcome: outcome, nanos: 0, output: stray)
+end 'untoldResult'
 
 // Shard is the tests of one launch: the index of their file among the groups and their indices in the run.
 type Shard

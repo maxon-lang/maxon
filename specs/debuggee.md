@@ -507,7 +507,7 @@ function main() returns ExitCode
 	let tracer = try MxSubprocess.run(Executable.path(me), arguments: ["tracer"], deadline: childRunDeadlineMs) otherwise return 4
 	let said = tracer.stdout.split("\n")
 	let pid = try said.get(0) otherwise return 5
-	print("stderr is the one line {tracer.stderr == "sampler: thread {pid} of process {pid} could not be detached, which only the OS thread that seized it can do, so the process was killed rather than left stopped\n"}\n")
+	print("stderr is the one line {tracer.stderr == "debugger: thread {pid} of process {pid} could not be detached, which only the OS thread that seized it can do, so the process was killed rather than left stopped\n"}\n")
 	print("{try said.get(1) otherwise return 6}\n")
 	return 0
 end 'main'

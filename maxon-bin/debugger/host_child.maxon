@@ -39,31 +39,26 @@ type ChildPump implements OutputPump
 	end 'handOut'
 end 'ChildPump'
 
-// gathered queues the program's output for one turn, up to the deadline where one is given: the lines an earlier turn left, then those
-// of a look at the pipe, and of another while a look brings lines and the turn has gathered less than gatheredOutputBytes, as lldb-dap
-// reads its program's output until a read gives none. So the lines of a program that writes faster than they are read are one piece to a
-// front end and not one for each read, the lines of a slow one wait for nothing, and a flood does not hold the debugger.
-function gathered(mutates pump P, mutates output OutputSink, deadlineNanos Option with Count) uses P where P implements OutputPump
-	if not handedOut(pump, output: output, deadlineNanos: deadlineNanos) then return
+// gathered queues the program's output for one turn: the lines an earlier turn left, then those of a look at the pipe, and of another while a
+// look brings lines and the turn has gathered less than gatheredOutputBytes, as lldb-dap reads its program's output until a read gives none.
+// So the lines of a program that writes faster than they are read are one piece to a front end and not one for each read, the lines of a slow
+// one wait for nothing, and a flood does not hold the debugger.
+function gathered(mutates pump P, mutates output OutputSink) uses P where P implements OutputPump
+	handOutAll(pump, output: output)
 	let before = output.queuedBytes
 	while minus(output.queuedBytes, by: before) < gatheredOutputBytes 'looks'
 		let had = output.queuedBytes
 		pump.look()
-		if not handedOut(pump, output: output, deadlineNanos: deadlineNanos) or output.queuedBytes == had then return
+		handOutAll(pump, output: output)
+		if output.queuedBytes == had then return
 	end 'looks'
 end 'gathered'
 
-// handedOut queues the lines that the pump's looks took, and says whether it came to their end before the deadline.
-function handedOut(mutates pump P, mutates output OutputSink, deadlineNanos Option with Count) uses P returns bool where P implements OutputPump
+function handOutAll(mutates pump P, mutates output OutputSink) uses P where P implements OutputPump
 	while pump.handOut(output) 'lines'
-		let passed = match deadlineNanos 'deadline'
-			some(nanos) gives (Clock.nowNanos() as Count) >= nanos
-			none gives false
-		end 'deadline'
-		if passed then return false
+		continue 'lines'
 	end 'lines'
-	return true
-end 'handedOut'
+end 'handOutAll'
 
 typealias TraceCell = Cell with TraceRing
 
@@ -197,34 +192,24 @@ type ProgramChild
 
 	// takeOutput is what the program had written by the call that no take has given. A stop's front end takes it before it says the
 	// stop, and what a stopped program wrote is in its pipe, so the program's lines come before the stop that followed them.
-	function takeOutput(mutates self) returns StringArray
-		return self.takenBefore(Option.none)
-	end 'takeOutput'
-
-	// takeOutputBefore is takeOutput, which stops at the deadline and leaves the rest to the next take.
-	function takeOutputBefore(mutates self, deadlineNanos Count) returns StringArray
-		return self.takenBefore(Option.some(deadlineNanos))
-	end 'takeOutputBefore'
-
 	// The queue's cap holds nothing back here: the take empties the queue, and a stop would come before what a full one left.
-	function takenBefore(mutates self, deadlineNanos Option with Count) returns StringArray
-		self.pumpOutput(false, deadlineNanos: deadlineNanos)
+	function takeOutput(mutates self) returns StringArray
+		self.pumpOutput(false)
 		output.queuedBytes = 0
 		return exchange(output.lines, value: StringArray.create(0))
-	end 'takenBefore'
+	end 'takeOutput'
 
 	function outputFailure() returns Option with String
 		return output.brokenBy.clone()
 	end 'outputFailure'
 
-	// pumpOutput queues what the program has written, without a wait for more: nothing where capped and the queue is at its cap, and up
-	// to the deadline where one is given, which leaves the lines past it to the next turn (gathered). It keeps what a traced one wrote to
-	// its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the newest events of a
-	// full one.
-	function pumpOutput(mutates self, capped bool, deadlineNanos Option with Count)
+	// pumpOutput queues what the program has written, without a wait for more: nothing where capped and the queue is at its cap. It keeps what
+	// a traced one wrote to its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the newest
+	// events of a full one.
+	function pumpOutput(mutates self, capped bool)
 		self.drainStream()
 		if child.released or (capped and output.isFull()) then return
-		gathered(pump, output: output, deadlineNanos: deadlineNanos)
+		gathered(pump, output: output)
 	end 'pumpOutput'
 
 	function drainStream(mutates self)
@@ -249,7 +234,7 @@ type ProgramChild
 		ended = true
 		waits.giveUpProgram()
 		self.endTree()
-		self.pumpOutput(false, deadlineNanos: Option.none)
+		self.pumpOutput(false)
 		self.letGo()
 	end 'finish'
 
@@ -326,7 +311,7 @@ type ProgramChild
 
 	// settled is what the sources that came make of a wait that has no event of the program's to report, none where it goes on.
 	function settled(mutates self, came WakeSources, line ClientLine, ask HostWait) returns Option with HostEvent
-		if came.contains(WakeSource.output) or came.contains(WakeSource.ring) then self.pumpOutput(true, deadlineNanos: Option.none)
+		if came.contains(WakeSource.output) or came.contains(WakeSource.ring) then self.pumpOutput(true)
 		if came.contains(WakeSource.exit) then return Option.some(self.exitTaken().event())
 		if came.contains(WakeSource.lost) then return Option.some(self.lossTaken().event())
 		if self.isWoken(line, ask: ask) then return Option.some(HostEvent.woken)
@@ -400,18 +385,6 @@ type ProgramChild
 		end 'exit'
 	end 'exitedBy'
 
-	// endPolled is exitPolled for a caller that paces its own waits, which hears the program's end and the loss of its exit too, as a
-	// host's wait does: a stopped helper gives a look neither a status nor a loss.
-	function endPolled(mutates self) returns Option with ProgramExit
-		self.parkLoss()
-		self.parkExit()
-		var unasked = ClientLine.unasked()
-		let came = self.waits.looked(unasked)
-		if came.contains(WakeSource.exit) then return Option.some(self.exitTaken())
-		if came.contains(WakeSource.lost) then return Option.some(self.lossTaken())
-		return self.exitPolled()
-	end 'endPolled'
-
 	// exitPolled is the program's exit once it has ended, finished, and none while it runs.
 	function exitPolled(mutates self) returns Option with ProgramExit
 		return match child.pollExit() 'poll'
@@ -458,7 +431,7 @@ type ProgramChild
 		let ask = HostWait.within(boundMs)
 		var unasked = ClientLine.unasked()
 		while true 'waiting'
-			self.pumpOutput(false, deadlineNanos: Option.none)
+			self.pumpOutput(false)
 			self.parkExit()
 			let came = self.next(unasked, ask: ask, started: started, capped: false)
 			if came.contains(WakeSource.exit) then return Option.some(self.exitTaken())

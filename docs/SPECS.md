@@ -312,7 +312,7 @@ Prose blocks, a bare ` ``` ` fence or ` ```text `, are skipped whole wherever th
 a marker or fence quoted inside one reads as prose.
 
 On `arm64-macos`, every image the harness builds carries the `get-task-allow` entitlement in its signature,
-which macOS requires of a process before another may take its task port, so a case may sample its own
+which macOS requires of a process before another may take its task port, so a case may debug its own
 child. No marker asks for it.
 
 The harness reads a spec strictly. A claim a spec file makes is honoured or refused, and each refusal is a

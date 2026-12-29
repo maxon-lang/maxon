@@ -4,7 +4,7 @@
 // every trace in the process. It holds a record for each traced thread, with the thread's report that nobody has read yet, and the list
 // of the green threads that wait for one (traceAwaited). A report of a thread that no trace of this process has named is kept until a wait
 // names the thread or its process: the kernel traces what a traced thread starts, a thread or a process, from its birth, and may report it
-// before its maker's event. The sampler asks the kernel for the state of a thread that it holds and reads no report: a stop of one
+// before its maker's event. A held table (runtime/profile.maxon) asks the kernel for the state of a thread that it holds and reads no report: a stop of one
 // answers only a wait that names the thread, and an end is dropped.
 //
 // THE TAKER. While somebody waits, one green thread, the taker, takes the reports as they come. It waits for none of them in the kernel:
@@ -81,7 +81,7 @@
 	let traceNextOffset = 0 as Count
 
 	// A traced thread: its id; its process, or 0 while no trace has named the process; the status of its last report; the number of that
-	// report while nobody has read it, or traceRead; whether the sampler holds the thread; whether the thread stands at the stop that
+	// report while nobody has read it, or traceRead; whether a held table holds the thread; whether the thread stands at the stop that
 	// it last reported; the OS thread that traces it, or traceTracerHidden; and, where it reported again since a stop that was read and that
 	// nobody resumed it from, which a kill alone brings about, or an end at the exit lets it go from its last stop (traceExitsGathered), the
 	// OS thread that traced it at that stop (traceMovedOn).
@@ -318,7 +318,7 @@
 	// report at a time. A thread that has no record is one that a traced thread started; its process and tracer are asked for first, since no id names the
 	// thread once its end is taken, and an end that nobody claimed of a thread that had the id before is over. An end that the closed trace
 	// of its process would have read is dropped, as a held thread's is. The look is counted, and as an empty one where the report has gone
-	// since, to another look or a wait of the sampler's.
+	// since, to another look or a wait of a held table's.
 	function traceTakenIn(hub Count, tid Count) returns bool
 		let known = traceThreadOf(hub, tid: tid, ended: false)
 		let follower = traceFollower(hub, tid: tid) if known == noTraceThread else 0
@@ -529,8 +529,8 @@
 	end 'traceAwaited'
 
 	// traceLooked takes every report that the kernel has now, and waits for none. It may be made by any thread and beside the taker, since
-	// each report it takes is kept for the trace that it is of. Where the sampler alone holds threads it takes nothing: an end taken here
-	// would have the thread's process collected while the sampler still holds it.
+	// each report it takes is kept for the trace that it is of. Where held tables alone hold threads it takes nothing: an end taken here
+	// would have the thread's process collected while a table still holds it.
 	function traceLooked(hub Count)
 		lock(hub, offset: traceLockOffset)
 		let traces = traceTraces(hub)
@@ -643,17 +643,11 @@
 	// no report of it finds none, and takes the place of what the hub kept of an id that was another's before. The kernel is asked without
 	// the hub's lock: a seize can wait for an execve of the process, which waits for the ends of its other threads to be taken.
 	//
-	// With held the thread is the sampler's from its record on (traceHeld), and never a trace's: a wait for the run that took it for a trace's
-	// would start the taker, and a taker that comes to the kernel once the thread has ended takes the end that the sampler holds back. No wait
-	// for a run has a report of such a thread to look for, so none is woken.
-	//
 	// What the taker's watch needs of the system is made first (interruptsReady): a refusal is the seize's to answer, since no wait has one
 	// to give.
-	function traceSeized(tid Count, options Count, held bool) returns Count
-		if not held 'watched'
-			let ready = interruptsReady()
-			if failed(ready) then return ready
-		end 'watched'
+	function traceSeized(tid Count, options Count) returns Count
+		let ready = interruptsReady()
+		if failed(ready) then return ready
 		let hub = traceHubMade()
 		lock(hub, offset: traceLockOffset)
 		let traced = traceesLeft(linuxIdPid, id: tid)
@@ -661,9 +655,8 @@
 			let leads = traceIsThreadOf(tid, tid: tid)
 			if leads then traceProcessForgotten(hub, process: tid, which: TraceForgets.all)
 			traceThreadsForgotten(hub, id: tid, which: TraceForgets.ofThread)
-			if leads and not held then _ = traceProcessNew(hub, process: tid)
-			let record = traceThreadNew(hub, tid: tid, process: 0 if held else traceFollower(hub, tid: tid), tracer: __Raw.syscall0(linuxSysGettid))
-			if held then __Raw.storeWord(record, offset: traceThreadHeldOffset, value: set)
+			if leads then _ = traceProcessNew(hub, process: tid)
+			_ = traceThreadNew(hub, tid: tid, process: traceFollower(hub, tid: tid), tracer: __Raw.syscall0(linuxSysGettid))
 		end 'fresh'
 		unlock(hub, offset: traceLockOffset)
 		let seized = __Raw.syscall4(linuxSysPtrace, arg1: linuxPtraceSeize, arg2: tid, arg3: 0, arg4: options)
@@ -673,7 +666,7 @@
 			traceThreadsForgotten(hub, id: tid, which: TraceForgets.ofThread)
 			unlock(hub, offset: traceLockOffset)
 		end 'refused'
-		if not failed(seized) and not traced and not held then runWaitsTraced(tid)
+		if not failed(seized) and not traced then runWaitsTraced(tid)
 		return seized
 	end 'traceSeized'
 
@@ -681,7 +674,7 @@
 	// the thread's record: a stop that nobody has read is over once the thread runs, as it is in the kernel, and the next one may be
 	// taken in the moment the thread runs. The detach of the last thread of a process that can be detached is the end of its trace: a
 	// first thread that has left alone, which the kernel neither detaches nor collects before the process ends, is the event queue's
-	// from then on (eventTraceeOrphan), as the sampler's is (heldLeaderHandedOn). A resume of a thread that a kill has taken from its stop
+	// from then on (eventTraceeOrphan), as a held table's is (heldLeaderHandedOn). A resume of a thread that a kill has taken from its stop
 	// succeeds (traceMovedOn, traceKilledAtStop); a detach of one that stands at no other stop fails, since the thread stays traced until
 	// its end is taken. With unread the request is for the stop that the thread stands at now, whether anybody has read it or not.
 	function traceLetGo(hub Count, request Count, tid Count, address Count, data Count, unread bool) returns Count
@@ -798,9 +791,9 @@
 		unlock(hub, offset: traceLockOffset)
 	end 'traceClosed'
 
-	// traceHeld marks a thread that the sampler takes over from a trace, whose reports are no trace's from then on, and traceHeldGone ends the
-	// mark once the sampler has let the thread go, or found that it has gone. A thread that the sampler seizes itself has the mark from
-	// before its seize (traceSeized): a wait that found it a trace's before the mark may still take its end.
+	// traceHeld marks a thread that a held table takes over from a trace, whose reports are no trace's from then on, and traceHeldGone ends
+	// the mark once the table has let the thread go, or found that it has gone. A wait that found the thread a trace's before the mark may
+	// still take its end.
 	function traceHeld(tid Count)
 		let hub = traceHubMade()
 		lock(hub, offset: traceLockOffset)

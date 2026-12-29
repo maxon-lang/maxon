@@ -206,6 +206,20 @@ test 'a process that is killed after every test has passed fails the last of the
 	if report.contains(outlived) or report.contains("stand-in cannot") then panic("testrun: the stand-in was not killed:\n{report}")
 end 'a process that is killed after every test has passed fails the last of them, and says how the process ended'
 
+// The process of both tests writes more than the run keeps of its standard error, and the process of neither does.
+test 'tests that pass and write more together than is kept of a process s output each pass'
+	let report = textReport(standInWriting([0, 1], mebibytes: 9))
+	if not report.contains("  ✓ a ledger\n  ✓ a journal\n") then panic("testrun: the report of two tests that write much is\n{shownStream(report)}")
+end 'tests that pass and write more together than is kept of a process s output each pass'
+
+test 'a test that writes more than is kept of its process s output fails, which says so and shows how the output begins and ends'
+	let report = textReport(standInWriting([0], mebibytes: 17))
+	for part in ["  ✗ a ledger", "FAIL  a.maxtest > a ledger\n  {muchLine}\n", "\n  ...\n", "  the test's process wrote 16777216 bytes or more to standard error, which is all that is kept of a stream, so the test's result is not known (the process exited with 0); write less to standard error in the test\n", " 0 pass\n 1 fail\n"] 'parts'
+		if not report.contains(part) then panic("testrun: the report of a test that writes too much is\n{shownStream(report)}\nand not of\n{part}")
+	end 'parts'
+	if report.byteLength() > shownReportBytes then panic("testrun: the report of a test that writes too much has {report.byteLength()} bytes")
+end 'a test that writes more than is kept of its process s output fails, which says so and shows how the output begins and ends'
+
 test 'the end of what a test left running panics with the text of the error that kept it from finishing'
 	var group = TestGroup.make("/projects/tested/a.maxon", runner: "runA")
 	group.tests.push(DiscoveredTest.make("a ledger", line: 1, index: 7))
@@ -409,6 +423,26 @@ function standInRun(indices Indices, ending String) returns UnitResultFiles
 	end 'each'
 	return standInRunning(indices, body: "{readsToken()}\tprintError(\"{asSourceText(records)}\")\n{ending}")
 end 'standInRun'
+
+// muchLine has 34 bytes with its line break.
+let muchLine = "a line of a test that writes much"
+
+let muchLinesPerMebibyte = 30840 as Count
+
+// shownReportBytes is more than a report has of a test whose output is shown by its beginning and its end.
+let shownReportBytes = 10000 as Count
+
+// standInWriting is standInRunning of a stand-in whose tests each pass and write about so many mebibytes.
+function standInWriting(indices Indices, mebibytes Count) returns UnitResultFiles
+	var tests = ""
+	for index in indices 'each'
+		let records = asSourceText(testRecords(index, output: "\{written\}", token: "\{token\}"))
+		tests = "{tests}\tif selection.contains(\"{testSelectBracket}{index}{testSelectBracket}\") then printError(\"{records}\")\n"
+	end 'each'
+	let lines = try mebibytes * muchLinesPerMebibyte otherwise panic("testrun: more lines than a stand-in writes")
+	let written = "\tlet written = \"\{StringArray.filled({lines}, value: \"{muchLine}\").joined(\"\\n\")\}\\n\"\n"
+	return standInRunning(indices, body: "{readsToken()}\tlet selection = try CommandLine.getOptionValue(\"{testSelectOption}\") otherwise panic(\"no selection\")\n{written}{tests}\tprintError(\"{asSourceText(endRecordOf("\{token\}"))}\")\n\treturn 0\n")
+end 'standInWriting'
 
 function oneFile(consumes results UnitResults) returns UnitResultFiles
 	var files = UnitResultFiles.create(0)

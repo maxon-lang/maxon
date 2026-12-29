@@ -1,7 +1,7 @@
 ---
 feature: raw-resource-release-is-a-write
 status: experimental
-keywords: [SharedSegment, DebugPort, SampleTimer, close, release, raw memory, drop, E3900]
+keywords: [SharedSegment, DebugPort, close, release, raw memory, drop, E3900]
 category: memory
 ---
 
@@ -9,13 +9,13 @@ category: memory
 
 ## Documentation
 
-A `SharedSegment`, a `DebugPort`, a `ProcessTrace`, a `SampleTimer` and a `MachinePin` own an operating-system resource: a
-mapping, a window of scratch pages, a timer's state of being open, a green thread's binding to its machine.
+A `SharedSegment`, a `DebugPort`, a `ProcessTrace` and a `MachinePin` own an operating-system resource: a
+mapping, a window of scratch pages, a green thread's binding to its machine.
 
 - A `SharedSegment` has no `close()`: its drop unmaps the view, closes the handle and, for the segment that published
   the name, withdraws it. Its owner releases it by ending its scope, or sooner by passing it to a function that
   consumes it. A function handed a segment only borrows it, so it cannot release it (E3900).
-- A `DebugPort`, a `ProcessTrace` and a `SampleTimer` are closed by `close()`, which declares `mutates self`: it
+- A `DebugPort` and a `ProcessTrace` are closed by `close()`, which declares `mutates self`: it
   changes what the value stands for without storing into a field, so it takes a `var`.
 - A `MachinePin` is released by `release()`, which consumes the pin.
 
@@ -117,23 +117,6 @@ end 'main'
 ```
 ```stdout
 false
-```
-
-<!-- test: a-let-sample-timer-is-closed -->
-<!-- unsupported-targets: wasm32-wasi -->
-wasm32-wasi has no sampler: the library declares no `SampleTimer` there.
-
-A `SampleTimer`'s `close()` writes it (`mutates self`: it marks the timer closed), so the timer is a `var`.
-
-```maxon
-function main() returns ExitCode
-	var timer = SampleTimer.create(1000000)
-	timer.close()
-	return 0
-end 'main'
-```
-```exitcode
-0
 ```
 
 <!-- test: a-var-process-trace-is-closed-by-its-owner -->

@@ -1,0 +1,55 @@
+// A program comes to its end while a green thread of its own starts and stops CPU profiles one after the other, with nothing that holds either. The end
+// begins once the first start has given it the code that ends a profile. It waits for the start or the stop that has the profile's lock, at whichever
+// step that is, and is left the lock, or finds that the stop's writer has ended the file. So every file that was made has its end.
+// unsupported-targets: wasm32-wasi
+// model-harness: processors 1 2 3, steps 184195, judges waited
+//> files of profiles with no end: 0
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+
+let testRounds = 2 as Count
+
+// For a hang alone: a search's clock jumps.
+let testLooksNanos = 3600000000000 as Count
+
+function main() returns ExitCode
+	let begun = keep(wordBytes)
+	__Raw.storeWord(begun, offset: 0, value: 0)
+	let profiles = greenSpawn(__Raw.codeAddress("testProfiles"))
+	greenSetArgument(profiles, index: 0, value: begun)
+	greenReady(profiles)
+	let profile = __Raw.cpuProfileAddress()
+	if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileEndCodeOffset), was: 0), withinNanos: testLooksNanos) then panic("no start came")
+	takeExitClaim(__Raw.threadContext())
+	if __Raw.loadAcquire(profile, offset: cpuProfileMutexOffset) != 0 then writeText(standardError(), text: "judged waited\n")
+	_ = profileEndedAtExit(mxcpuStatusCompleted)
+	var unended = 0 as Count
+	for round in 0 upto __Raw.loadAcquire(begun, offset: 0) 'files'
+		let path = testPath(round)
+		if not osExists(path) then continue 'files'
+		var samples as Count
+		if profileEnd(path, samples: samples) != "completed" then unended = __Raw.wrappingAdd(unended, right: 1)
+	end 'files'
+	print("files of profiles with no end: {unended}\n")
+	// The green thread may be parked for good, which main's own return would tell of.
+	exitProgram(0, ending: ProgramEnd.returned)
+	return 1
+end 'main'
+
+function testPath(round Count) returns String
+	return "round{round}.mxcpu"
+end 'testPath'
+
+function testProfiles(g Count) returns Count
+	let begun = greenArgument(g, index: 0)
+	for round in 0 upto testRounds 'rounds'
+		__Raw.storeRelease(begun, offset: 0, value: __Raw.wrappingAdd(round, right: 1))
+		cpuProfileBegun(testPath(round))
+		var osError as Count
+		if stopCpuProfile(osError) != CpuProfileStop.completed then panic("a profile did not end whole: errno {osError}")
+	end 'rounds'
+	return 0
+end 'testProfiles'

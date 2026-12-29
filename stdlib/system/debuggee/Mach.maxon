@@ -8,7 +8,7 @@
 	// of this module's pages; on a system that has no Mach each panics.
 	/// Why `MachTask.attach` or `claimExceptions` failed.
 	public enum MachError implements Error
-		/// The system refused the task, as `notAttachable()` words it.
+		/// The system refused the task, as `notAttachable()` words it, or the process is the caller's own.
 		notAttachable
 		/// No pages for the scratch region or the table of holds could be reserved.
 		noScratch
@@ -285,10 +285,13 @@
 	end 'machArrival'
 
 	// machTaskPortOf is the task of the process, a send right the caller holds, through the word of scratch at `at`; none
-	// where the system refuses it.
-	export function machTaskPortOf(processId DebuggeeProcessId, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterWord
+	// where the system refuses it, and for the caller's own process, whose task the system gives: a hold of that one stops the
+	// caller before it can let it go. The system reads the low half of the word alone, so a wider one could name the caller too.
+	function machTaskPortOf(processId DebuggeeProcessId, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterWord
+		let pid = try processId as Pid otherwise return core.Option.none
+		if pid == Process.id() then return core.Option.none
 		scratch.setWord(at, value: 0)
-		let status = __Builtins.profileMachTaskForPid(__Builtins.profileMachSelfTask(), try processId as RegisterWord otherwise panic("out of range"), scratch.addressOf(at))
+		let status = __Builtins.profileMachTaskForPid(__Builtins.profileMachSelfTask(), pid as RegisterWord, scratch.addressOf(at))
 		let port = scratch.word(at) and MachLowHalfMask
 		if status != MachSuccess or port == 0 then return core.Option.none
 		return core.Option.some(port)
@@ -296,7 +299,7 @@
 
 	// machThreadPortsOf lists the threads of the task through the words of scratch at `at` and countAt: their ports, each a send right
 	// the caller holds, with the kernel's list of them given back. A task that cannot be listed has none.
-	export function machThreadPortsOf(task RegisterWord, scratch ScratchPages, at ScratchOffset, countAt ScratchOffset) returns MachRegisterWords
+	function machThreadPortsOf(task RegisterWord, scratch ScratchPages, at ScratchOffset, countAt ScratchOffset) returns MachRegisterWords
 		var ports = RegisterWordArray.create(0)
 		scratch.setWord(at, value: 0)
 		scratch.setWord(countAt, value: 0)
@@ -313,7 +316,7 @@
 
 	// machIdentityOf is what THREAD_IDENTIFIER_INFO says of the thread, through a word of scratch at countAt and six at
 	// infoAt; none for a thread that has ended.
-	export function machIdentityOf(port RegisterWord, scratch ScratchPages, countAt ScratchOffset, infoAt ScratchOffset) returns core.Option with MachThreadIdentity
+	function machIdentityOf(port RegisterWord, scratch ScratchPages, countAt ScratchOffset, infoAt ScratchOffset) returns core.Option with MachThreadIdentity
 		scratch.setWord(countAt, value: MachThreadIdentifierInfoWords)
 		if __Builtins.profileMachThreadInfo(port, MachThreadIdentifierInfo, scratch.addressOf(infoAt), scratch.addressOf(countAt)) != MachSuccess then return core.Option.none
 		let threadId = try scratch.word(infoAt) as DebuggeeThreadId otherwise panic("out of range")
@@ -322,7 +325,7 @@
 	end 'machIdentityOf'
 
 	// machHeld makes `hold` on a thread, or on every thread of a task: suspensions count, and each needs its resume. False
-	// where the thread or the task has ended. A hold of the debugger's or the sampler's is made through its
+	// where the thread or the task has ended. A hold of the debugger's is made through its
 	// __ManagedHeldThreads, which lets it go at the latest at its drop.
 	function machHeld(port RegisterWord, hold MachHold) returns bool
 		return __Builtins.debugMachHold(port, hold.number()) == MachSuccess
@@ -330,7 +333,7 @@
 
 	// machStateOf is the thread's registers of a flavor, as words, through a word of scratch at countAt and the flavor's words at
 	// stateAt; `unreadable` where the thread has ended.
-	export function machStateOf(port RegisterWord, flavor MachStateFlavor, scratch ScratchPages, countAt ScratchOffset, stateAt ScratchOffset) returns MachRegisterWords throws DebuggeeError
+	function machStateOf(port RegisterWord, flavor MachStateFlavor, scratch ScratchPages, countAt ScratchOffset, stateAt ScratchOffset) returns MachRegisterWords throws DebuggeeError
 		let words = flavorWords(flavor)
 		scratch.setWord(countAt, value: words * 2)
 		if __Builtins.debugMachThreadGetState(port, flavorNumber(flavor), scratch.addressOf(stateAt), scratch.addressOf(countAt)) != MachSuccess then throw DebuggeeError.unreadable
@@ -351,7 +354,8 @@
 		var claim as MachOptionalClaim
 		var heldTable as __ManagedHeldThreads
 
-		/// Take the task of the process. A child started traced is suspended at its first instruction until `resume`.
+		/// Take the task of another process: a program is refused its own, whose hold it could not let go (`notAttachable`). A
+		/// child started traced is suspended at its first instruction until `resume`.
 		public static function attach(processId DebuggeeProcessId) returns MachTask throws MachError
 			var scratch = ScratchPages.reserve(MachScratchBytes)
 			var held = __ManagedHeldThreads.open(try processId as RegisterWord otherwise panic("a process id is a word"), pin: HeldTableUnpinned)

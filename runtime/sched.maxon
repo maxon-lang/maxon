@@ -2380,7 +2380,6 @@ function semasleep(block Count)
 	#if os(macOS)
 		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
 		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
-		if holdStands(testHoldSemaMutex) then semaMutexHold()
 		while not takeSemaCount(block) 'sleep'
 			let context = __Raw.threadContext()
 			markAsleep(context)
@@ -2445,6 +2444,12 @@ function notewakeup(record Count, offset Count)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'notewakeup'
+
+// noteIsWoken is whether a note has been woken, for a thread that does not sleep on it. On Windows and macOS the key is not 0 while another sleeps
+// there: it holds the sleeper.
+function noteIsWoken(record Count, offset Count) returns bool
+	return __Raw.loadAcquire(record, offset: offset) == noteWoken
+end 'noteIsWoken'
 
 // notesleep is Go's notesleep, on the running thread.
 function notesleep(record Count, offset Count)
@@ -2604,17 +2609,6 @@ end 'shortWaitsHeld'
 #endif
 
 #if os(macOS)
-	// semaMutexHoldNanos outlasts several ticks of the fastest profile.
-	let semaMutexHoldNanos = 2000000 as Count
-
-	// semaMutexHold reads the clock by no word of the thread's: a growth of a stack may sleep here for a lock.
-	function semaMutexHold()
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: semaMutexHoldNanos)
-		while leftUntil(deadline, now: monotonicNanos()) != 0 'held'
-			procyield(mutexActiveSpinSize)
-		end 'held'
-	end 'semaMutexHold'
-
 	// semasleepFor is Go's os_darwin.go semasleep with a timeout, which says whether it took the count: under the block's mutex, the
 	// count taken where there is one, else pthread_cond_timedwait_relative_np for what is left of the time, through the timespec of
 	// the thread's block, until its deadline (timeLeft).
@@ -2814,9 +2808,6 @@ function makeScheduler(mainContext Count) returns Count
 		#endif
 		scheduleHoldAtStart(scheduler)
 		if switchedOn(connectHoldVariable) then testHoldsChange(scheduler, clear: 0, add: testHoldConnect)
-		#if os(macOS)
-			if switchedOn(semaMutexHoldVariable) then testHoldsChange(scheduler, clear: 0, add: testHoldSemaMutex)
-		#endif
 		startMonitor(scheduler)
 		#if os(Linux) or os(macOS)
 			initDump(mainContext)

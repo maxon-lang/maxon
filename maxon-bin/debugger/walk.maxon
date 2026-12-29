@@ -61,19 +61,18 @@ union ContextRoute
 
 	// contextAt is the context of a thread of the program whose image is at imageBase, by the thread's base, 0 for a thread that
 	// has no base or no context yet.
-	function contextAt(memory M, base Option with Count, imageBase Count, cachedKey Option with Count = Option.none) uses M returns Count where M implements ProgramMemory
+	function contextAt(memory M, base Option with Count, imageBase Count) uses M returns Count where M implements ProgramMemory
 		if not base.isSome() then return 0
 		let at = base.clone().unwrap()
 		return match self 'route'
-			tebSlot(keyOffset) gives memory.knownWord(plus(at, by: plus(target.tebTlsSlotsOffset, by: self.keyWord(memory, imageBase: imageBase, keyOffset: keyOffset, cachedKey: cachedKey))))
-			tsdSlot(keyOffset) gives memory.knownWord(plus(at, by: scaled(self.keyWord(memory, imageBase: imageBase, keyOffset: keyOffset, cachedKey: cachedKey), by: tsdSlotBytes)))
+			tebSlot(keyOffset) gives memory.knownWord(plus(at, by: plus(target.tebTlsSlotsOffset, by: self.keyWord(memory, imageBase: imageBase, keyOffset: keyOffset))))
+			tsdSlot(keyOffset) gives memory.knownWord(plus(at, by: scaled(self.keyWord(memory, imageBase: imageBase, keyOffset: keyOffset), by: tsdSlotBytes)))
 			baseSlot gives memory.knownWord(at)
 			base gives at
 		end 'route'
 	end 'contextAt'
 
-	function keyWord(memory M, imageBase Count, keyOffset Count, cachedKey Option with Count) uses M returns Count where M implements ProgramMemory
-		if cachedKey.isSome() then return cachedKey.clone().unwrap()
+	function keyWord(memory M, imageBase Count, keyOffset Count) uses M returns Count where M implements ProgramMemory
 		return memory.knownWord(plus(imageBase, by: keyOffset))
 	end 'keyWord'
 end 'ContextRoute'
@@ -286,7 +285,7 @@ end 'PhysicalFrame'
 
 export typealias PhysicalFrames = Array with PhysicalFrame
 
-// mostFrames is how many frames of a stack a profiler's sample holds, and a list of a debugger's that nobody asked for more of.
+// mostFrames is how many frames of a stack a list that nobody asked for more of holds.
 export let mostFrames = 100 as Count
 
 // mostDescents is how many frames of a walk may lie no higher than the one before them, as where it goes on to another stack. A call's
@@ -425,9 +424,6 @@ type FrameWalk
 	var switched as Option with SwitchedStack
 	var stub as Option with ReturnStub
 	var stacks as Option with StackRecords
-	var signalStackOffset as Count
-	var signalStackBytes as Count
-	var cachedTlsKey as Option with Count
 
 	// textRvaOf is where the sidecar places the image's code from its base, at the base where it places none.
 	static function textRvaOf(reader mxdbg.MxdbgReader) returns Count
@@ -440,19 +436,7 @@ type FrameWalk
 	static function of(reader mxdbg.MxdbgReader, imageBase Count, textRva Count) returns FrameWalk
 		let target = programTarget(reader)
 		let textBase = plus(imageBase, by: textRva)
-		var sigOffset = 0 as Count
-		var sigBytes = 0 as Count
-		if target.system != ast.TargetSystem.windows 'sigStack'
-			sigOffset = match consumes reader.figureCountNamed(mxdbg.ContextSignalStackOffsetFigureName) 'off'
-				some(v) gives v
-				none gives 0 as Count
-			end 'off'
-			sigBytes = match consumes reader.figureCountNamed(mxdbg.FaultStackGuaranteeFigureName) 'bytes'
-				some(v) gives v
-				none gives 0 as Count
-			end 'bytes'
-		end 'sigStack'
-		return FrameWalk{arch: target.arch, system: target.system, textBase: textBase, imageBase: imageBase, route: ContextRoute.of(reader), record: SystemRecord.read(reader), switched: SwitchedStack.read(reader), stub: ReturnStub.of(reader, textBase: textBase), stacks: StackRecords.read(reader), signalStackOffset: sigOffset, signalStackBytes: sigBytes, cachedTlsKey: Option.none}
+		return FrameWalk{arch: target.arch, system: target.system, textBase: textBase, imageBase: imageBase, route: ContextRoute.of(reader), record: SystemRecord.read(reader), switched: SwitchedStack.read(reader), stub: ReturnStub.of(reader, textBase: textBase), stacks: StackRecords.read(reader)}
 	end 'of'
 
 	// Every walk ends at its entry, rt.entry, rt.threadStart or a green thread's rt.greenStart: on Windows and macOS the
@@ -520,7 +504,7 @@ type FrameWalk
 
 	function contextOf(memory M, base Option with Count) uses M returns Count where M implements ProgramMemory
 		return match route 'route'
-			some(r) gives r.contextAt(memory, base: base, imageBase: imageBase, cachedKey: cachedTlsKey)
+			some(r) gives r.contextAt(memory, base: base, imageBase: imageBase)
 			none gives 0
 		end 'route'
 	end 'contextOf'
@@ -1292,143 +1276,7 @@ type FrameWalk
 			none gives ""
 		end 'f'
 	end 'functionNameOf'
-
-	// interruptedStackPointer walks a frozen snapshot of the signal stack at signalBase to the stack pointer of the code below rt.sigreturn
-	// that stands on another stack, so the profiler can snapshot that one before resuming the thread. A signal may have stopped the handler
-	// of another, on the same signal stack, so it is the code that the first of them stopped.
-	function interruptedStackPointer(memory M, code C, seed PhysicalFrame, base Option with Count, signalBase Count) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
-		let changed = self.changedReturn(memory, base: base)
-		let entered = self.programEntry(memory, code: code, seed: seed, base: base, changed: changed)
-		if not entered.isSome() then return Option.none
-		var frame = entered.unwrap()
-		var depth = 0 as Count
-		while depth < mostFrames 'walk'
-			if not self.inProgramCode(code, frame: frame) then return Option.none
-			if self.inTrampoline(code, frame: frame) 'trampoline'
-				let stopped = self.signalStopped(memory, code: code, frame: frame)
-				if not stopped.isSome() then return Option.none
-				let entry = self.programEntry(memory, code: code, seed: stopped.unwrap(), base: base, changed: changed)
-				if not entry.isSome() then return Option.none
-				let resumed = entry.unwrap()
-				if not self.inTrampoline(code, frame: resumed) and not self.isOnSignalStack(resumed.sp, signalBase: signalBase) then return Option.some(resumed.sp)
-				frame = resumed
-			end 'trampoline' else 'next'
-				let next = self.callerOf(memory, code: code, frame: frame, base: base, changed: changed)
-				if not next.isSome() then return Option.none
-				frame = next.unwrap()
-			end 'next'
-			depth = table.successor(depth)
-		end 'walk'
-		return Option.none
-	end 'interruptedStackPointer'
-
-	function isOnSignalStack(sp Count, signalBase Count) returns bool
-		return signalBase != 0 and sp >= signalBase and minus(sp, by: signalBase) < signalStackBytes
-	end 'isOnSignalStack'
-
-	// snapshotStackBase records the runtime words a walk reads outside the stack window and returns the active stack pointer and
-	// kept-return address to snapshot before the thread resumes.
-	function snapshotStackBase(mutates self, mutates recorder R, code C, pc Count, sp Count, base Option with Count) uses R, C returns StackSnapshotBase where R implements WordRecorder and ProgramMemory, C implements CodeSource
-		let reader = code.sidecar()
-		let fn = reader.functionAt(minus(pc, by: textBase))
-		let inside = fn.isSome()
-		let fnName = reader.nameOf(reader.funcs, i: fn.clone().unwrap()) if inside else ""
-		let hasSignals = system != ast.TargetSystem.windows
-		let needSystem = record.isSome()
-		let inSwitch = inside and fnName == ir.rtSymbol(ir.Rt.rtStackSwitch)
-		let needSwitched = switched.isSome() and (inSwitch or hasSignals)
-		let needStacks = stacks.isSome()
-		let inPreempt = inside and fnName == ir.rtSymbol(ir.Rt.rtAsyncPreempt)
-		if not stub.isSome() and not needSystem and not needSwitched and not needStacks and not inPreempt then return StackSnapshotBase.of(sp, keptAt: Option.none)
-		if inPreempt and sp >= wordBytes then _ = recorder.recordWord(minus(sp, by: wordBytes))
-		var context = 0 as Count
-		if base.isSome() and route.isSome() 'context'
-			context = self.recordedContext(recorder, at: base.clone().unwrap(), by: route.clone().unwrap())
-		end 'context'
-		var signalStack = Option.none as Option with Count
-		if hasSignals and context != 0 and signalStackBytes > 0 'signalStack'
-			let signalBase = recorder.recordWord(plus(context, by: signalStackOffset))
-			if self.isOnSignalStack(sp, signalBase: signalBase) then signalStack = Option.some(signalBase)
-		end 'signalStack'
-		var keptAt = Option.none as Option with Count
-		if context != 0 and stub.isSome() 'kept'
-			let s = stub.clone().unwrap()
-			let green = recorder.recordWord(plus(context, by: s.contextGreen))
-			if green != 0 then keptAt = Option.some(plus(green, by: s.returnTo))
-		end 'kept'
-		if context != 0 and needStacks then stacks.clone().unwrap().recordEnds(recorder, context: context)
-		var activeSp = sp
-		var recordedSp = Option.none as Option with Count
-		if context == 0 then return StackSnapshotBase.of(activeSp, keptAt: keptAt, signalStack: signalStack)
-		if needSystem 'system'
-			let r = record.clone().unwrap()
-			let at = plus(context, by: r.at)
-			let called = recorder.recordWord(plus(at, by: r.sp))
-			let calls = recorder.recordWord(plus(at, by: r.pc)) != 0
-			if called >= frameRecordBytes 'recorded'
-				recordedSp = Option.some(called)
-				_ = recorder.recordWord(plus(at, by: r.fp))
-				_ = recorder.recordWord(plus(context, by: r.workerSp))
-				recordFrame(recorder, at: minus(called, by: frameRecordBytes))
-			end 'recorded'
-			recordNestedDoors(recorder, context: context, place: r)
-			if not inside 'outside'
-				activeSp = match self.doorOver(recorder, context: context, sp: sp) 'door'
-					recorded gives called if calls else sp
-					nested(frameAt) gives frameAt
-					torn gives sp
-				end 'door'
-			end 'outside'
-		end 'system'
-		if needSwitched 'switched'
-			let place = switched.clone().unwrap()
-			let onto = recorder.recordWord(plus(context, by: place.to))
-			if onto != 0 'onto'
-				let resumed = recorder.recordWord(plus(onto, by: place.sp))
-				if not inSwitch or sp == resumed then _ = recorder.recordWord(plus(onto, by: place.fp))
-			end 'onto'
-		end 'switched'
-		return StackSnapshotBase.of(activeSp, keptAt: keptAt, signalStack: signalStack, recordedSp: recordedSp)
-	end 'snapshotStackBase'
-
-	function recordedKey(mutates self, mutates recorder R, keyOffset Count) uses R returns Count where R implements WordRecorder
-		if cachedTlsKey.isSome() then return cachedTlsKey.clone().unwrap()
-		let key = recorder.recordWord(plus(imageBase, by: keyOffset))
-		if key != 0 then cachedTlsKey = Option.some(key)
-		return key
-	end 'recordedKey'
-
-	function recordedContext(mutates self, mutates recorder R, at Count, by ContextRoute) uses R returns Count where R implements WordRecorder
-		return match by 'route'
-			tebSlot(keyOffset) gives self.recordedSlot(recorder, at: at, keyOffset: keyOffset, macos: false)
-			tsdSlot(keyOffset) gives self.recordedSlot(recorder, at: at, keyOffset: keyOffset, macos: true)
-			baseSlot gives recorder.recordWord(at)
-			base gives at
-		end 'route'
-	end 'recordedContext'
-
-	function recordedSlot(mutates self, mutates recorder R, at Count, keyOffset Count, macos bool) uses R returns Count where R implements WordRecorder
-		let key = self.recordedKey(recorder, keyOffset: keyOffset)
-		let offset = scaled(key, by: tsdSlotBytes) if macos else plus(target.tebTlsSlotsOffset, by: key)
-		return recorder.recordWord(plus(at, by: offset))
-	end 'recordedSlot'
 end 'FrameWalk'
-
-// recordFrame records the frame record of a door, which leads on from it on a stack that no copy holds yet.
-function recordFrame(mutates recorder R, at Count) uses R where R implements WordRecorder
-	_ = recorder.recordWord(at)
-	_ = recorder.recordWord(plus(at, by: wordBytes))
-end 'recordFrame'
-
-// recordNestedDoors records the thread's list of nested doors, which doorOver reads, as far as it leads, and the frame record of each.
-function recordNestedDoors(mutates recorder R, context Count, place SystemRecord) uses R where R implements WordRecorder
-	var at = recorder.recordWord(plus(context, by: place.nested))
-	for _ in 0 upto mostNestedDoors 'doors'
-		if at == 0 then return
-		recordFrame(recorder, at: at)
-		at = recorder.recordWord(minus(at, by: place.linkBelow))
-	end 'doors'
-end 'recordNestedDoors'
 
 // calledFrom is the caller of a function whose frame record is at frameAt, on the stack that the function was called on.
 function calledFrom(memory M, frameAt Count) uses M returns Option with PhysicalFrame where M implements ProgramMemory
@@ -1437,20 +1285,3 @@ function calledFrom(memory M, frameAt Count) uses M returns Option with Physical
 	if not back.isSome() or not fp.isSome() then return Option.none
 	return Option.some(PhysicalFrame.make(back.unwrap(), sp: plus(frameAt, by: frameRecordBytes), fp: fp.unwrap(), link: Option.none, top: false, behind: Behind.door(Option.none)))
 end 'calledFrom'
-
-// WordRecorder keeps the words that a capture reads. It is itself the memory of those words.
-interface WordRecorder
-	function recordWord(mutates self, address Count) returns Count
-end 'WordRecorder'
-
-type StackSnapshotBase
-	var sp as Count
-	var keptAt as Option with Count
-	// signalStack is the low end of the thread's signal stack, where the thread stands on it.
-	var signalStack as Option with Count
-	var recordedSp as Option with Count
-
-	static function of(sp Count, consumes keptAt Option with Count, consumes signalStack Option with Count = Option.none, consumes recordedSp Option with Count = Option.none) returns StackSnapshotBase
-		return StackSnapshotBase{sp: sp, keptAt: keptAt, signalStack: signalStack, recordedSp: recordedSp}
-	end 'of'
-end 'StackSnapshotBase'

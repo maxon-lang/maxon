@@ -1,0 +1,43 @@
+// A profile's program writes to a file in a directory of the profile's own in the system's area of temporary files. The profile removes it at its
+// end, and at a signal that ends it before, and removes those that killed profiles left.
+
+let AreaCaseDirName = "profile-leaves-nothing-in-the-area"
+
+let WhatIsPlanted = "directory of a profile"
+
+test 'a profile removes the directory that it had its program write to, and those of profiles that have ended'
+	let staged = harness.CommandCase.stagedProgram(AreaCaseDirName, program: harness.helloProgram())
+	let executable = harness.buildStagedSource(staged.tree.join(harness.StagedProgramFileName), staged: staged.root, what: "the greeting")
+	let arguments = [ProfileCommandWord, ProfileRunVerb, "{executable.path}"]
+	_ = try staged.runBesideLeftEntries(arguments, prefix: ProfileDirectoryPrefix, tail: "", what: WhatIsPlanted)
+	staged.discard()
+	let clean = harness.CommandCase.stagedProgram(AreaCaseDirName, program: harness.helloProgram())
+	let again = harness.buildStagedSource(clean.tree.join(harness.StagedProgramFileName), staged: clean.root, what: "the greeting")
+	let ran = clean.run([ProfileCommandWord, ProfileRunVerb, "{again.path}"])
+	try expectCompleted(ran, subject: "the greeting")
+	try clean.expectTemporaryAreaEmpty("`{ProfileRunLabel}`")
+	clean.discard()
+end 'a profile removes the directory that it had its program write to, and those of profiles that have ended'
+
+#if not os(Windows)
+	// expectSignalledProfileCleansUp ends a profile by signal while its program runs, and holds it to end by that signal, its program gone
+	// and nothing of its own left.
+	function expectSignalledProfileCleansUp(label String, signal Signal) throws TestFailure
+		let what = "`{ProfileRunLabel}`, sent {signal},"
+		let (meeting, staged, executable) = harness.stagedDebuggee("{AreaCaseDirName}-{label}", what: what)
+		try harness.expectSignalLeavesNothing(staged, arguments: [ProfileCommandWord, ProfileRunVerb, "{executable.path}"], signal: signal, meeting: meeting, what: what)
+		staged.discard()
+	end 'expectSignalledProfileCleansUp'
+#endif
+
+test 'a profile that SIGTERM ends leaves nothing behind'
+	#if not os(Windows)
+		try expectSignalledProfileCleansUp("terminated", signal: Signal.terminate)
+	#endif
+end 'a profile that SIGTERM ends leaves nothing behind'
+
+test 'a profile that Ctrl-C ends leaves nothing behind'
+	#if not os(Windows)
+		try expectSignalledProfileCleansUp("interrupted", signal: Signal.interrupt)
+	#endif
+end 'a profile that Ctrl-C ends leaves nothing behind'

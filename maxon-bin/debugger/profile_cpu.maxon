@@ -81,48 +81,27 @@ function cpuSampleFrames(reader mxdbg.MxdbgReader, sample mxdbg.MxcpuSample, tex
 	return frames
 end 'cpuSampleFrames'
 
-function cpuEndingOf(data mxdbg.MxcpuData) returns ProfileEnding
-	if not data.ended.isSome() then return ProfileEnding.cutOff
-	return match data.ended.clone().unwrap().status 'status'
-		completed gives ProfileEnding.exited(Option.none)
-		aborted gives ProfileEnding.aborted(Option.none)
-	end 'status'
-end 'cpuEndingOf'
-
 function cpuDurationOf(data mxdbg.MxcpuData) returns Option with Count
 	if not data.ended.isSome() then return Option.none
 	return Option.some(data.ended.clone().unwrap().durationNanos)
 end 'cpuDurationOf'
 
-// cpuReportOf builds the ProfileReport of a .mxcpu file against the build's sidecar, refusing a file from another build.
-export function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, executable String, minPercent ProfileShare) returns ProfileReport throws CpuProfileError
+// cpuReportOf is the report of the data of a .mxcpu file against the sidecar of the build that wrote it, and refuses that of another build. run is
+// the run that wrote it, none where this command ran none.
+export function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, executable String, minPercent ProfileShare, run Option with ProfiledRun) returns ProfileReport throws CpuProfileError
 	if not data.isOf(reader) then throw CpuProfileError.wrongBuild(executable.clone())
 	var stacks = MergedStacks.new()
-	var counts = ProfileCounts.create(0)
 	for sample in data.samples 'samples'
-		let at = stacks.intern(cpuSampleFrames(reader, sample: sample, textBase: data.textBase), truncated: sample.truncated)
-		if at == counts.count() 'first'
-			counts.push(1)
-		end 'first' else 'merged'
-			table.setItemAt(counts, at: at, value: mxdbg.saturatingSum(table.itemAt(counts, at: at), plus: 1))
-		end 'merged'
+		stacks.charge(cpuSampleFrames(reader, sample: sample, textBase: data.textBase), truncated: sample.truncated, values: [1] as ProfileCounts)
 	end 'samples'
 	var accumulator = ProfileAccumulator.cpu()
-	for at in 0 upto stacks.rows.count() 'stacks'
-		let row = table.itemAt(stacks.rows, at: at)
-		let count = table.itemAt(counts, at: at)
-		var values = ProfileCounts.create(0)
-		values.push(count)
-		var charged = ChargedStack.make(row.frames.clone(), values: values, identity: StackIdentity.bucket(at), truncated: row.truncated)
-		charged.sharedOver(count, carrying: 1)
-		accumulator.add(charged)
-	end 'stacks'
-	if data.lostSamples > 0 'lost'
-		var values = ProfileCounts.create(0)
-		values.push(data.lostSamples)
-		accumulator.add(ChargedStack.lost(values))
-	end 'lost'
+	stacks.chargeTo(accumulator, readingsOf: function(values) gives weightOf(values))
+	if data.lostSamples > 0 then accumulator.add(ChargedStack.lost([data.lostSamples] as ProfileCounts))
 	let foreignLibraries = reader.namesFunction(ir.rtSymbol(ir.Rt.rtForeignOpen))
-	let run = ProfileRun.make(executable.clone(), ending: cpuEndingOf(data), kind: ProfileRunKind.cpuFile(data.rate, durationNanos: cpuDurationOf(data), lostSamples: data.lostSamples, foreignLibraries: foreignLibraries), minPercent: minPercent)
-	return accumulator.finish(run)
+	let bill = match run 'watched'
+		some(seen) gives CpuBill.of(seen.billedNanos, withChildren: billsChildren(reader.target()))
+		none gives CpuBill.unasked
+	end 'watched'
+	let kind = ProfileRunKind.cpu(data.rate, durationNanos: cpuDurationOf(data), lostSamples: data.lostSamples, foreignLibraries: foreignLibraries, bill: bill)
+	return accumulator.finish(ProfileRun.make(executable.clone(), ending: endingOf(data.ended, run: run), kind: kind, minPercent: minPercent))
 end 'cpuReportOf'
