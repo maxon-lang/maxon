@@ -14,11 +14,52 @@
 		return file
 	end 'lockableFile'
 
+	// The runtime queues a wait for a file's lock only where it knows the file system (fileSystemKnown). Elsewhere the wait is a call into the
+	// system, and a case that waits for its park or for a count of queued waits never sees it. So where the working directory is on no such
+	// file system, as a Windows drive under WSL is, the file of a name lies in a directory of temporary files that is, under a name with this
+	// process's id. A path from the root stays as written.
 	export function pathOfLocked(text String) returns Count
+		let isFromRoot = __Raw.loadByte(__Raw.stringBytes(text), offset: 0) == rootByte
+		return boxOfPath(text) if isFromRoot or queuesWaits(text) else movedOfLocked(text)
+	end 'pathOfLocked'
+
+	let rootByte = 0x2F as Byte
+
+	function boxOfPath(text String) returns Count
 		let path = bytesWithOwnBox()
 		bytesAppendStr(path, text: text)
 		return path
-	end 'pathOfLocked'
+	end 'boxOfPath'
+
+	function movedOfLocked(name String) returns Count
+		var unset = 0 as Count
+		let temporary = osTemporaryPath(__Raw.addressOf(unset))
+		let file = "maxon-lock-{osProcessId()}-{name}"
+		let inTemporary = "{temporary}/{file}"
+		if queuesWaits(inTemporary) then return boxOfPath(inTemporary)
+		#if os(Linux)
+			let inShared = "/dev/shm/{file}"
+			if queuesWaits(inShared) then return boxOfPath(inShared)
+		#endif
+		panic("no file of {name} can be made where the runtime queues the waits for its lock (fileSystemKnown): not in the working directory, in {temporary} or, on Linux, in /dev/shm")
+	end 'movedOfLocked'
+
+	// queuesWaits makes the file of a path, where it can be, and is whether the waits for its lock are queued. One whose waits are not is
+	// taken away.
+	function queuesWaits(path String) returns bool
+		let bytes = boxOfPath(path)
+		var error = 0 as Count
+		let file = fileOpen(bytes, how: openToLock, errorAddress: __Raw.addressOf(error))
+		dropBytes(bytes)
+		if error != 0 then return false
+		let known = fileSystemKnown(__Raw.loadWord(file, offset: fileHandleOffset))
+		closes(file)
+		if not known 'taken'
+			osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(error))
+			requireNone(error)
+		end 'taken'
+		return known
+	end 'queuesWaits'
 
 	// locks is the code of a green thread that waits for the exclusive lock of the file whose box is its first argument, and gives set.
 	export function locks(g Count) returns Count
@@ -181,7 +222,9 @@
 
 	// lockedElsewhere is a member (runtime/members) that holds the lock of the file that a path names, until memberLetEnd has it end with it.
 	export function lockedElsewhere(path String, exclusive bool) returns Count
-		let line = "{"x" if exclusive else "s"}{path}"
+		let named = pathOfLocked(path)
+		let line = "{"x" if exclusive else "s"}{bytesToStringSpan(named, at: 0, count: bytesLength(named))}"
+		dropBytes(named)
 		let rendezvous = rendezvousOpen()
 		_ = spawnMember(line, rendezvous: rendezvous)
 		let member = heldMember(rendezvous, line: line, step: "the process that holds a lock")
@@ -201,11 +244,16 @@
 		return servedAsMember()
 	end 'servedAsLockHolder'
 
-	export function deletesLocked(name String, path Count)
+	// unlinksLocked takes away the name of the file that a box of pathOfLocked names, and deletesLocked drops the box too.
+	export function unlinksLocked(path Count)
 		var error = 0 as Count
-		dropBytes(path)
-		osDelete(name, takesLink: false, errorAddress: __Raw.addressOf(error))
+		osDelete(bytesToStringSpan(path, at: 0, count: bytesLength(path)), takesLink: false, errorAddress: __Raw.addressOf(error))
 		requireNone(error)
+	end 'unlinksLocked'
+
+	export function deletesLocked(path Count)
+		unlinksLocked(path)
+		dropBytes(path)
 	end 'deletesLocked'
 
 	function requireNone(error Count)

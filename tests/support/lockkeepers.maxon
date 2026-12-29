@@ -55,13 +55,86 @@ end 'deletesOnceAllWait'
 
 export function deleteFiles(names Names)
 	for name in names 'names'
-		try File.delete(lockPathOf(name)) otherwise panic("{name} cannot be deleted")
+		deleteNamed(spelledPath(name))
 	end 'names'
 end 'deleteFiles'
 
-export function lockPathOf(path String) returns FilePath
+// deleteNamed deletes the file that a name is, and where that is a link, the file it leads to and the link.
+function deleteNamed(path FilePath)
+	if Link.exists(path) 'linked'
+		let target = try Link.target(path) otherwise panic("the link {path.path} cannot be read")
+		try File.delete(spelledPath(target)) otherwise panic("{target} cannot be deleted")
+		try Link.delete(path) otherwise panic("the link {path.path} cannot be deleted")
+		return
+	end 'linked'
+	try File.delete(path) otherwise panic("{path.path} cannot be deleted")
+end 'deleteNamed'
+
+function spelledPath(path String) returns FilePath
 	return try FilePath.from(path) otherwise panic("not a path")
+end 'spelledPath'
+
+// The runtime queues a wait for a file's lock only on a file system that it knows (fileSystemKnown). Elsewhere the wait is a call into the
+// system: no green thread parks for it and no deadlock with it is reported. So where the working directory is on no such file system, as a
+// Windows drive under WSL is, the file that a test locks by a name lies in a directory of temporary files that is, and the name is a link
+// to it: a report of a deadlock gives the name as the program wrote it.
+export function lockPathOf(path String) returns FilePath
+	let named = spelledPath(path)
+	#if os(Linux)
+		linkToQueuedWaits(named)
+	#endif
+	return named
 end 'lockPathOf'
+
+// lockFileOf is the file that lockPathOf's name leads to, which a tool of the system makes a second name of.
+export function lockFileOf(path String) returns String
+	let named = lockPathOf(path)
+	if not Link.exists(named) then return path.clone()
+	return try Link.target(named) otherwise panic("the link {path} cannot be read")
+end 'lockFileOf'
+
+#if os(Linux)
+	// The runtime's list, by the names that the system's table of mounts gives the file systems.
+	let QueueingFileSystems = ["ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "f2fs"]
+
+	let InterpretedNamespace = "maxon-interpreted"
+
+	function linkToQueuedWaits(path FilePath)
+		// The interpreter's machine has no table of mounts to read, and every wait in it parks.
+		if Process.namespace() == InterpretedNamespace then return
+		let here = try Directory.currentPath() otherwise panic("the working directory has no path")
+		if queuesWaits(here) or Link.exists(path) or File.exists(path) then return
+		var holding = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+		if not queuesWaits(holding) then holding = spelledPath("/dev/shm")
+		if not queuesWaits(holding) then panic("no file of {path.path} can be made where the runtime queues the waits for its lock (fileSystemKnown): not in the working directory {here.path}, in the directory of temporary files or in /dev/shm")
+		try Link.create(path, target: "{holding.path}/maxon-lock-{Process.id()}-{path.filename()}") otherwise (e) 'unmade'
+			if e != LinkCreateError.alreadyExists then panic("no link {path.path} can be made to a file in {holding.path}")
+		end 'unmade'
+	end 'linkToQueuedWaits'
+
+	// queuesWaits is whether the mount that holds a directory, the last of the deepest ones, is of a file system whose waits are queued.
+	function queuesWaits(directory FilePath) returns bool
+		let mounts = try File.readText(spelledPath("/proc/self/mountinfo")) otherwise panic("the table of mounts cannot be read")
+		var deepest = ""
+		var kind = ""
+		for line in mounts.split("\n") 'mounts'
+			// The mount's point is the fifth word, and its file system's kind the first after the dash.
+			let halves = line.split(" - ")
+			if halves.count() != 2 then continue 'mounts'
+			let mount = halves.get(0)
+			let system = halves.get(1)
+			let words = mount.split(" ")
+			let point = try words.get(4) otherwise panic("a mount with no point: {line}")
+			let holds = point == "/" or directory.path == point or directory.path.startsWith("{point}/")
+			if not holds or point.byteLength() < deepest.byteLength() then continue 'mounts'
+			deepest = point.clone()
+			let kinds = system.split(" ")
+			let first = try kinds.get(0) otherwise panic("a mount with no kind: {line}")
+			kind = first.clone()
+		end 'mounts'
+		return QueueingFileSystems.contains(kind)
+	end 'queuesWaits'
+#endif
 
 export function takenLock(path String, kind FileLockKind) returns FileLock
 	return try FileLock.acquire(lockPathOf(path), kind: kind) otherwise panic("the lock of {path} cannot be asked for")
@@ -98,7 +171,7 @@ end 'isSecondRun'
 // lockWaitLine is the line of a deadlock's report for a waiter for the lock of a file. The path is the FilePath's own text, whose separators
 // are the host's.
 export function lockWaitLine(waiter String, path String) returns String
-	return "{waiter} waits for the lock of the file {lockPathOf(path).path}, which this program holds"
+	return "{waiter} waits for the lock of the file {spelledPath(path).path}, which this program holds"
 end 'lockWaitLine'
 
 // secondRunReporting runs this program again, for a deadlock that comes while the first run does something else or whose report has the
