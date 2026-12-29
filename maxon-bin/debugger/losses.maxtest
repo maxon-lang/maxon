@@ -241,9 +241,10 @@ end 'opened'
 
 // helperOf is the process that holds the exit of a program: its parent on Linux.
 function helperOf(program Pid) returns ProcessHandle
-	let helper = (try Process.entry(program) otherwise panic("the program is not listed")).parent.clone().unwrap()
-	if helper == Process.id() then panic("the program has no helper of its own")
-	return opened(helper)
+	match consumes runHelper(program) 'helper'
+		some(helper) then return helper
+		none then panic("the program has no helper of its own")
+	end 'helper'
 end 'helperOf'
 
 function endedByKill(consumes ended ProcessHandle)
@@ -304,6 +305,16 @@ test 'an exit that the helper did not tell before its end is lost, whichever the
 		child.child.release()
 	end 'orders'
 end 'an exit that the helper did not tell before its end is lost, whichever the wait hears first'
+
+test 'an exit that the library has once the bound for it has passed is the exit'
+	if ast.Target.host().system != ast.TargetSystem.linux then return
+	var child = startedChild(heldProgram())
+	let helper = helperOf(child.processId())
+	endedByKill(opened(child.processId()))
+	_ = try child.child.wait() otherwise panic("the exit was not told")
+	try Expect.equal(eventWords(child.exitPastHelper(helper).event()), expected: killedWords, message: "the exit was told")
+	child.child.release()
+end 'an exit that the library has once the bound for it has passed is the exit'
 
 test 'the end of the helper of a program that runs on is a loss, once, and its end takes the program'
 	if ast.Target.host().system != ast.TargetSystem.linux then return

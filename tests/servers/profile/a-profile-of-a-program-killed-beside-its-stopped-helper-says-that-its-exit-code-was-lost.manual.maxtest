@@ -1,0 +1,23 @@
+// On Linux a profiled program's exit is held by its helper, maxon-reaper. A helper that is stopped keeps the exit of a program
+// that ends to itself: the profile waits ten seconds for it, ends the helper and reports the exit code as lost. Those seconds
+// have this run by hand.
+
+test 'a profiled program killed while its helper is stopped is a lost exit, and the profile ends the helper'
+	#if os(Linux)
+		let staged = builtFixture("profile-a-stopped-helper", fixture: EndlessFixtureName)
+		let what = "`{ProfileRunLabel}` of a program killed beside its stopped helper"
+		var (profile, stdout, kept, heard, program) = profiledToItsId(staged, what: what)
+		let below = try profile.processId() otherwise panic("profile tests: the gate could not run — the profile has no process id.")
+		let helper = harness.helperOf(program.identity().pid, below: below)
+		try helper.signal(Signal.stop) otherwise panic("profile tests: the gate could not run — the helper cannot be stopped.")
+		try program.kill() otherwise panic("profile tests: the gate could not run — the program cannot be killed.")
+		let run = try harness.finishedAfterRelease(profile, stdout: stdout, kept: kept, heard: heard, what: what, hold: "the program ran under the profile", boundMs: ProfileRunDeadlineMs)
+		let helperEnded = harness.endedElseKilled(helper, what: "the stopped helper")
+		program.close()
+		harness.discardStagedDir(staged)
+		let partial = "PARTIAL: {harness.lostExitText(harness.UntoldHelperReason)} — this profile describes the part that ran"
+		try Expect.isTrue(harness.outputLines(run.stdout).contains(partial), message: "{what} does not say that the exit code was lost. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+		try Expect.isTrue(helperEnded, message: "{what} ends the helper that told nothing")
+		try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "{what} answered {run.status.description()}, not {RefusedExitCode}, though its program's tree is known to have ended. It wrote to stderr: {run.stderr}")
+	#endif
+end 'a profiled program killed while its helper is stopped is a lost exit, and the profile ends the helper'

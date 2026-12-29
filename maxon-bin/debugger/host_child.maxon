@@ -95,6 +95,30 @@ function untoldError() returns String
 	return "nothing told it within {sessionEventWaitMs} ms"
 end 'untoldError'
 
+// runHelper opens the helper of a program's run, the process that holds its exit and its tree (Linux's maxon-reaper): the
+// program's parent, none where that is this process, as on a host that has no helper and once the helper has ended. The helper is
+// this process's child, whose id is no other process's until the run is let go, so the caller asks before that.
+function runHelper(program Pid) returns Option with ProcessHandle
+	let entry = try Process.entry(program) otherwise return Option.none
+	#if bootstrap(true)
+		let parent = entry.parent
+		if parent == 0 then return Option.none
+	#else
+		if not entry.parent.isSome() then return Option.none
+		let parent = entry.parent.clone().unwrap()
+	#endif
+	if parent == Process.id() then return Option.none
+	let helper = try Process.open(parent) otherwise return Option.none
+	return Option.some(helper)
+end 'runHelper'
+
+function endHelper(consumes helper ProcessHandle)
+	try helper.kill() otherwise (e) 'unkilled'
+		if e != ProcessError.notFound then panic("debugger: the run's helper cannot be ended: {e}")
+	end 'unkilled'
+	helper.close()
+end 'endHelper'
+
 type ProgramChild
 	var child as StreamingSubprocess
 	var pump as ChildPump
@@ -314,13 +338,33 @@ type ProgramChild
 	// ended is heard at once. One that was stopped tells neither, and the library calls that a loss too, so the bound alone tells them apart.
 	function exitTaken(mutates self) returns ProgramExit
 		let started = Clock.nowMs()
-		let refused = self.waitRefusal()
-		if refused.isSome() and Clock.remainingMs(started, deadlineMs: sessionEventWaitMs as DurationMs) == 0 then return self.finishedLost(LossReason.refused(exitAsked, error: untoldError()))
+		var refused = self.waitRefusal()
+		if refused.isSome() and Clock.remainingMs(started, deadlineMs: sessionEventWaitMs as DurationMs) == 0 'silent'
+			match consumes runHelper(program.pid) 'helper'
+				some(helper) then return self.exitPastHelper(helper)
+				none then refused = Option.some(untoldError())
+			end 'helper'
+		end 'silent'
 		return match consumes self.exitPolled() 'exit'
 			some(exit) gives exit
 			none gives self.finishedLost(LossReason.refused(exitAsked, error: refused.unwrap()))
 		end 'exit'
 	end 'exitTaken'
+
+	// exitPastHelper is exitTaken's where the helper told nothing within the bound. An exit that the library has by now is the
+	// exit. Else the program's tree is ended first, by the finish, while the helper still holds it, since no end after the helper's
+	// own can vouch for it, and then the helper.
+	function exitPastHelper(mutates self, consumes helper ProcessHandle) returns ProgramExit
+		let exit = match consumes self.exitPolled() 'polled'
+			some(known) gives known
+			none gives self.finishedLost(LossReason.exitUntold)
+		end 'polled'
+		match exit 'exit'
+			exited then helper.close()
+			lost then endHelper(helper)
+		end 'exit'
+		return exit
+	end 'exitPastHelper'
 
 	// waitRefusal waits for the status of a program that has ended, and gives why it did not come, none where it did.
 	function waitRefusal(mutates self) returns Option with String
@@ -356,11 +400,15 @@ type ProgramChild
 		end 'exit'
 	end 'exitedBy'
 
-	// endPolled is exitPolled for a caller that paces its own waits, which hears the loss of the exit too, as a host's wait does.
+	// endPolled is exitPolled for a caller that paces its own waits, which hears the program's end and the loss of its exit too, as a
+	// host's wait does: a stopped helper gives a look neither a status nor a loss.
 	function endPolled(mutates self) returns Option with ProgramExit
 		self.parkLoss()
+		self.parkExit()
 		var unasked = ClientLine.unasked()
-		if self.waits.looked(unasked).contains(WakeSource.lost) then return Option.some(self.lossTaken())
+		let came = self.waits.looked(unasked)
+		if came.contains(WakeSource.exit) then return Option.some(self.exitTaken())
+		if came.contains(WakeSource.lost) then return Option.some(self.lossTaken())
 		return self.exitPolled()
 	end 'endPolled'
 

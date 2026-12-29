@@ -46,9 +46,20 @@
 		let started = Clock.nowMs()
 		let words = settledBySources(child, came: [WakeSource.exit])
 		let tookMs = Clock.elapsedMs(started)
-		endedByKill(helper)
+		let left = try helper.waitExit(WaitDeadline.within(waitsBoundMs as WaitDeadlineMs)) otherwise panic("the helper cannot be waited for")
+		let helperEnded = match left 'helper'
+			ended(_) gives true
+			stillRunning gives false
+		end 'helper'
+		if helperEnded 'gone'
+			helper.close()
+		end 'gone' else 'runsOn'
+			endedByKill(helper)
+		end 'runsOn'
 		child.child.release()
-		try Expect.equal(words, expected: "the system refused the program's exit ({untoldError()}), and the debugger ended it", message: "the helper has not ended")
+		try Expect.equal(words, expected: untoldWords, message: "nothing told the exit")
+		try Expect.isTrue(helperEnded, message: "the helper that told nothing is ended")
+		try Expect.equal(leftWords(child.unended), expected: "", message: "the tree was ended while the helper held it")
 		try Expect.isTrue(child.ended, message: "the program's end finished the child")
 		try Expect.lessThan(tookMs as Count, than: sessionEventWaitMs + sessionEventWaitMs / 4, message: "the wait has one bound, and not that of the runtime after it")
 	end 'the exit that a stopped helper keeps to itself is lost once its bound has passed'
