@@ -98,7 +98,7 @@ export function placedPart(consumes layout PartLayout, consumes placement PartPl
 		let m = table.itemAt(part.layout.reach.selection.names.memberOf, at: section)
 		for i in 0 upto part.layout.reach.sectionAt(section).relocations.count() 'relocations'
 			let relocation = table.itemAt(part.layout.reach.sectionAt(section).relocations, at: i).clone()
-			try relocateSection(part, section: section, relocation: relocation, leads: knownTarget(part.layout.reach, m: m, symbol: relocation.symbol as Count))
+			try relocateSection(part, section: section, relocation: relocation, leads: knownTarget(part.layout.reach, m: m, relocation: relocation))
 		end 'relocations'
 	end 'sections'
 	try writeJumps(part)
@@ -142,7 +142,10 @@ function addressOf(layout PartLayout, leads LinkTarget) returns Option with Part
 		common(name) gives Option.some(PartAddress.make(PartSegment.data, at: table.itemAt(layout.commons, at: placeIn(layout.reach.commonAt, key: name))))
 		imported(name) gives Option.some(PartAddress.make(PartSegment.code, at: placeIn(layout.jumps, key: placeIn(layout.reach.slotAt, key: name))))
 		importedWord(name) gives Option.some(PartAddress.make(PartSegment.relocatedConstants, at: placeIn(layout.slotOffsets, key: placeIn(layout.reach.slotAt, key: name))))
-		word(name) gives Option.some(PartAddress.make(PartSegment.relocatedConstants, at: table.itemAt(layout.wordOffsets, at: placeIn(layout.reach.wordAt, key: name))))
+		word(at) gives Option.some(PartAddress.make(PartSegment.relocatedConstants, at: table.itemAt(layout.wordOffsets, at: at)))
+		importedAddress or
+		setStart or
+		setStop gives panic("objects: a target that only ELF objects have, in a part that is placed, which holds none of theirs")
 		absolute or
 		imageStart gives Option.none
 		missing gives panic("objects: a missing name in a part that is laid")
@@ -167,7 +170,10 @@ function valueOf(part PlacedPart, leads LinkTarget) returns Count
 		common or
 		imported or
 		importedWord or
+		importedAddress or
 		word or
+		setStart or
+		setStop or
 		missing gives panic("objects: a target without an address")
 	end 'leads'
 end 'valueOf'
@@ -233,10 +239,10 @@ function writeJumps(mutates part PlacedPart) throws PartRefusal
 	end 'slots'
 end 'writeJumps'
 
-// writeWords writes the words that hold the address of a name that the part itself defines.
+// writeWords writes the words of the link's own, which hold the addresses of what it places.
 function writeWords(mutates part PlacedPart)
 	for i in 0 upto part.layout.reach.words.count() 'words'
-		let leads = knownThroughWord(part.layout.reach, name: table.itemAt(part.layout.reach.words, at: i))
+		let leads = table.itemAt(part.layout.reach.words, at: i).clone()
 		let at = table.itemAt(part.layout.wordOffsets, at: i)
 		writeInPart(part, segment: PartSegment.relocatedConstants, at: at, width: ast.wordBytes, value: valueOf(part, leads: leads))
 		if not isFixed(leads) then part.addresses.push(target.sum(part.placement.startOf(PartSegment.relocatedConstants), b: at))

@@ -81,7 +81,8 @@ export type PartLayout
 	var jumps as table.IntMap with Count
 	// The words of the dynamic libraries' names, in order: those of each of the system's libraries, then the type's own.
 	var slots as table.Places
-	// The offset of the word of each name, by its place in the reach, and of each name that the part itself defines.
+	// The offset of the word of each of those names, by its place in the reach, and of each word of the link's own, in the
+	// reach's order.
 	var slotOffsets as table.IntMap with Count
 	var wordOffsets as table.Places
 	var rows as TableRange
@@ -177,7 +178,7 @@ end 'memberBytes'
 
 // isRunTimeAddress is whether a relocation of a section writes an address that is known only where the image runs.
 function isRunTimeAddress(reach PartReach, section Count, relocation Relocation) returns bool
-	return isAbsolute(relocation.kind) and not isFixed(knownTarget(reach, m: table.itemAt(reach.selection.names.memberOf, at: section), symbol: relocation.symbol as Count))
+	return isAbsolute(relocation.kind) and not isFixed(knownTarget(reach, m: table.itemAt(reach.selection.names.memberOf, at: section), relocation: relocation))
 end 'isRunTimeAddress'
 
 // isFixed is whether a target is one address wherever the image runs.
@@ -189,7 +190,10 @@ function isFixed(leads LinkTarget) returns bool
 		imageStart or
 		imported or
 		importedWord or
-		word gives false
+		importedAddress or
+		word or
+		setStart or
+		setStop gives false
 		missing gives panic("objects: a missing name in a part that is laid")
 	end 'leads'
 end 'isFixed'
@@ -394,8 +398,8 @@ function layWords(mutates layout PartLayout, mutates cursors Array with SegmentC
 		layout.slotOffsets.insert(slot, value: try layPiece(PartSegment.relocatedConstants, alignment: ast.wordBytes, size: ast.wordBytes, cursors: cursors, room: room))
 	end 'slots'
 	layout.slots = slots
-	for name in layout.reach.words 'words'
+	for pointed in layout.reach.words 'words'
 		layout.wordOffsets.push(try layPiece(PartSegment.relocatedConstants, alignment: ast.wordBytes, size: ast.wordBytes, cursors: cursors, room: room))
-		if not isFixed(knownThroughWord(layout.reach, name: name)) then layout.addresses = table.successor(layout.addresses)
+		if not isFixed(pointed) then layout.addresses = table.successor(layout.addresses)
 	end 'words'
 end 'layWords'

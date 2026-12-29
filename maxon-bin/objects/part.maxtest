@@ -23,8 +23,8 @@ function systemIndex() returns SystemNameIndex
 	return SystemNameIndex.of(try readSystemNames(text) otherwise panic("part test: the list of the system's names is not read"))
 end 'systemIndex'
 
-function openedArchive(name String, consumes file ByteArray) returns LinkArchive
-	return LinkArchive.make(name.clone(), archive: try readObjectArchive(file, platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
+function openedArchive(name String, consumes file ByteArray, platform ast.Target = ast.Target.windowsX64()) returns LinkArchive
+	return LinkArchive.make(name.clone(), archive: try readObjectArchive(file, platform: platform) otherwise (refusal) 'refused'
 		panic("part test: {name} is refused: {refusalText(refusal)}")
 	end 'refused')
 end 'openedArchive'
@@ -48,6 +48,7 @@ function faultText(why PartFault) returns String
 		alignment(section, bytes) gives "alignment {bytes} of {section}"
 		misshapen(section) gives "misshapen {section}"
 		importedData(section, name, dll) gives "data {name} of {dll} in {section}"
+		importedDirectly(section, name) gives "{name} used directly in {section}"
 		unplaced(section, symbol) gives "unplaced {symbol} in {section}"
 		absoluteTarget(section, symbol) gives "absolute {symbol} in {section}"
 		pastReach(section, symbol) gives "past reach {symbol} in {section}"
@@ -82,10 +83,13 @@ function partRefusalText(refusal PartRefusal) returns String
 		archive(name, why) gives "{name}: {refusalText(why)}"
 		member(place, why) gives "{placeWords(place)}: {faultText(why)}"
 		duplicate(name, first, second) gives "two {name}: {placeWords(first)} {placeWords(second)}"
+		reserved(name, by) gives "{name} is reserved: {placeWords(by)}"
 		fallbacks(name, first, second) gives "two stand for {name}: {placeWords(first)} {placeWords(second)}"
 		fallbackCycle(name) gives "{name} stands for itself"
 		missing(names, count, unread, unreadCount) gives "{missingText(names, count: count)}{unreadText(unread, count: unreadCount)}"
 		notCode(declared) gives "{declared} is no function"
+		splitSet(name, first, second) gives "{name} of two kinds: {placeWords(first)} {placeWords(second)}"
+		codeTooLarge gives "too much code"
 		tooLarge gives "too large"
 	end 'refusal'
 end 'partRefusalText'
@@ -125,7 +129,7 @@ function makingOf(consumes request PartRequest) returns Making
 end 'makingOf'
 
 function requestOf(consumes archives LinkArchives, consumes functions ast.StringList, opens bool) returns PartRequest
-	return PartRequest.make(functions, own: archives, support: supportLink(), system: systemIndex(), opensLibraries: opens)
+	return PartRequest.make(functions, own: archives, support: supportLink(), system: systemIndex(), opensLibraries: opens, platform: ast.Target.windowsX64())
 end 'requestOf'
 
 // wordIn is a word of a part's table.
@@ -328,9 +332,9 @@ end 'checkRows'
 
 typealias FactCases = Array with ast.StringList
 
-function factCases() returns FactCases
+function factCases(name String = "link") returns FactCases
 	var cases = FactCases.create(0)
-	for line in factLines("link") 'lines'
+	for line in factLines(name) 'lines'
 		if line.startsWith("case ") 'case'
 			cases.push(ast.StringList.create(0))
 			continue 'lines'
@@ -838,6 +842,11 @@ test 'weak names of two members that fall back on each other are refused'
 	let x = second.wanted("x")
 	_ = second.weak("y", fallback: x, search: weakSearchNoLibrary)
 	try expectRefusal([first, second], expected: "x stands for itself")
+	// A name that falls back on its own word.
+	var looped = caller(["x"])
+	let word = looped.wanted("__imp_x")
+	_ = looped.weak("x", fallback: word, search: weakSearchNoLibrary)
+	try expectRefusal([looped], expected: "x stands for itself")
 end 'weak names of two members that fall back on each other are refused'
 
 test 'a name of the system is reached by its word, and a call of it by a jump through the word'
@@ -1106,8 +1115,8 @@ function askingFor(archive ObjectArchive) returns LinkArchive
 end 'askingFor'
 
 // bodyDamaged is a copy of an archive with bytes of its members changed, and none of its container's.
-function bodyDamaged(file ByteArray, mutates random table.DamageRandom) returns ByteArray
-	let archive = try readObjectArchive(file.clone(), platform: ast.Target.windowsX64()) otherwise panic("part test: an archive that links is refused")
+function bodyDamaged(file ByteArray, mutates random table.DamageRandom, platform ast.Target = ast.Target.windowsX64()) returns ByteArray
+	let archive = try readObjectArchive(file.clone(), platform: platform) otherwise panic("part test: an archive that links is refused")
 	var copy = file.clone()
 	for _ in 0 upto table.successor(random.below(4)) 'changes'
 		let span = table.itemAt(archive.members, at: random.below(archive.memberCount())).span.clone()
@@ -1138,7 +1147,7 @@ test 'every damaged copy of an archive makes a part or is refused, within what i
 		var own = LinkArchives.create(0)
 		own.push(askingFor(archive))
 		own.push(LinkArchive.make("damaged", archive: archive))
-		let request = PartRequest.make(["main"], own: own, support: openedArchive("support", file: support.clone()), system: system.clone(), opensLibraries: i mod 2 == 0)
+		let request = PartRequest.make(["main"], own: own, support: openedArchive("support", file: support.clone()), system: system.clone(), opensLibraries: i mod 2 == 0, platform: ast.Target.windowsX64())
 		let part = try linkedPart(request) otherwise 'refusal'
 			refused = refused + 1
 			continue 'copies'

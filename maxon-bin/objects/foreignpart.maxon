@@ -65,7 +65,7 @@ export function foreignPartOf(consumes functions ast.StringList, consumes archiv
 	let routines = archiveOpened(support, at: 0, keeper: FileKeeper.compiler, platform: platform, findings: findings)
 	let system = openedNames(systemNames, findings: findings)
 	if not routines.isSome() or not system.isSome() then return ForeignPart.refused(findings)
-	let request = PartRequest.make(functions, own: opened, support: routines.unwrap(), system: system.unwrap(), opensLibraries: opensLibraries)
+	let request = PartRequest.make(functions, own: opened, support: routines.unwrap(), system: system.unwrap(), opensLibraries: opensLibraries, platform: platform)
 	let layout = try laidPart(try reachedPart(try selectedPart(request))) otherwise (refusal) 'refused'
 		return ForeignPart.refused([refusalFinding(refusal, archives: names, linked: archives, platform: platform)])
 	end 'refused'
@@ -182,10 +182,13 @@ export function refusalFinding(refusal PartRefusal, archives ast.StringList, lin
 		archive(name, why) gives archiveFinding(name, at: placeAmong(archives, name: name), why: why)
 		member(place, why) gives LibraryFinding.make(placeAmong(archives, name: place.archive), code: diag.errStaticLibraryMember, message: "{shownPlace(place)} cannot be linked: {partFaultText(why)}")
 		duplicate(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "'{shownName(name)}' is defined twice, by {shownPlace(first)} and by {shownPlace(second)}: take one of them out of its library")
+		reserved(name, by) gives LibraryFinding.make(placeAmong(archives, name: by.archive), code: diag.errStaticLibraryDuplicate, message: "{shownPlace(by)} defines '{shownName(name)}', a name that is reserved for Maxon: give what it defines another name")
 		fallbacks(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "two different names stand for '{shownName(name)}', which nothing defines: {shownPlace(first)} gives one and {shownPlace(second)} the other; define it, or have both give the same name")
 		fallbackCycle(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "nothing defines '{shownName(name)}', whose own stand-in leads back to it: name the library that has it")
 		missing(names, count, unread, unreadCount) gives LibraryFinding.make(missingPlace(archives, names: names), code: diag.errStaticLibraryMissing, message: missingNamesText(names, count: count, unread: unread, unreadCount: unreadCount, defined: definedNames(linked, platform: platform)))
 		notCode(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "the C function '{shownName(name)}' that the foreign type declares is data in its static library, and no function: take its declaration out")
+		splitSet(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryMember, message: "the sections '{shownName(name)}', whose start or end C asks for, are of two kinds, one in {shownPlace(first)} and one in {shownPlace(second)}, and so do not stand side by side: make all of them constants, or all of them data")
+		codeTooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "the static libraries of this foreign type have more code than a branch of arm64 reaches across, which is 128 MiB: name a dynamic library in their place")
 		tooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "with the static libraries of this foreign type those of the program make {tooLargeText}: name a dynamic library in their place")
 	end 'refusal'
 end 'refusalFinding'
@@ -269,6 +272,7 @@ function partFaultText(why PartFault) returns String
 		alignment(section, bytes) gives "'{shownName(section)}' is to start at a multiple of {bytes} bytes, and {mostPartAlignment} is the most that a part of the image gives: ask for less"
 		misshapen(section) gives "its section '{shownName(section)}' is a table that the system reads, and is not one of whole entries: compile it again{orDynamic}"
 		importedData(section, name, dll) gives "its section '{shownName(section)}' uses the variable '{shownName(name)}' of {shownName(dll)} as if it were its own: declare the variable `__declspec(dllimport)`"
+		importedDirectly(section, name) gives "its section '{shownName(section)}' uses '{shownName(name)}' of a dynamic library as if the program itself held it: compile it with `-fPIC`{orDynamic}"
 		unplaced(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' in a section that no image holds: compile it again{orDynamic}"
 		absoluteTarget(section, symbol) gives "its section '{shownName(section)}' measures from itself to '{shownName(symbol)}', a fixed address, and the image moves: read the address from a word of 64 bits{orDynamic}"
 		pastReach(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' farther off than 32 bits reach{orDynamic}"

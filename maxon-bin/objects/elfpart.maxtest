@@ -1,0 +1,726 @@
+// Which members and sections of ELF archives a part takes, and what each of its references leads to: against what ld.lld says of
+// the archives under tests/support/objects/static/elf, and by rule on crafted objects.
+
+// The relocations that the crafted objects have: an absolute address, a distance, a call, the distance to a word, and on arm64 the
+// page of an address, its place there and a call.
+let relocation64 = 1 as Count
+
+let relocationPc32 = 2 as Count
+
+let relocationPlt32 = 4 as Count
+
+let relocationGot = 9 as Count
+
+let relocationPc64 = 24 as Count
+
+let relocationPage = 275 as Count
+
+let relocationLow = 277 as Count
+
+let relocationCall = 283 as Count
+
+// The bytes that each reference of a crafted object has to itself.
+let referenceRoom = 8 as Count
+
+// ElfCrafting is an ELF object as it is written, its sections and symbols numbered from 1, its groups and the tables of its
+// relocations after its sections.
+type ElfCrafting
+	var sections as CraftedElfSections
+	var symbols as CraftedElfSymbols
+	var relocations as Array with ByteArray
+	var groups as CraftedElfSections
+
+	static function start() returns ElfCrafting
+		return ElfCrafting{sections: CraftedElfSections.create(0), symbols: CraftedElfSymbols.create(0), relocations: Array.create(0), groups: CraftedElfSections.create(0)}
+	end 'start'
+
+	function section(mutates self, name String, flags Count, size Count = referenceRoom, kind Count = kindBits) returns Count
+		sections.push(CraftedElfSection.make(name, kind: kind, flags: flags, bytes: zeros(size)))
+		relocations.push(ByteArray.create(0))
+		return sections.count()
+	end 'section'
+
+	function symbol(mutates self, consumes symbol CraftedElfSymbol) returns Count
+		symbols.push(symbol)
+		return symbols.count()
+	end 'symbol'
+
+	function defined(mutates self, name String, section Count, binding Count = elfSymbolGlobal, value Count = 0) returns Count
+		return self.symbol(CraftedElfSymbol.make(name, binding: binding, section: section, value: value))
+	end 'defined'
+
+	function wanted(mutates self, name String, binding Count = elfSymbolGlobal, visibility Count = 0) returns Count
+		return self.symbol(CraftedElfSymbol.make(name, binding: binding, section: elfSectionUndefined, visibility: visibility))
+	end 'wanted'
+
+	// refer gives the next room of a section a relocation.
+	function refer(mutates self, section Count, number Count, symbol Count)
+		let place = table.predecessor(section)
+		let taken = table.itemAt(relocations, at: place).count() / target.elfRelocationBytes
+		(try relocations.get(place) otherwise panic("elf part test: no such section")).append(relaEntry(target.product(taken, b: referenceRoom), number: number, symbol: symbol, addend: 0))
+	end 'refer'
+
+	function group(mutates self, signature Count, members table.Places)
+		var held = [elfGroupComdat] as table.Places
+		held.append(members.clone())
+		groups.push(CraftedElfSection.make(".group", kind: elfSectionGroup, flags: 0, bytes: words(held), info: signature, entryBytes: elfGroupWordBytes))
+	end 'group'
+
+	function file(machine Count) returns ByteArray
+		var all = sections.clone()
+		all.append(groups.clone())
+		for i in 0 upto sections.count() 'tables'
+			let entries = table.itemAt(relocations, at: i)
+			if not entries.isEmpty() then all.push(CraftedElfSection.make(".rela{sections.get(i).name}", kind: elfSectionRelocations, flags: 0, bytes: entries.clone(), info: table.successor(i), entryBytes: target.elfRelocationBytes))
+		end 'tables'
+		let symbolsAt = table.successor(all.count())
+		for i in sections.count() upto all.count() 'links'
+			all.get(i).link = symbolsAt
+		end 'links'
+		return CraftedElf.make(all, symbols: symbols.clone(), machine: machine).file()
+	end 'file'
+end 'ElfCrafting'
+
+typealias ElfCraftings = Array with ElfCrafting
+
+// elfDefiner is an object that defines names, each in code of its own section, and refers to nothing.
+function elfDefiner(names ast.StringList, binding Count = elfSymbolGlobal) returns ElfCrafting
+	var object = ElfCrafting.start()
+	for name in names 'names'
+		let code = object.section(".text.{name}", flags: flagsCode)
+		_ = object.defined(name, section: code, binding: binding)
+	end 'names'
+	return object
+end 'elfDefiner'
+
+// elfCaller is an object that defines name in code, its first section, which calls others.
+function elfCaller(name String, calls ast.StringList, number Count = relocationPlt32) returns ElfCrafting
+	var object = ElfCrafting.start()
+	let code = object.section(".text", flags: flagsCode, size: target.product(table.successor(calls.count()), b: referenceRoom))
+	_ = object.defined(name, section: code)
+	for call in calls 'calls'
+		let callee = object.wanted(call)
+		object.refer(code, number: number, symbol: callee)
+	end 'calls'
+	return object
+end 'elfCaller'
+
+function elfArchName(machine Count) returns String
+	return platformOf(machine).archText()
+end 'elfArchName'
+
+function elfSystemIndex(machine Count) returns SystemNameIndex
+	let path = "../../runtime/foreign/{elfArchName(machine)}-linux-system-names.txt"
+	let text = try File.readText(FilePath.init(path)) otherwise panic("elf part test: {path} cannot be read")
+	return SystemNameIndex.of(try readSystemNames(text) otherwise panic("elf part test: {path} is not read"))
+end 'elfSystemIndex'
+
+function elfSupportLink(machine Count) returns LinkArchive
+	let path = "../../runtime/foreign/{elfArchName(machine)}-linux-support.a"
+	return openedArchive("support", file: try File.readBinary(FilePath.init(path)) otherwise panic("elf part test: {path} cannot be read"), platform: platformOf(machine))
+end 'elfSupportLink'
+
+function elfLink(name String, objects ElfCraftings, machine Count = target.elfMachineX64) returns LinkArchive
+	var files = DamagedFiles.create(0)
+	for object in objects 'objects'
+		files.push(object.file(machine))
+	end 'objects'
+	return openedArchive(name, file: craftedArchive(files), platform: platformOf(machine))
+end 'elfLink'
+
+// Reaching is a part as far as what it holds is known, or the words of why there is none.
+type Reaching
+	var reach as Option with PartReach
+	var refusal as String
+
+	static function made(consumes reach PartReach) returns Reaching
+		return Reaching{reach: Option.some(reach), refusal: ""}
+	end 'made'
+
+	static function refused(why PartRefusal) returns Reaching
+		return Reaching{reach: Option.none, refusal: partRefusalText(why)}
+	end 'refused'
+
+	function part() returns borrowed PartReach
+		return match reach 'reach'
+			some(reached) gives reached
+			none gives panic("elf part test: no part: {refusal}")
+		end 'reach'
+	end 'part'
+end 'Reaching'
+
+function reachingOf(consumes request PartRequest) returns Reaching
+	return Reaching.made(try reachedPart(try selectedPart(request)) otherwise (refusal) 'refused'
+		return Reaching.refused(refusal)
+	end 'refused')
+end 'reachingOf'
+
+function elfRequest(consumes archives LinkArchives, functions ast.StringList = ["main"], opens bool = false, machine Count = target.elfMachineX64) returns PartRequest
+	return PartRequest.make(functions.clone(), own: archives, support: elfSupportLink(machine), system: elfSystemIndex(machine), opensLibraries: opens, platform: platformOf(machine))
+end 'elfRequest'
+
+// elfReaching is the part of one archive "a" of objects.
+function elfReaching(objects ElfCraftings, functions ast.StringList = ["main"], opens bool = false, machine Count = target.elfMachineX64) returns Reaching
+	return reachingOf(elfRequest([elfLink("a", objects: objects, machine: machine)], functions: functions, opens: opens, machine: machine))
+end 'elfReaching'
+
+function isOfSupportArchive(reach PartReach, member LinkMember) returns bool
+	return member.archive == reach.selection.request.supportPlace()
+end 'isOfSupportArchive'
+
+// ownMembers are the members taken but the support archive's, in the order they were.
+function ownMembers(reaching Reaching) returns String
+	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	var texts = ast.StringList.create(0)
+	for member in reaching.part().selection.members 'members'
+		if not isOfSupportArchive(reaching.part(), member: member) then texts.push(placeWords(memberPlaceOf(reaching.part().selection.request.archives, member: member)))
+	end 'members'
+	return texts.joined(separator: " ")
+end 'ownMembers'
+
+function suppliedMembers(reaching Reaching) returns String
+	var texts = ast.StringList.create(0)
+	for member in reaching.part().selection.members 'members'
+		if isOfSupportArchive(reaching.part(), member: member) then texts.push(memberPlaceOf(reaching.part().selection.request.archives, member: member).member.clone())
+	end 'members'
+	return texts.joined(separator: " ")
+end 'suppliedMembers'
+
+// SectionPlace is where the bytes of a section are in its object: the header that they are of and the offset past its start, which is
+// not zero for an entry of call frames alone.
+type SectionPlace
+	var member as String
+	var header as Count
+	var at as Count
+
+	static function make(consumes member String, header Count, at Count) returns SectionPlace
+		return SectionPlace{member: member, header: header, at: at}
+	end 'make'
+
+	function text() returns String
+		return "{member} {header}"
+	end 'text'
+end 'SectionPlace'
+
+function placeOfSection(reach PartReach, number Count) returns SectionPlace
+	let member = reach.memberHolding(number)
+	let name = memberPlaceOf(reach.selection.request.archives, member: member).member.clone()
+	let own = try number - member.firstSection otherwise panic("elf part test: a section before its member's")
+	let held = reach.sectionAt(number)
+	if held.kind != SectionKind.frameShared and held.kind != SectionKind.frameEntry then return SectionPlace.make(name, header: table.successor(own), at: 0)
+	let entry = held.contents.clone().unwrap()
+	for i in 0 upto member.model.sections.count() 'headers'
+		let whole = table.itemAt(member.model.sections, at: i)
+		if whole.kind != SectionKind.discarded or whole.name != elfCallFrames or not whole.contents.isSome() then continue 'headers'
+		let span = whole.contents.clone().unwrap()
+		if entry.start >= span.start and entry.start < span.finish() then return SectionPlace.make(name, header: table.successor(i), at: entry.start - span.start)
+	end 'headers'
+	panic("elf part test: an entry of no section of call frames")
+end 'placeOfSection'
+
+// leadText is what a target is, in the words of link.facts.
+function leadText(reach PartReach, leads LinkTarget, named String) returns String
+	return match leads 'leads'
+		section(number, at) gives "support {named}" if isOfSupportArchive(reach, member: reach.memberHolding(number)) else "in {placeOfSection(reach, number: number).text()} +{at}"
+		absolute(value) gives "zero" if value == 0 else "absolute {value}"
+		common(name) gives "common {reach.selection.names.at(name).text} +0"
+		imageStart gives "image"
+		imported(name) gives "jump {reach.selection.names.at(name).text}"
+		importedWord(name) gives "slot {reach.selection.names.at(name).text}"
+		importedAddress(name) gives "imported {reach.selection.names.at(name).text}"
+		word(at) gives wordText(reach, holds: table.itemAt(reach.words, at: at), named: named)
+		setStart(set) gives "start {table.itemAt(reach.linkSets, at: set).name}"
+		setStop(set) gives "stop {table.itemAt(reach.linkSets, at: set).name}"
+		missing(name) gives "missing {reach.selection.names.at(name).text}"
+	end 'leads'
+end 'leadText'
+
+// wordText leaves out the word that holds zero, as the facts do.
+function wordText(reach PartReach, holds LinkTarget, named String) returns String
+	let held = leadText(reach, leads: holds, named: named)
+	return held if held == "zero" else "word {held}"
+end 'wordText'
+
+function pushReferences(mutates lines ast.StringList, reach PartReach, section Count)
+	let place = placeOfSection(reach, number: section)
+	let m = table.itemAt(reach.selection.names.memberOf, at: section)
+	for relocation in reach.sectionAt(section).relocations 'relocations'
+		// An FDE's place of its CIE is no relocation of the object's.
+		if reach.sectionAt(section).kind == SectionKind.frameEntry and relocation.at as Count == frameKindAt then continue 'relocations'
+		let leads = knownTarget(reach, m: m, relocation: relocation)
+		lines.push("at {place.text()} {target.sum(place.at, b: relocation.at as Count)} {leadText(reach, leads: leads, named: referenceName(reach, section: section, relocation: relocation))}")
+	end 'relocations'
+end 'pushReferences'
+
+// frameLine is an entry of call frames, an FDE with the offset of its CIE.
+function frameLine(reach PartReach, section Count) returns String
+	let place = placeOfSection(reach, number: section)
+	let held = reach.sectionAt(section)
+	if held.kind == SectionKind.frameShared then return "cie {place.text()} {place.at}"
+	let back = table.itemAt(held.relocations, at: table.predecessor(held.relocations.count()))
+	match knownTarget(reach, m: table.itemAt(reach.selection.names.memberOf, at: section), relocation: back) 'shared'
+		section(number, _) then return "fde {place.text()} {place.at} cie {placeOfSection(reach, number: number).at}"
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		importedAddress or
+		word or
+		setStart or
+		setStop or
+		missing then panic("elf part test: an FDE without its CIE")
+	end 'shared'
+end 'frameLine'
+
+// partLines are the live sections of a part but the support archive's, and what their references lead to, in the words of
+// link.facts.
+function partLines(reach PartReach) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	for section in reach.sections 'sections'
+		if isOfSupportArchive(reach, member: reach.memberHolding(section)) then continue 'sections'
+		let held = reach.sectionAt(section)
+		if held.kind == SectionKind.frameShared or held.kind == SectionKind.frameEntry 'frame'
+			lines.push(frameLine(reach, section: section))
+		end 'frame' else if held.size > 0 'plain'
+			// The linker leaves empty sections out.
+			lines.push("live {placeOfSection(reach, number: section).text()}")
+		end 'plain'
+		pushReferences(lines, reach: reach, section: section)
+	end 'sections'
+	return lines
+end 'partLines'
+
+// differences are the lines that one list alone has, each once.
+function differences(expected ast.StringList, received ast.StringList) returns String
+	var counts = table.StringMap.new() as table.StringMap with bool
+	for line in expected 'expected'
+		counts.insert(line.clone(), value: false)
+	end 'expected'
+	var wrong = ast.StringList.create(0)
+	for line in received 'received'
+		if not counts.has(line) then wrong.push("not expected: {line}")
+		counts.insert(line.clone(), value: true)
+	end 'received'
+	for line in expected 'left'
+		if not (try counts.get(line) otherwise panic("elf part test: a line that was not counted")) then wrong.push("lacking: {line}")
+	end 'left'
+	return wrong.joined(separator: "\n")
+end 'differences'
+
+// factOf is a fact without what the link does not decide: the kind of a relocation and its addend.
+function factOf(line String) returns String
+	if not line.startsWith("at ") then return line.clone()
+	let leads = table.itemAt(line.split(" addend "), at: 0).clone()
+	return leads.replace(" {table.itemAt(leads.split(" "), at: 4)} ", with: " ")
+end 'factOf'
+
+function checkElfCase(facts ast.StringList, machine Count) throws TestFailure
+	let folder = "elf/{elfArchName(machine)}"
+	var archives = LinkArchives.create(0)
+	let names = wordsAfter(facts, word: "archives")
+	for name in names 'archives'
+		archives.push(openedArchive(name, file: staticFixture("{folder}/{name}"), platform: platformOf(machine)))
+	end 'archives'
+	let reaching = reachingOf(elfRequest(archives, functions: wordsAfter(facts, word: "functions"), opens: not wordsAfter(facts, word: "dll").isEmpty(), machine: machine))
+	try Expect.equal(reaching.refusal, expected: "")
+	var taken = ast.StringList.create(0)
+	for member in reaching.part().selection.members 'members'
+		let place = memberPlaceOf(reaching.part().selection.request.archives, member: member)
+		if not isOfSupportArchive(reaching.part(), member: member) then taken.push("take {place.archive} {place.member}")
+	end 'members'
+	var taking = ast.StringList.create(0)
+	var holding = ast.StringList.create(0)
+	for fact in facts 'facts'
+		if fact.startsWith("take ") then taking.push(fact.clone())
+		for word in ["live ", "cie ", "fde ", "at "] as ast.StringList 'words'
+			if fact.startsWith(word) then holding.push(factOf(fact))
+		end 'words'
+	end 'facts'
+	try Expect.equal(differences(taking, received: taken), expected: "")
+	try Expect.equal(differences(holding, received: partLines(reaching.part())), expected: "")
+end 'checkElfCase'
+
+test 'a part of ELF objects takes the members, sections and call frames that ld.lld does, and its references lead where they do there'
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		let cases = factCases("elf/{elfArchName(machine)}/link")
+		try Expect.equal(cases.count(), expected: 8)
+		for facts in cases 'cases'
+			try checkElfCase(facts, machine: machine)
+		end 'cases'
+	end 'machines'
+end 'a part of ELF objects takes the members, sections and call frames that ld.lld does, and its references lead where they do there'
+
+// leadsFrom are what the references of the live sections of a part lead to, in the order of their sections, or why there is no part.
+function leadsFrom(reaching Reaching) returns String
+	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	var texts = ast.StringList.create(0)
+	for section in reaching.part().sections 'sections'
+		if not isOfSupportArchive(reaching.part(), member: reaching.part().memberHolding(section)) then pushReferences(texts, reach: reaching.part(), section: section)
+	end 'sections'
+	return texts.joined(separator: "; ")
+end 'leadsFrom'
+
+// liveFrom are the names of the live sections, with the member of each.
+function liveFrom(reaching Reaching) returns String
+	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	var texts = ast.StringList.create(0)
+	for section in reaching.part().sections 'sections'
+		let member = reaching.part().memberHolding(section)
+		if isOfSupportArchive(reaching.part(), member: member) then continue 'sections'
+		texts.push("{memberPlaceOf(reaching.part().selection.request.archives, member: member).member} {reaching.part().sectionAt(section).name}")
+	end 'sections'
+	texts.sort()
+	return texts.joined(separator: "; ")
+end 'liveFrom'
+
+// slotText is how a name of a dynamic library is asked for, none where no slot is of it.
+function slotText(reaching Reaching, name String) returns String
+	for slot in reaching.part().slots 'slots'
+		if slot.name != name then continue 'slots'
+		let library = match slot.library 'library'
+			some(at) gives table.itemAt(reaching.part().selection.request.system.libraries, at: at).clone()
+			none gives "own"
+		end 'library'
+		return "{name} of {library}{" called" if slot.called else ""}{" optional" if slot.optional else ""}"
+	end 'slots'
+	return "no {name}"
+end 'slotText'
+
+// askingBy is an object whose main, or whose data, asks for a name by a relocation.
+function askingBy(number Count, consumes symbol CraftedElfSymbol, section String = ".text", flags Count = flagsCode) returns ElfCrafting
+	var object = elfCaller("main", calls: ast.StringList.create(0))
+	var at = 1 as Count
+	if section != ".text" then at = object.section(section, flags: flags)
+	let asked = object.symbol(symbol)
+	object.refer(at, number: number, symbol: asked)
+	return object
+end 'askingBy'
+
+function wantedSymbol(name String, binding Count = elfSymbolGlobal, visibility Count = 0) returns CraftedElfSymbol
+	return CraftedElfSymbol.make(name, binding: binding, section: elfSectionUndefined, visibility: visibility)
+end 'wantedSymbol'
+
+test 'a relocation says what it gets of a name of the system: the jump, the word or, in data, the address'
+	var object = elfCaller("main", calls: ["qsort"])
+	let variable = object.wanted("stdout")
+	let allocator = object.wanted("malloc")
+	object.refer(1, number: relocationGot, symbol: variable)
+	let data = object.section(".data", flags: flagsData)
+	object.refer(data, number: relocation64, symbol: allocator)
+	let constants = object.section(".data.rel.ro", flags: flagsData)
+	object.refer(constants, number: relocation64, symbol: variable)
+	let reaching = elfReaching([object])
+	try Expect.equal(leadsFrom(reaching), expected: "at 0.obj 1 0 jump qsort; at 0.obj 1 8 slot stdout; at 0.obj 2 0 imported malloc; at 0.obj 3 0 imported stdout")
+	for name in ["qsort of libc.so.6 called", "stdout of libc.so.6", "malloc of libc.so.6"] as ast.StringList 'slots'
+		Expect.equal(slotText(reaching, name: name.split(" ").get(0)), expected: name)
+	end 'slots'
+end 'a relocation says what it gets of a name of the system: the jump, the word or, in data, the address'
+
+test 'a name of a dynamic library that is used as if the image held it is refused'
+	for name in ["stdout", "qsort"] as ast.StringList 'names'
+		for number in [relocationPc32, relocationPc64] 'x64'
+			Expect.equal(leadsFrom(elfReaching([askingBy(number, symbol: wantedSymbol(name))])), expected: "a(0.obj): {name} used directly in .text")
+		end 'x64'
+		Expect.equal(leadsFrom(elfReaching([askingBy(relocationPc32, symbol: wantedSymbol(name), section: ".data", flags: flagsData)])), expected: "a(0.obj): {name} used directly in .data")
+		for number in [relocationPage, relocationLow] 'arm64'
+			Expect.equal(leadsFrom(elfReaching([askingBy(number, symbol: wantedSymbol(name))], machine: target.elfMachineArm64)), expected: "a(0.obj): {name} used directly in .text")
+		end 'arm64'
+	end 'names'
+	Expect.equal(leadsFrom(elfReaching([askingBy(relocationPc32, symbol: wantedSymbol("theirs"))], opens: true)), expected: "a(0.obj): theirs used directly in .text")
+	Expect.equal(leadsFrom(elfReaching([askingBy(relocationPlt32, symbol: wantedSymbol("stdout"))])), expected: "a(0.obj): data stdout of libc.so.6 in .text")
+end 'a name of a dynamic library that is used as if the image held it is refused'
+
+test 'each target has one word, whatever the names and the references by which it is asked for'
+	var object = elfCaller("main", calls: ast.StringList.create(0))
+	(try object.sections.get(0) otherwise panic("elf part test: no code")).bytes = zeros(80)
+	(try object.sections.get(0) otherwise panic("elf part test: no code")).size = 80
+	let data = object.section(".data", flags: flagsData)
+	var symbols = table.Places.create(0)
+	symbols.push(object.defined("local", section: data, binding: elfSymbolLocal))
+	symbols.push(object.symbol(CraftedElfSymbol.make("hidden", binding: elfSymbolGlobal, section: data, visibility: elfVisibilityHidden)))
+	symbols.push(object.defined("further", section: data, value: 4))
+	symbols.push(object.symbol(CraftedElfSymbol.make("shared", binding: elfSymbolGlobal, section: elfSectionCommon, value: 8, size: 8)))
+	symbols.push(object.defined("fixed", section: elfSectionAbsolute, value: 7))
+	for _ in 0 upto 2 'twice'
+		for symbol in symbols 'symbols'
+			object.refer(1, number: relocationGot, symbol: symbol)
+		end 'symbols'
+	end 'twice'
+	let reaching = elfReaching([object])
+	try Expect.equal(reaching.refusal, expected: "")
+	var held = ast.StringList.create(0)
+	for word in reaching.part().words 'words'
+		let text = leadText(reaching.part(), leads: word, named: "own")
+		if text != "support own" then held.push(text)
+	end 'words'
+	Expect.equal(held.joined(separator: "; "), expected: "in 0.obj 2 +0; in 0.obj 2 +4; common shared +0; absolute 7")
+end 'each target has one word, whatever the names and the references by which it is asked for'
+
+test 'a weak name that nobody has is zero, and one that somebody may have is asked for when the type is opened'
+	let weak = elfSymbolWeak
+	let zero = "at 0.obj 1 0 zero"
+	for number in [relocationGot, relocationPlt32, relocationPc32] 'nobody'
+		Expect.equal(leadsFrom(elfReaching([askingBy(number, symbol: wantedSymbol("nobody", binding: weak))])), expected: zero)
+	end 'nobody'
+	// Its own member is not taken for it, and stands for it where something else takes that one.
+	let asking = askingBy(relocationPlt32, symbol: wantedSymbol("x", binding: weak))
+	Expect.equal(ownMembers(elfReaching([asking.clone(), elfDefiner(["x"])])), expected: "a(0.obj)")
+	var both = asking.clone()
+	_ = both.wanted("y")
+	Expect.equal(leadsFrom(elfReaching([both, elfDefiner(["y", "x"])])), expected: "at 0.obj 1 0 in 1.obj 2 +0")
+	let system = elfReaching([askingBy(relocationGot, symbol: wantedSymbol("strlen", binding: weak))])
+	Expect.equal(slotText(system, name: "strlen"), expected: "strlen of libc.so.6")
+	let glibc = elfReaching([askingBy(relocationGot, symbol: wantedSymbol("gnu_get_libc_version", binding: weak))])
+	Expect.equal(slotText(glibc, name: "gnu_get_libc_version"), expected: "gnu_get_libc_version of libc.so.6 optional")
+	let opened = elfReaching([askingBy(relocationPlt32, symbol: wantedSymbol("nobody", binding: weak))], opens: true)
+	Expect.equal(slotText(opened, name: "nobody"), expected: "nobody of own called optional")
+	// Another object that cannot do without it asks for it.
+	let strong = [askingBy(relocationPlt32, symbol: wantedSymbol("nobody", binding: weak)), elfCaller("other", calls: ["nobody"])] as ElfCraftings
+	Expect.equal(leadsFrom(elfReaching(strong, functions: ["main", "other"])), expected: "1 missing: nobody by a(0.obj)")
+	Expect.equal(slotText(elfReaching(strong, functions: ["main", "other"], opens: true), name: "nobody"), expected: "nobody of own called")
+	// What the type declares it cannot do without either.
+	Expect.equal(leadsFrom(elfReaching([asking], functions: ["main", "x"])), expected: "1 missing: x by the type")
+end 'a weak name that nobody has is zero, and one that somebody may have is asked for when the type is opened'
+
+test 'a distance to a fixed address is one only in an image that does not move'
+	var request = elfRequest([elfLink("a", objects: [askingBy(relocationPlt32, symbol: wantedSymbol("nobody", binding: elfSymbolWeak))])])
+	request.image.moves = true
+	Expect.equal(leadsFrom(reachingOf(request)), expected: "a(0.obj): absolute nobody in .text")
+end 'a distance to a fixed address is one only in an image that does not move'
+
+test 'no library is asked for a name that is the part\'s alone or that has its version in it'
+	for name in ["qsort", "nobody"] as ast.StringList 'names'
+		let hidden = askingBy(relocationPlt32, symbol: wantedSymbol(name, visibility: elfVisibilityHidden))
+		Expect.equal(leadsFrom(elfReaching([hidden], opens: true)), expected: "1 missing: {name} by a(0.obj)")
+		let weakly = askingBy(relocationPlt32, symbol: wantedSymbol(name, binding: elfSymbolWeak, visibility: elfVisibilityHidden))
+		Expect.equal(leadsFrom(elfReaching([weakly], opens: true)), expected: "at 0.obj 1 0 zero")
+	end 'names'
+	Expect.equal(leadsFrom(elfReaching([askingBy(relocationPlt32, symbol: wantedSymbol("memcpy@GLIBC_2.2.5"))], opens: true)), expected: "1 missing: memcpy@GLIBC_2.2.5 by a(0.obj)")
+end 'no library is asked for a name that is the part\'s alone or that has its version in it'
+
+// groupedCopy is an object that defines get, and in a group of the name that a local symbol gives, as GCC's of a constructor, the
+// function f, constants that nothing refers to, and what more a section of a name and of flags is.
+function groupedCopy(get String, more String = ".rodata.more", flags Count = flagsConstants) returns ElfCrafting
+	var object = elfDefiner([get.clone()])
+	let code = object.section(".text.f", flags: flagsCode)
+	let constants = object.section(".rodata.f", flags: flagsConstants)
+	let last = object.section(more, flags: flags)
+	let signature = object.defined("fD5", section: code, binding: elfSymbolLocal)
+	_ = object.defined("f", section: code, binding: elfSymbolWeak)
+	object.group(signature, members: [code, constants, last])
+	return object
+end 'groupedCopy'
+
+test 'one group of a name is taken, by the name alone, and one live section of it brings the rest'
+	let copies = [elfCaller("main", calls: ["f", "one", "two"]), groupedCopy("one"), groupedCopy("two")] as ElfCraftings
+	let reaching = elfReaching(copies)
+	Expect.equal(ownMembers(reaching), expected: "a(0.obj) a(1.obj) a(2.obj)")
+	Expect.equal(liveFrom(reaching), expected: "0.obj .text; 1.obj .rodata.f; 1.obj .rodata.more; 1.obj .text.f; 1.obj .text.one; 2.obj .text.two")
+	Expect.equal(liveFrom(elfReaching([elfCaller("main", calls: ["one"]), groupedCopy("one")])), expected: "0.obj .text; 1.obj .text.one")
+end 'one group of a name is taken, by the name alone, and one live section of it brings the rest'
+
+test 'a section of a group that runs unasked or is to stay is live where its copy is the one taken'
+	let live = "0.obj .text; 1.obj .rodata.f; 1.obj .text.f; 1.obj .text.one; 1.obj MORE; 2.obj .text.two"
+	for (name, flags) in [(".init_array", flagsData), (".fini_array", flagsData), ("notes", flagsConstants or elfFlagRetained)] 'kept'
+		let copies = [elfCaller("main", calls: ["one", "two"]), groupedCopy("one", more: name, flags: flags), groupedCopy("two", more: name, flags: flags)] as ElfCraftings
+		var expected = live.replace("1.obj MORE", with: "1.obj {name}").split("; ")
+		expected.sort()
+		Expect.equal(liveFrom(elfReaching(copies)), expected: expected.joined(separator: "; "))
+	end 'kept'
+end 'a section of a group that runs unasked or is to stay is live where its copy is the one taken'
+
+test 'a table of terminators is live and of whole words'
+	var object = elfCaller("main", calls: ast.StringList.create(0))
+	let last = object.section(".fini_array.101", flags: flagsData)
+	object.refer(last, number: relocation64, symbol: 1)
+	_ = object.section(".dtors", flags: flagsData)
+	Expect.equal(liveFrom(elfReaching([object.clone()])), expected: "0.obj .dtors; 0.obj .fini_array.101; 0.obj .text")
+	_ = object.section(".fini_array", flags: flagsData, size: 12)
+	Expect.equal(liveFrom(elfReaching([object])), expected: "a(0.obj): misshapen .fini_array")
+end 'a table of terminators is live and of whole words'
+
+// setAsker is an object whose main asks for the ends of the set "rows" by a binding, beside the sections of the names.
+function setAsker(sections ast.StringList, binding Count = elfSymbolGlobal, flags Count = flagsConstants) returns ElfCrafting
+	var object = ElfCrafting.start()
+	let code = object.section(".text", flags: flagsCode, size: 16)
+	_ = object.defined("main", section: code)
+	for name in ["__start_rows", "__stop_rows"] as ast.StringList 'ends'
+		let asked = object.wanted(name, binding: binding)
+		object.refer(code, number: relocationGot, symbol: asked)
+	end 'ends'
+	for name in sections 'sections'
+		_ = object.section(name, flags: flags)
+	end 'sections'
+	return object
+end 'setAsker'
+
+test 'the ends of a set are those of its live sections, which are all of one kind'
+	let ends = "at 0.obj 1 0 word start rows; at 0.obj 1 8 word stop rows"
+	Expect.equal(leadsFrom(elfReaching([setAsker(["rows", "rows", "other"])])), expected: ends)
+	Expect.equal(leadsFrom(elfReaching([setAsker(["rows"], binding: elfSymbolWeak)])), expected: ends)
+	let two = elfReaching([setAsker(["rows", "rows", "other"])])
+	Expect.equal(table.itemAt(two.part().linkSets, at: 0).sections.count(), expected: 2)
+	// No other name is one of its sections, and none that no image holds is.
+	for (name, flags) in [("rows.more", flagsConstants), ("rowsets", flagsConstants), ("rows", 0 as Count)] 'others'
+		Expect.equal(leadsFrom(elfReaching([setAsker([name.clone()], flags: flags)], opens: true)), expected: "2 missing: __start_rows by a(0.obj); __stop_rows by a(0.obj)")
+		Expect.equal(leadsFrom(elfReaching([setAsker([name.clone()], binding: elfSymbolWeak, flags: flags)], opens: true)), expected: "at 0.obj 1 0 zero; at 0.obj 1 8 zero")
+	end 'others'
+	var asking = setAsker(["rows"])
+	_ = asking.wanted("get")
+	var writable = elfDefiner(["get"])
+	_ = writable.section("rows", flags: flagsData)
+	Expect.equal(leadsFrom(elfReaching([asking, writable.clone()])), expected: "rows of two kinds: a(0.obj) a(1.obj)")
+	var unasking = elfCaller("main", calls: ["get"])
+	_ = unasking.section("rows", flags: flagsConstants)
+	Expect.equal(elfReaching([unasking, writable]).refusal, expected: "")
+end 'the ends of a set are those of its live sections, which are all of one kind'
+
+test 'an end of a set brings the sections that only a group has, and a member may define an end itself'
+	var asking = setAsker(ast.StringList.create(0))
+	_ = asking.wanted("one")
+	Expect.equal(liveFrom(elfReaching([asking, groupedCopy("one", more: "rows")])), expected: "0.obj .text; 1.obj .rodata.f; 1.obj .text.f; 1.obj .text.one; 1.obj rows")
+	var own = setAsker(["rows"])
+	_ = own.wanted("get")
+	var definer = elfDefiner(["get", "__start_rows"])
+	Expect.equal(leadsFrom(elfReaching([own, definer])), expected: "at 0.obj 1 0 word in 1.obj 2 +0; at 0.obj 1 8 word stop rows")
+	let declared = ["main", "__start_rows"] as ast.StringList
+	Expect.equal(leadsFrom(elfReaching([setAsker(["rows"])], functions: declared)), expected: "__start_rows is no function")
+	Expect.equal(leadsFrom(elfReaching([elfCaller("main", calls: ast.StringList.create(0))], functions: declared)), expected: "1 missing: __start_rows by the type")
+end 'an end of a set brings the sections that only a group has, and a member may define an end itself'
+
+test 'each part of ELF objects has the routine that starts it, whose name and three more no library defines'
+	let reaching = elfReaching([elfCaller("main", calls: ast.StringList.create(0))])
+	Expect.equal(suppliedMembers(reaching), expected: "start.o dsohandle.o")
+	let start = reaching.part().known(reaching.part().selection.start.clone().unwrap()).clone()
+	Expect.equal(leadText(reaching.part(), leads: start, named: partStartRoutine), expected: "support {partStartRoutine}")
+	for name in [partStartRoutine.clone(), "__dso_handle", "__maxon_past_end", "__maxon_without_mode"] as ast.StringList 'names'
+		Expect.equal(ownMembers(elfReaching([elfCaller("main", calls: ["get"]), elfDefiner(["get", name.clone()])])), expected: "{name} is reserved: a(1.obj)")
+		Expect.equal(ownMembers(elfReaching([elfCaller("main", calls: ["get"]), elfDefiner(["get", name.clone()], binding: elfSymbolWeak)])), expected: "a(0.obj) a(1.obj)")
+	end 'names'
+	// A member that nothing asks for may define what it will.
+	Expect.equal(ownMembers(elfReaching([elfCaller("main", calls: ast.StringList.create(0)), elfDefiner([partStartRoutine])])), expected: "a(0.obj)")
+end 'each part of ELF objects has the routine that starts it, whose name and three more no library defines'
+
+test 'a library\'s own function stands before one of the support archive, whichever name brings a member first'
+	let main = elfCaller("main", calls: ["strlcat", "get"])
+	let get = elfCaller("get", calls: ["strlcpy"])
+	// The support archive has both in one member, which strlcat brings before anything asks for strlcpy.
+	for binding in [elfSymbolGlobal, elfSymbolWeak] 'bindings'
+		let reaching = elfReaching([main.clone(), get.clone(), elfDefiner(["strlcpy"], binding: binding)])
+		Expect.equal(leadsFrom(reaching), expected: "at 0.obj 1 0 support strlcat; at 0.obj 1 8 in 1.obj 1 +0; at 1.obj 1 0 in 2.obj 1 +0")
+	end 'bindings'
+	Expect.equal(leadsFrom(elfReaching([main.clone(), get.clone()])), expected: "at 0.obj 1 0 support strlcat; at 0.obj 1 8 in 1.obj 1 +0; at 1.obj 1 0 support strlcpy")
+	// Where nothing else brings the support archive's member, it stays out.
+	Expect.equal(suppliedMembers(elfReaching([elfCaller("main", calls: ["strlcpy"]), elfDefiner(["strlcpy"])])), expected: "start.o dsohandle.o")
+	// One that is brought for another name counts as much, before the support archive's and after it.
+	let brings = [main.clone(), elfDefiner(["get", "strlcpy", "strlcat"], binding: elfSymbolWeak)] as ElfCraftings
+	Expect.equal(leadsFrom(elfReaching(brings)), expected: "at 0.obj 1 0 in 1.obj 3 +0; at 0.obj 1 8 in 1.obj 1 +0")
+	// Of two archives, and where the type declares the function itself.
+	let split = [elfLink("a", objects: [main]), elfLink("b", objects: [get, elfDefiner(["strlcpy"])])] as LinkArchives
+	Expect.equal(ownMembers(reachingOf(elfRequest(split, functions: ["main", "strlcpy"]))), expected: "a(0.obj) b(1.obj) b(0.obj)")
+end 'a library\'s own function stands before one of the support archive, whichever name brings a member first'
+
+function callOf(machine Count) returns Count
+	return relocationPlt32 if machine == target.elfMachineX64 else relocationCall
+end 'callOf'
+
+// suppliedSections are the names of the live sections of the support archive, those of call frames counted.
+function suppliedSections(reach PartReach) returns String
+	var names = ast.StringList.create(0)
+	var shared = 0 as Count
+	var entries = 0 as Count
+	for number in reach.sections 'sections'
+		if not isOfSupportArchive(reach, member: reach.memberHolding(number)) then continue 'sections'
+		let section = reach.sectionAt(number)
+		if section.kind == SectionKind.frameShared 'shared'
+			shared = table.successor(shared)
+		end 'shared' else if section.kind == SectionKind.frameEntry 'entry'
+			entries = table.successor(entries)
+		end 'entry' else 'named'
+			names.push(section.name.clone())
+		end 'named'
+	end 'sections'
+	names.sort()
+	return "{names.joined(separator: " ")}; {shared} CIE {entries} FDE"
+end 'suppliedSections'
+
+test 'the support archive gives a part the functions that it reaches and no other of their members'
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		let bare = elfReaching([elfCaller("main", calls: ast.StringList.create(0))], machine: machine)
+		try Expect.equal(suppliedSections(bare.part()), expected: ".bss .rodata .text.__maxon_part_start .text.end_part; 1 CIE 2 FDE")
+		let calls = elfReaching([elfCaller("main", calls: ["__memcpy_chk"], number: callOf(machine))], machine: machine)
+		try Expect.equal(calls.refusal, expected: "")
+		try Expect.equal(suppliedSections(calls.part()), expected: ".bss .rodata .rodata.str1.1 .rodata.str1.1 .text.__maxon_part_start .text.__maxon_past_end .text.__memcpy_chk .text.end_part .text.end_program; 3 CIE 5 FDE")
+		Expect.equal(slotText(calls, name: "memcpy"), expected: "memcpy of libc.so.6 called")
+		// Its member also calls this one, in a function that nothing calls.
+		Expect.equal(slotText(calls, name: "wmemset"), expected: "no wmemset")
+	end 'machines'
+end 'the support archive gives a part the functions that it reaches and no other of their members'
+
+test 'what only a dead function of the support archive asks for is neither taken nor missing'
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		let call = callOf(machine)
+		// The type's own archive has a function that a dead one of the member calls, and asks there for what nobody has.
+		let own = [elfCaller("main", calls: ["__memcpy_chk"], number: call), elfCaller("wmemset", calls: ["nobody"], number: call), elfDefiner(["memcpy"])] as ElfCraftings
+		Expect.equal(ownMembers(elfReaching(own, machine: machine)), expected: "a(0.obj) a(2.obj)")
+		var live = own.clone()
+		try live.set(0, value: elfCaller("main", calls: ["__wmemset_chk"], number: call)) otherwise panic("elf part test: no first object")
+		Expect.equal(ownMembers(elfReaching(live, machine: machine)), expected: "1 missing: nobody by a(1.obj)")
+	end 'machines'
+end 'what only a dead function of the support archive asks for is neither taken nor missing'
+
+test 'each function of the support archive finds what it calls'
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		let system = elfSystemIndex(machine)
+		let support = elfSupportLink(machine)
+		var names = ast.StringList.create(0)
+		support.archive.addDefinedNames(names)
+		var lacking = ast.StringList.create(0)
+		for name in names 'names'
+			let caller = elfLink("a", objects: [elfCaller("main", calls: [name.clone()], number: callOf(machine))], machine: machine)
+			let reaching = reachingOf(PartRequest.make(["main"], own: [caller], support: support.clone(), system: system.clone(), opensLibraries: false, platform: platformOf(machine)))
+			if not reaching.reach.isSome() then lacking.push("{name}: {reaching.refusal}")
+		end 'names'
+		Expect.equal(lacking.joined(separator: "; "), expected: "")
+	end 'machines'
+end 'each function of the support archive finds what it calls'
+
+let damagedElfCopies = 2000 as Count
+
+let elfDamageSeed = 1173 as Count
+
+let damagedElfArchives = ["glue.a", "weak.a", "common.a", "comdat.a", "sets.a", "frames.a", "ctors.a", "old_ctors.a", "asm.a", "legacy.a"]
+
+// Each copy is linked with an object that calls every name that it defines.
+test 'every damaged copy of an ELF archive is reached or refused'
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		let platform = platformOf(machine)
+		let call = callOf(machine)
+		var archives = DamagedFiles.create(0)
+		for name in damagedElfArchives 'archives'
+			archives.push(staticFixture("elf/{elfArchName(machine)}/{name}"))
+		end 'archives'
+		let system = elfSystemIndex(machine)
+		let support = elfSupportLink(machine)
+		var random = table.DamageRandom.seeded(elfDamageSeed)
+		var made = 0 as Count
+		var refused = 0 as Count
+		for i in 0 upto damagedElfCopies 'copies'
+			let copy = bodyDamaged(table.itemAt(archives, at: i mod archives.count()), random: random, platform: platform)
+			let archive = try readObjectArchive(copy, platform: platform) otherwise 'unread'
+				refused = refused + 1
+				continue 'copies'
+			end 'unread'
+			var functions = ast.StringList.create(0)
+			archive.addDefinedNames(functions)
+			let request = PartRequest.make(["main"], own: [elfLink("asker", objects: [elfCaller("main", calls: functions, number: call)], machine: machine), LinkArchive.make("damaged", archive: archive)], support: support.clone(), system: system.clone(), opensLibraries: i mod 2 == 0, platform: platform)
+			_ = try reachedPart(try selectedPart(request)) otherwise 'refusal'
+				refused = refused + 1
+				continue 'copies'
+			end 'refusal'
+			made = made + 1
+		end 'copies'
+		Expect.equal(made > 200 and refused > 200, expected: true, message: "{made} made and {refused} refused")
+	end 'machines'
+end 'every damaged copy of an ELF archive is reached or refused'

@@ -18,26 +18,54 @@ export typealias LinkArchives = Array with LinkArchive
 // What every text calls the support archive, which is no file of the type's.
 let supportShownName = "the C support library that comes with Maxon"
 
+// partStartRoutine is the routine of the support archive that runs the initializers of a part of ELF objects and has C run its
+// terminators.
+let partStartRoutine = "__maxon_part_start"
+
+// What stands between a name and its version in a symbol of ELF.
+let elfVersionMark = "@"
+
+// PartTarget is the image that a part is for: its processor, whether its objects are ELF's, and whether the system may put it
+// elsewhere than the link does.
+type PartTarget
+	var arch as ast.TargetArch
+	var isElf as bool
+	var moves as bool
+
+	static function of(platform ast.Target) returns PartTarget
+		let ofCoff = linksCoff(platform)
+		return PartTarget{arch: platform.arch, isElf: not ofCoff, moves: ofCoff}
+	end 'of'
+end 'PartTarget'
+
 // PartRequest is what a part is made from: the C functions that the type declares, its archives in its order with the
-// support archive after them, the system's names, and whether the type names dynamic libraries too, in which its open looks
-// for the names that nobody here has.
+// support archive after them, the system's names, whether the type names dynamic libraries too, in which its open looks
+// for the names that nobody here has, and the image that the part is for.
 export type PartRequest
 	var functions as ast.StringList
 	var archives as LinkArchives
 	var system as SystemNameIndex
 	var opensLibraries as bool
+	var image as PartTarget
 
-	export static function make(consumes functions ast.StringList, consumes own LinkArchives, consumes support LinkArchive, consumes system SystemNameIndex, opensLibraries bool) returns PartRequest
+	export static function make(consumes functions ast.StringList, consumes own LinkArchives, consumes support LinkArchive, consumes system SystemNameIndex, opensLibraries bool, platform ast.Target) returns PartRequest
 		var routines = support
 		routines.name = supportShownName.clone()
 		var archives = own
 		archives.push(routines)
-		return PartRequest{functions: functions, archives: archives, system: system, opensLibraries: opensLibraries}
+		return PartRequest{functions: functions, archives: archives, system: system, opensLibraries: opensLibraries, image: PartTarget.of(platform)}
 	end 'make'
 
 	function supportPlace() returns Count
 		return table.predecessor(archives.count())
 	end 'supportPlace'
+
+	// givesReachedAlone is whether a member of an archive gives a part only the sections that something live refers to and those that
+	// are to stay: ELF's support archive, whose members hold many functions each. The members of the type's own give all that no
+	// group holds, and so do those of Windows' support archive, which is written for that.
+	function givesReachedAlone(archive Count) returns bool
+		return image.isElf and archive == self.supportPlace()
+	end 'givesReachedAlone'
 
 	// turns is how often the search for a name asks an archive: the support archive, the type's in their order, and the
 	// support archive again.
@@ -50,14 +78,16 @@ export type PartRequest
 	end 'archiveAsked'
 
 	// definerAt is the member that a turn takes for a name, none where it has none for it. The first turn leaves a name that
-	// the support archive has as another name of something to the type's archives where one of them has it, so that a
-	// library's own comes before it. The support archive is no library of the type's, so it answers for no name that the type
-	// alone declares.
-	function definerAt(turn Count, name String, searched bool) returns Option with Count
+	// the support archive has as another name of something, or, of ELF's, by any but a reserved definition, to the type's
+	// archives where one of them has it, so that a library's own comes before it. The support archive is no library of the
+	// type's, so it answers for no name that the type alone declares.
+	function definerAt(turn Count, name String, searched bool, reserved bool) returns Option with Count
 		let place = self.archiveAsked(turn)
 		let supported = place == self.supportPlace()
 		if supported and not searched then return Option.none
-		return table.itemAt(archives, at: place).archive.definerOf(name, outright: supported and turn == 0 and self.typeHas(name))
+		let contested = supported and turn == 0 and self.typeHas(name)
+		if contested and image.isElf and not reserved then return Option.none
+		return table.itemAt(archives, at: place).archive.definerOf(name, outright: contested)
 	end 'definerAt'
 
 	function typeHas(name String) returns bool
@@ -66,6 +96,36 @@ export type PartRequest
 		end 'archives'
 		return false
 	end 'typeHas'
+
+	// isSystems is whether the system's libraries give a name.
+	function isSystems(name LinkName) returns bool
+		return system.has(name.text) and self.mayLeave(name)
+	end 'isSystems'
+
+	// mayBeImported is whether the open looks for a name that nobody here has: in the type's own libraries, or, for one that is
+	// asked for weakly, in the system's, some versions of which have it.
+	function mayBeImported(name LinkName) returns bool
+		return self.mayLeave(name) and (opensLibraries or (name.isAskedWeakly() and system.glibcLibraryOf(name.text).isSome()))
+	end 'mayBeImported'
+
+	// mayLeave is whether a library outside the part may have a name: none has one that is the part's alone, or a name of ELF's
+	// with its version in it.
+	function mayLeave(name LinkName) returns bool
+		return not (name.isInner or (image.isElf and name.text.contains(elfVersionMark)))
+	end 'mayLeave'
+
+	// libraryOf is the place among the system's of the library in which the open looks for a name that is imported, none for the
+	// type's own libraries.
+	function libraryOf(name LinkName) returns Option with Count
+		let listed = system.placeOf(name.text)
+		if listed.isSome() then return Option.some(listed.unwrap().library)
+		if opensLibraries then return Option.none
+		let library = system.glibcLibraryOf(name.text).unwrap()
+		for (at, known) in system.libraries.enumerated() 'libraries'
+			if known == library then return Option.some(at as Count)
+		end 'libraries'
+		panic("objects: a library of the system's that no name is bound to")
+	end 'libraryOf'
 end 'PartRequest'
 
 // MemberPlace names a member of an archive.
@@ -111,6 +171,8 @@ export union PartFault
 	misshapen(section String)
 	// Data of a dynamic library used without the word that holds its address.
 	importedData(section String, name String, dll String)
+	// A name of a dynamic library used as if the image held it, by a distance or a part of its address.
+	importedDirectly(section String, name String)
 	// A reference to what is in no image: a section that is discarded, or that another member's copy stands for.
 	unplaced(section String, symbol String)
 	// A distance to an absolute address, or its place in a section.
@@ -124,6 +186,8 @@ export union PartRefusal implements Error
 	archive(name String, why ObjectRefusal)
 	member(place MemberPlace, why PartFault)
 	duplicate(name String, first MemberPlace, second MemberPlace)
+	// A member of the type's defines a name that the support archive keeps for itself.
+	reserved(name String, by MemberPlace)
 	// Two members give a name that nothing defines different names to stand for it.
 	fallbacks(name String, first MemberPlace, second MemberPlace)
 	fallbackCycle(name String)
@@ -131,6 +195,10 @@ export union PartRefusal implements Error
 	// are.
 	missing(names MissingNames, count Count, unread UnreadMembers, unreadCount Count)
 	notCode(function String)
+	// The sections of a name whose start or end C asks for are of two kinds, so they stand apart.
+	splitSet(name String, first MemberPlace, second MemberPlace)
+	// More code than a branch of the processor reaches across.
+	codeTooLarge
 	// The jumps and words that the link adds find no room.
 	tooLarge
 end 'PartRefusal'
@@ -163,6 +231,13 @@ type LinkMember
 				end 'parent'
 				held.push(section as Count)
 			end 'sections'
+			if parentOf(group.selection).isSome() then continue 'groups'
+			// Each leads to the next and the last to the first, so that any of them brings the rest.
+			for i in 0 upto group.sections.count() 'round'
+				let next = table.successor(i)
+				parents.push(group.sections.get(i) as Count)
+				held.push(table.itemAt(group.sections, at: next if next < group.sections.count() else 0) as Count)
+			end 'round'
 		end 'groups'
 		var children = table.Csr.new()
 		children.build(parents, targets: held, nodes: model.sections.count())
@@ -227,6 +302,13 @@ type LinkName
 	var aliased as bool
 	// Whether an object asks the libraries for the name.
 	var searched as bool
+	// Whether an object asks for the name and does without it where nobody has it, and whether one says that it is the part's alone.
+	var weaklyAsked as bool
+	var isInner as bool
+	// Whether the support archive defines the name and leaves it to an archive of the type's that has it and was not asked.
+	var yields as bool
+	// Whether a member of the type's names it, or a section of the support archive's that is followed.
+	var isUsed as bool
 	var queued as bool
 	// Whether no archive has the name.
 	var exhausted as bool
@@ -236,7 +318,7 @@ type LinkName
 	var alternate as Option with Count
 
 	static function of(consumes text String) returns LinkName
-		return LinkName{text: text, home: NameHome.nowhere, group: Option.none, fallback: Option.none, aliased: false, searched: false, queued: false, exhausted: false, pointerTo: Option.none, alternate: Option.none}
+		return LinkName{text: text, home: NameHome.nowhere, group: Option.none, fallback: Option.none, aliased: false, searched: false, weaklyAsked: false, isInner: false, yields: false, isUsed: false, queued: false, exhausted: false, pointerTo: Option.none, alternate: Option.none}
 	end 'of'
 
 	function isDefined() returns bool
@@ -247,6 +329,16 @@ type LinkName
 			common gives true
 		end 'home'
 	end 'isDefined'
+
+	// isSettled is whether no archive is to be asked for the name.
+	function isSettled() returns bool
+		return self.isDefined() and not yields
+	end 'isSettled'
+
+	// isAskedWeakly is whether every object that asks for the name does without it where nobody has it.
+	function isAskedWeakly() returns bool
+		return weaklyAsked and not searched
+	end 'isAskedWeakly'
 end 'LinkName'
 
 typealias LinkNames = Array with LinkName
@@ -288,13 +380,20 @@ type NameTable
 	var queues as NameQueues
 	// The names that directives include, each as the pair of the member that asks and the name.
 	var included as table.Places
+	// The names that no object of the type's may define, as the support archive does.
+	var reserved as table.StringMap with bool
+	// Of the members that give what is reached alone: the names that they define, the sections whose references are to be asked for,
+	// and those whose references were.
+	var supplied as table.Places
+	var awaited as table.Places
+	var followed as table.IntMap with bool
 
-	static function forTurns(turns Count) returns NameTable
+	static function forTurns(turns Count, consumes reserved table.StringMap with bool) returns NameTable
 		var queues = NameQueues.create(0)
 		for _ in 0 upto table.successor(turns) 'queues'
 			queues.push(NameQueue.empty())
 		end 'queues'
-		return NameTable{names: LinkNames.create(0), places: table.StringMap.new(), memberOf: table.Places.create(0), dropped: Array.create(0), queues: queues, included: table.Places.create(0)}
+		return NameTable{names: LinkNames.create(0), places: table.StringMap.new(), memberOf: table.Places.create(0), dropped: Array.create(0), queues: queues, included: table.Places.create(0), reserved: reserved, supplied: table.Places.create(0), awaited: table.Places.create(0), followed: table.IntMap.new()}
 	end 'forTurns'
 
 	// unfound is the queue of the names that no turn has.
@@ -315,8 +414,9 @@ type NameTable
 		return table.itemAt(names, at: name)
 	end 'at'
 
-	function setHome(mutates self, name Count, consumes home NameHome)
+	function setHome(mutates self, name Count, consumes home NameHome, yields bool = false)
 		(try names.get(name) otherwise panic("objects: a name past the link's last")).home = home
+		(try names.get(name) otherwise panic("objects: a name past the link's last")).yields = yields
 	end 'setHome'
 
 	function setGroup(mutates self, name Count, group Count)
@@ -338,6 +438,20 @@ type NameTable
 	function setAliased(mutates self, name Count)
 		(try names.get(name) otherwise panic("objects: a name past the link's last")).aliased = true
 	end 'setAliased'
+
+	// say adds what an object says of a name that it asks for: that it does without it, or that it is the part's alone.
+	function say(mutates self, name Count, weaklyAsked bool = false, isInner bool = false)
+		let wasWeaklyAsked = self.at(name).weaklyAsked
+		let wasInner = self.at(name).isInner
+		(try names.get(name) otherwise panic("objects: a name past the link's last")).weaklyAsked = wasWeaklyAsked or weaklyAsked
+		(try names.get(name) otherwise panic("objects: a name past the link's last")).isInner = wasInner or isInner
+	end 'say'
+
+	// use says that a member of the type's names a name, or a section that is followed does, and whether that asks the libraries for it.
+	function use(mutates self, name Count, isAsked bool)
+		(try names.get(name) otherwise panic("objects: a name past the link's last")).isUsed = true
+		if isAsked then self.refer(name)
+	end 'use'
 
 	function setAlternate(mutates self, name Count, said Count)
 		(try names.get(name) otherwise panic("objects: a name past the link's last")).alternate = Option.some(said)
@@ -361,11 +475,13 @@ type NameTable
 		(try queues.get(queue) otherwise panic("objects: a queue past the last archive's")).names.push(name)
 	end 'queueIn'
 
-	// refer says that an object asks the libraries for a name.
-	function refer(mutates self, name Count)
+	// refer says that an object asks the libraries for a name. Where only what is reached of its member is given, it asks for nothing
+	// until a section that does is followed.
+	function refer(mutates self, name Count, isLater bool = false)
+		if isLater then return
 		(try names.get(name) otherwise panic("objects: a name past the link's last")).searched = true
 		let asked = self.at(name)
-		if asked.isDefined() or asked.queued or asked.exhausted then return
+		if asked.isSettled() or asked.queued or asked.exhausted then return
 		self.queueIn(name, queue: 0)
 	end 'refer'
 
@@ -393,14 +509,16 @@ export type PartSelection
 	var names as NameTable
 	// The names of the declared functions, in the type's order.
 	var functions as table.Places
+	// The name of the routine that starts the part, none where the runtime does that itself.
+	var start as Option with Count
 
-	static function make(consumes request PartRequest, consumes members LinkMembers, consumes names NameTable, consumes functions table.Places) returns PartSelection
-		return PartSelection{request: request, members: members, names: names, functions: functions}
+	static function make(consumes request PartRequest, consumes members LinkMembers, consumes names NameTable, consumes functions table.Places, consumes start Option with Count) returns PartSelection
+		return PartSelection{request: request, members: members, names: names, functions: functions, start: start}
 	end 'make'
 end 'PartSelection'
 
 export function selectedPart(consumes request PartRequest) returns PartSelection throws PartRefusal
-	var names = NameTable.forTurns(request.turns())
+	var names = NameTable.forTurns(request.turns(), reserved: try reservedNames(request))
 	var members = LinkMembers.create(0)
 	var taken = table.IntMap.new() as TakenMembers
 	var functions = table.Places.create(0)
@@ -409,15 +527,22 @@ export function selectedPart(consumes request PartRequest) returns PartSelection
 		functions.push(name)
 		if not names.at(name).queued then names.queueIn(name, queue: 0)
 	end 'functions'
+	var start = Option.none as Option with Count
+	if request.image.isElf 'started'
+		let routine = names.placeOf(partStartRoutine)
+		names.use(routine, isAsked: true)
+		start = Option.some(routine)
+	end 'started'
 	let unfound = names.unfound()
 	while true 'rounds'
-		var queue as Count
-		match names.firstPending() 'pending'
-			some(first) then queue = first
-			none then break 'rounds'
-		end 'pending'
+		let pending = names.firstPending()
+		if not pending.isSome() 'answered'
+			if followSupplied(request, members: members, names: names) then continue 'rounds'
+			break 'rounds'
+		end 'answered'
+		let queue = pending.unwrap()
 		let name = (try names.queues.get(queue) otherwise panic("objects: a queue past the last")).take()
-		if names.at(name).isDefined() 'found'
+		if names.at(name).isSettled() 'found'
 			names.setQueued(name, queued: false)
 			continue 'rounds'
 		end 'found'
@@ -431,32 +556,118 @@ export function selectedPart(consumes request PartRequest) returns PartSelection
 			names.setQueued(name, queued: false)
 			continue 'rounds'
 		end 'declared'
-		let definer = request.definerAt(queue, name: names.at(name).text, searched: searched)
+		let definer = request.definerAt(queue, name: names.at(name).text, searched: searched, reserved: names.reserved.has(names.at(name).text))
 		if definer.isSome() 'had'
 			try takeOnce(request, archive: request.archiveAsked(queue), at: definer.unwrap(), members: members, names: names, taken: taken)
 		end 'had'
 		// A member may have the name in a section alone that another's copy stands for.
-		if names.at(name).isDefined() 'defined'
+		if names.at(name).isSettled() 'defined'
 			names.setQueued(name, queued: false)
 		end 'defined' else 'onward'
 			names.queueIn(name, queue: table.successor(queue))
 		end 'onward'
 	end 'rounds'
-	return PartSelection.make(request, members: members, names: names, functions: functions)
+	return PartSelection.make(request, members: members, names: names, functions: functions, start: start)
 end 'selectedPart'
+
+// followSupplied asks for what the sections of the support archive ask for that are used, where that archive gives no others, so
+// that no function of it that nothing calls brings a member of the type's. It says whether there were any that were not followed.
+function followSupplied(request PartRequest, members LinkMembers, mutates names NameTable) returns bool
+	for name in names.supplied.clone() 'supplied'
+		if not names.at(name).isUsed then continue 'supplied'
+		let home = homeSymbol(names.at(name).home)
+		if home.isSome() and isOfSupport(request, members: members, symbol: home.clone().unwrap()) then awaitSymbol(members, symbol: home.unwrap(), names: names)
+	end 'supplied'
+	var next = 0 as Count
+	while next < names.awaited.count() 'sections'
+		let number = names.awaited.get(next)
+		next = table.successor(next)
+		askForSection(members, number: number, names: names)
+	end 'sections'
+	names.awaited.clear()
+	return next > 0
+end 'followSupplied'
+
+// awaitSection has the references of a section followed, once.
+function awaitSection(number Count, mutates names NameTable)
+	if names.followed.has(number) then return
+	names.followed.insert(number, value: true)
+	names.awaited.push(number)
+end 'awaitSection'
+
+function awaitSymbol(members LinkMembers, symbol Count, mutates names NameTable)
+	let section = sectionOf(symbolAt(members, pair: symbol).binding)
+	if section.isSome() then awaitSection(target.sum(table.itemAt(members, at: table.pairFirst(symbol)).firstSection, b: section.unwrap() as Count), names: names)
+end 'awaitSymbol'
+
+// askForSection asks for what a section and those that live with it refer to.
+function askForSection(members LinkMembers, number Count, mutates names NameTable)
+	let m = table.itemAt(names.memberOf, at: number)
+	let member = table.itemAt(members, at: m)
+	let own = try number - member.firstSection otherwise panic("objects: a section before its member's first")
+	for i in member.children.rowStart(own) upto member.children.rowEnd(own) 'children'
+		awaitSection(target.sum(member.firstSection, b: member.children.entryAt(i)), names: names)
+	end 'children'
+	for relocation in table.itemAt(member.model.sections, at: own).relocations 'relocations'
+		let symbol = relocation.symbol as Count
+		let name = table.itemAt(member.names, at: symbol)
+		match table.itemAt(member.model.symbols, at: symbol).binding.clone() 'binding'
+			local then awaitSymbol(members, symbol: table.pairKey(m, value: symbol), names: names)
+			undefined then names.use(name, isAsked: true)
+			strong or
+			weak or
+			weakExternal or
+			common or
+			pointer then names.use(name, isAsked: false)
+			imageStart then continue 'relocations'
+		end 'binding'
+	end 'relocations'
+end 'askForSection'
+
+// reservedNames are the names that the support archive of ELF objects defines strongly, for the link's own use. Its other names
+// are weak, and give way to a library's own.
+function reservedNames(request PartRequest) returns table.StringMap with bool throws PartRefusal
+	var reserved = table.StringMap.new() as table.StringMap with bool
+	if not request.image.isElf then return reserved
+	let support = table.itemAt(request.archives, at: request.supportPlace())
+	for i in 0 upto support.archive.memberCount() 'members'
+		let model = try support.archive.object(i) otherwise (why) 'unread'
+			throw PartRefusal.archive(support.name.clone(), why: why)
+		end 'unread'
+		for symbol in model.symbols 'symbols'
+			if definesAlone(symbol.binding) then reserved.insert(symbol.name.clone(), value: true)
+		end 'symbols'
+	end 'members'
+	return reserved
+end 'reservedNames'
+
+// definesAlone is whether a symbol is a definition beside which there may be no other of its name.
+function definesAlone(binding SymbolBinding) returns bool
+	return match binding 'binding'
+		strong or
+		common gives true
+		local or
+		weak or
+		weakExternal or
+		undefined or
+		pointer or
+		imageStart gives false
+	end 'binding'
+end 'definesAlone'
 
 // settle has the archives asked for what stands for a name that none of them has: the name whose address its word holds, or
 // the one that a directive gives. The system's names come before either.
 function settle(request PartRequest, name Count, mutates names NameTable)
 	names.setQueued(name, queued: false)
 	names.setExhausted(name, exhausted: true)
+	if names.at(name).isDefined() then return
 	let pointed = names.at(name).pointerTo.clone()
 	if pointed.isSome() 'pointer'
 		let to = pointed.unwrap()
-		if not request.system.has(names.at(to).text) then names.refer(to)
+		if not request.isSystems(names.at(to)) then names.refer(to)
 		return
 	end 'pointer'
-	if request.system.has(names.at(name).text) or names.at(name).fallback.isSome() then return
+	if request.isSystems(names.at(name)) or names.at(name).fallback.isSome() then return
 	match names.at(name).alternate.clone() 'alternate'
 		some(said) then names.refer(table.pairValue(said))
 		none then return
@@ -476,7 +687,10 @@ function takeMember(request PartRequest, archive Count, at Count, mutates member
 	let model = try holder.archive.object(at) otherwise (why) 'unread'
 		throw PartRefusal.archive(holder.name.clone(), why: why)
 	end 'unread'
-	if archive != request.supportPlace() then try takeSupplied(request, model: model, members: members, names: names, taken: taken)
+	if archive != request.supportPlace() 'own'
+		try requireUnreserved(model, by: MemberPlace.make(holder.name.clone(), member: holder.archive.memberName(at)), names: names)
+		try takeSupplied(request, model: model, members: members, names: names, taken: taken)
+	end 'own'
 	let m = members.count()
 	let firstSection = names.memberOf.count()
 	for _ in 0 upto model.sections.count() 'sections'
@@ -492,43 +706,50 @@ function takeMember(request PartRequest, archive Count, at Count, mutates member
 	for g in 0 upto member.model.groups.count() 'groups'
 		match member.model.groups.get(g).leader 'leader'
 			symbol(leader) then try choose(request.archives, members: members, m: m, g: g, name: table.itemAt(member.names, at: leader as Count), names: names)
-			name then panic("objects: a group that a name alone chooses, as only an ELF object's is, in a part, which takes no member of ELF")
+			name(text) then try choose(request.archives, members: members, m: m, g: g, name: names.placeOf(text), names: names)
 			none then continue 'groups'
 		end 'leader'
 	end 'groups'
+	if request.givesReachedAlone(archive) then awaitKept(member, names: names)
 	for i in 0 upto member.model.symbols.count() 'bindings'
-		try bind(request.archives, members: members, m: m, i: i, names: names)
+		try bind(request, members: members, m: m, i: i, names: names)
 	end 'bindings'
 	for directive in member.model.directives 'directives'
 		try obey(request.archives, members: members, m: m, directive: directive, names: names)
 	end 'directives'
 end 'takeMember'
 
+function awaitKept(member LinkMember, mutates names NameTable)
+	for i in 0 upto member.model.sections.count() 'sections'
+		if table.itemAt(member.model.sections, at: i).isKept then awaitSection(target.sum(member.firstSection, b: i), names: names)
+	end 'sections'
+end 'awaitKept'
+
+// requireUnreserved refuses a member that defines a name which the support archive keeps for itself.
+function requireUnreserved(model ObjectFile, by MemberPlace, names NameTable) throws PartRefusal
+	for symbol in model.symbols 'symbols'
+		if names.reserved.has(symbol.name) and definesAlone(symbol.binding) then throw PartRefusal.reserved(symbol.name.clone(), by: by.clone())
+	end 'symbols'
+end 'requireUnreserved'
+
 // takeSupplied takes the members of the support archive that define what a member of the type's is about to define, so
 // that a part never has another one of those in place of the support archive's: the second is refused as any other is. A
-// definition that any copy may stand for, as of a constant, is no second one.
+// definition that any copy may stand for, as of a constant, is no second one. ELF's support archive asks for none of this:
+// its reserved names are refused, and its others give way.
 function takeSupplied(request PartRequest, model ObjectFile, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
+	if request.image.isElf then return
 	var shared = table.IntMap.new() as table.IntMap with bool
 	for group in model.groups 'groups'
 		if copyRuleOf(group.selection) != CopyRule.any then continue 'groups'
 		match group.leader 'leader'
 			symbol(leader) then shared.insert(leader as Count, value: true)
-			name then panic("objects: a group that a name alone chooses, as only an ELF object's is, in a part, which takes no member of ELF")
+			name or
 			none then continue 'groups'
 		end 'leader'
 	end 'groups'
 	for i in 0 upto model.symbols.count() 'symbols'
-		if shared.has(i) then continue 'symbols'
-		match model.symbols.get(i).binding 'binding'
-			strong or
-			common then try takeSupplier(request, text: model.symbols.get(i).name, members: members, names: names, taken: taken)
-			local or
-			weak or
-			weakExternal or
-			undefined or
-			pointer or
-			imageStart then continue 'symbols'
-		end 'binding'
+		let symbol = model.symbols.get(i)
+		if definesAlone(symbol.binding) and not shared.has(i) then try takeSupplier(request, text: symbol.name, members: members, names: names, taken: taken)
 	end 'symbols'
 end 'takeSupplied'
 
@@ -687,13 +908,17 @@ function homeSymbol(home NameHome) returns Option with Count
 end 'homeSymbol'
 
 // bind takes what a symbol of a member says of its name. A name whose section is dropped is as undefined.
-function bind(archives LinkArchives, members LinkMembers, m Count, i Count, mutates names NameTable) throws PartRefusal
+function bind(request PartRequest, members LinkMembers, m Count, i Count, mutates names NameTable) throws PartRefusal
 	let member = table.itemAt(members, at: m)
 	let binding = table.itemAt(member.model.symbols, at: i).binding.clone()
 	if isLocal(binding) then return
 	let name = table.itemAt(member.names, at: i)
 	let own = table.pairKey(m, value: i)
+	if table.itemAt(member.model.symbols, at: i).isInner then names.say(name, isInner: true)
+	let reachedAlone = request.givesReachedAlone(member.archive)
+	if not reachedAlone then names.use(name, isAsked: false)
 	let section = sectionOf(binding)
+	if reachedAlone and section.isSome() then names.supplied.push(name)
 	if section.isSome() 'placed'
 		if table.itemAt(names.dropped, at: target.sum(member.firstSection, b: section.unwrap() as Count)) 'dropped'
 			names.refer(name)
@@ -701,26 +926,35 @@ function bind(archives LinkArchives, members LinkMembers, m Count, i Count, muta
 		end 'dropped'
 	end 'placed'
 	match binding 'binding'
-		strong then try defineStrong(archives, members: members, own: own, name: name, names: names)
-		weak then defineWeak(own, name: name, names: names)
+		strong then try defineStrong(request.archives, members: members, own: own, name: name, names: names)
+		weak then defineWeak(request, members: members, own: own, name: name, names: names)
 		common(size, alignment) then defineCommon(CommonHome.make(m, size: size, alignment: alignment), name: name, names: names)
-		weakExternal(fallback, search) then try fallBack(archives, members: members, m: m, name: name, fallback: fallback, search: search, names: names)
-		undefined then names.refer(name)
+		weakExternal(fallback, search) then try fallBack(request.archives, members: members, m: m, name: name, fallback: fallback, search: search, names: names)
+		undefined then names.refer(name, isLater: reachedAlone)
 		pointer(to) then names.point(name, to: to)
 		local or
 		imageStart then return
 	end 'binding'
 end 'bind'
 
-function defineWeak(own Count, name Count, mutates names NameTable)
-	match names.at(name).home 'home'
-		nowhere then break
+// defineWeak has a weak definition stand where nothing else does, or only the support archive's. The support archive's stands until
+// an archive of the type's that has the name is asked for it.
+function defineWeak(request PartRequest, members LinkMembers, own Count, name Count, mutates names NameTable)
+	let held = names.at(name)
+	let isSupplied = isOfSupport(request, members: members, symbol: own)
+	let isOpen = match held.home 'home'
+		nowhere gives true
+		weak(other) gives not isSupplied and isOfSupport(request, members: members, symbol: other)
 		strong or
-		weak or
-		common then return
+		common gives false
 	end 'home'
-	names.setHome(name, home: NameHome.weak(own))
+	if not isOpen then return
+	names.setHome(name, home: NameHome.weak(own), yields: isSupplied and not held.exhausted and request.typeHas(held.text))
 end 'defineWeak'
+
+function isOfSupport(request PartRequest, members LinkMembers, symbol Count) returns bool
+	return table.itemAt(members, at: table.pairFirst(symbol)).archive == request.supportPlace()
+end 'isOfSupport'
 
 function defineStrong(archives LinkArchives, members LinkMembers, own Count, name Count, mutates names NameTable) throws PartRefusal
 	match names.at(name).home.clone() 'home'
@@ -787,7 +1021,9 @@ function fallBack(archives LinkArchives, members LinkMembers, m Count, name Coun
 		var first = own
 		if held.isSome() then first = held.unwrap()
 		if not sameSymbol(members, first: first, second: own) then throw PartRefusal.fallbacks(names.at(name).text.clone(), first: holderOf(archives, members: members, pair: first), second: holderOf(archives, members: members, pair: own))
-	end 'fallback'
+	end 'fallback' else 'nothing'
+		names.say(name, weaklyAsked: true)
+	end 'nothing'
 	match search 'search'
 		noLibrary then return
 		library then names.refer(name)
