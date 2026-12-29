@@ -1,0 +1,139 @@
+//> 1 2 10 20 1 1 1 2 3 1 2 3 1 2 alpha beta 1 1
+// A conditional returning an owned promise from a record, a local, a chain or a nested match/try moves only the chosen
+// arm and drops the unchosen fields with their holder, including coroutines still parked when the holder drops.
+// unsupported-targets: wasm32-wasi
+typealias Value = int(0 to 1000)
+
+typealias ValuePromise = Promise with Value
+
+enum Missing implements Error
+	gone
+end 'Missing'
+
+function work(n Value) returns Value
+	Scheduler.yield()
+	return n
+end 'work'
+
+function parked() returns Value
+	sleep(ForeverMs)
+	return 999
+end 'parked'
+
+type Holder
+	export var first as ValuePromise
+	export var second as ValuePromise
+
+	static function make(a Value, b Value) returns Self
+		return Self{first: async work(a), second: async work(b)}
+	end 'make'
+
+	static function withParkedSecond(a Value) returns Self
+		return Self{first: async work(a), second: async parked()}
+	end 'withParkedSecond'
+
+	static function withParkedFirst(b Value) returns Self
+		return Self{first: async parked(), second: async work(b)}
+	end 'withParkedFirst'
+end 'Holder'
+
+type Triple
+	export var first as ValuePromise
+	export var second as ValuePromise
+	export var third as ValuePromise
+
+	static function make() returns Self
+		return Self{first: async work(1), second: async work(2), third: async work(3)}
+	end 'make'
+end 'Triple'
+
+type OwnedBox
+	export var label as String
+	export var items as Array with Value
+
+	static function make(label String, v Value) returns Self
+		var items = [v].clone()
+		return Self{label: label.clone(), items: items}
+	end 'make'
+end 'OwnedBox'
+
+type BoxPair
+	export var first as OwnedBox
+	export var second as OwnedBox
+
+	static function make() returns Self
+		return Self{first: OwnedBox.make("alpha", v: 1), second: OwnedBox.make("beta", v: 2)}
+	end 'make'
+end 'BoxPair'
+
+function pickField(c bool) returns ValuePromise
+	var h = Holder.make(1, b: 2)
+	return h.first if c else h.second
+end 'pickField'
+
+function pickWhileOtherParked(c bool) returns ValuePromise
+	var h = Holder.withParkedSecond(10) if c else Holder.withParkedFirst(20)
+	// Let the spawned coroutines run so the unchosen one parks on ForeverMs before h drops.
+	let nudge = async work(0)
+	_ = await nudge
+	return h.first if c else h.second
+end 'pickWhileOtherParked'
+
+function pickSameLocal(c bool) returns ValuePromise
+	let a = async work(1)
+	return a if c else a
+end 'pickSameLocal'
+
+function pickSameField(c bool) returns ValuePromise
+	var h = Holder.make(1, b: 2)
+	return h.first if c else h.first
+end 'pickSameField'
+
+function pickChained(c bool, d bool) returns ValuePromise
+	var t = Triple.make()
+	return t.first if c else t.second if d else t.third
+end 'pickChained'
+
+function failIf(flag bool, consumes p ValuePromise) returns ValuePromise throws Missing
+	if flag 'fails'
+		p.cancel()
+		throw Missing.gone
+	end 'fails'
+	return p
+end 'failIf'
+
+function pickNested(c bool, failFirst bool) returns ValuePromise
+	var t = Triple.make()
+	return match c 'outer'
+		true gives (try failIf(failFirst, p: t.first) otherwise t.second)
+		false gives (t.second if failFirst else t.third)
+	end 'outer'
+end 'pickNested'
+
+function pickBox(c bool) returns OwnedBox
+	var pair = BoxPair.make()
+	return pair.first if c else pair.second
+end 'pickBox'
+
+function main() returns ExitCode
+	let f1 = await pickField(true)
+	let f2 = await pickField(false)
+	let p1 = await pickWhileOtherParked(true)
+	let p2 = await pickWhileOtherParked(false)
+	let s1 = await pickSameLocal(true)
+	let s2 = await pickSameLocal(false)
+	let c1 = await pickChained(true, d: false)
+	let c2 = await pickChained(false, d: true)
+	let c3 = await pickChained(false, d: false)
+	let n1 = await pickNested(true, failFirst: false)
+	let n2 = await pickNested(true, failFirst: true)
+	let n3 = await pickNested(false, failFirst: false)
+	let b1 = pickBox(true)
+	let b2 = pickBox(false)
+	let sf1 = await pickSameField(true)
+	let sf2 = await pickSameField(false)
+	let i1 = try b1.items.get(0) otherwise 0
+	let i2 = try b2.items.get(0) otherwise 0
+	print("{f1} {f2} {p1} {p2} {s1} {s2} {c1} {c2} {c3} {n1} {n2} {n3} {i1} {i2} {b1.label} {b2.label} {sf1} {sf2}\n")
+	return 0
+end 'main'

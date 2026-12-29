@@ -3223,10 +3223,8 @@ end 'main'
 ```
 
 <!-- test: async-promise-drop.error.a-ternary-of-promise-parameters-is-returned -->
-⭐⭐ **A `return` IS A CONSUME DOOR, SO IT ASKS THE OWNERSHIP QUESTION EVERY OTHER DOOR ASKS.** A ternary over
-two promises is a merge, and a merge has no owner — `await` and `cancel` refuse the same value with this same
-E3141. Handed back, the caller would adopt a thread its own spawn still owned: the statement's drain would
-cancel it and the caller's `await` would never return, the deadlock, **exit 2**.
+A conditional over two borrowed promise parameters is refused with E3141: moving a borrowed promise into the
+result of a conditional would transfer ownership the function does not hold.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3248,13 +3246,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-promise-parameters-is-returned.maxon:12:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-promise-parameters-is-returned.maxon:12:9: 'a' is or holds a promise this function only borrows, so it cannot be moved into the result of a conditional or match: a promise has one owner, which awaits it; take the parameter 'consumes' to own the promise
 ```
 
 <!-- test: async-promise-drop.error.a-ternary-of-owned-promises-is-returned -->
-The same merge over two spawns this frame owns: each binding keeps its own drop, so the merged value has no
-owner to hand back. Returned, the frame's exit would drop both spawns — the returned one included — and the
-caller would await a cancelled thread, the deadlock, **exit 2**.
+A conditional over two local promises this frame owns is refused with E3213: each unchosen local promise
+would be dropped on the untaken path instead of being awaited, cancelled, stored or returned, matching `match`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3278,7 +3275,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-owned-promises-is-returned.maxon:14:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+error E3213: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-owned-promises-is-returned.maxon:14:2: this drops 'a', which was never awaited, cancelled, stored or returned: `await a`, call `a.cancel()`, store it or return it
+error E3213: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-owned-promises-is-returned.maxon:14:2: this drops 'b', which was never awaited, cancelled, stored or returned: `await b`, call `b.cancel()`, store it or return it
 ```
 
 <!-- test: async-promise-drop.error.an-alias-of-a-promise-parameter-is-returned -->
@@ -4330,8 +4328,8 @@ end 'main'
 1 2 1 1 2
 ```
 
-<!-- test: async-promise-drop.error.a-ternary-of-the-promises-a-record-holds-is-returned -->
-A conditional of the same two promises is refused where it is returned.
+<!-- test: async-promise-drop.a-ternary-of-the-promises-a-record-holds-is-returned -->
+A conditional of the same two promises takes the chosen one out of the record and drops the other with it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 typealias P = Promise with Integer
@@ -4360,6 +4358,6 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3141: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-the-promises-a-record-holds-is-returned.maxon:21:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+```stdout
+1
 ```
