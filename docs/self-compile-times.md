@@ -2180,6 +2180,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 09:22:38 | 9ed195b7 | A test that two processes that map one file of memory are one to the machine model | 574200 | 10355 | 10227 | 10104 | 28135104 | 2139.6 | 2259.5 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +3.74% since f885fe9b | 5375 | 125137 | 8.5 | 1.6 | 1.2 | 34014 | — | 283599325869 (index 97.719438, d4e3cc9d) |
 | 2026-12-29 09:34:12 | 43fce284 | A listing tells the plain files, which open without a look at what they are | 574228 | 10366 | 10181 | 9885 | 28136128 | 2153.8 | 2268.6 | eric-pc x64-windows | Lint +2.3% since 1860e96c, Instructions +3.75% since f885fe9b | 5355 | 125209 | 5.4 | 1.0 | 1.1 | 33941 | — | 283667416406 (index 97.728925, per 1000 lines) |
 | 2026-12-29 09:44:11 | f1b700b0 | The device of a mounted directory is a case of the native run | 574228 | 10336 | 10088 | 9786 | 28136128 | 2149.1 | 2262.3 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +3.75% since f885fe9b | 5384 | 125209 | 1.1 | 1.6 | 0.9 | 34006 | — | 283701399140 (index 97.727323, 43fce284) |
+| 2026-12-29 09:50:02 | 2550efda | The link for Linux holds a test's function that stands for C to what a foreign worker has | 574400 | 10372 | 10183 | 9914 | 28142208 | 2145.2 | 2264.1 | eric-pc x64-windows | Lint +2.3% since 1860e96c, Instructions +3.80% since f885fe9b | 5431 | 125211 | 2.3 | 1.7 | 0.6 | 33954 | — | 284099760510 (index 97.771148, 43fce284) |
 
 ## Accepted rises
 
@@ -3525,6 +3526,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 09:22:38 | 9ed195b7 | eric-pc x64-windows | 6 | 51273606 | 11392.8 | 15593 | 1197.6 | 1.998 | 2.22 | 1.84 | — | 31680820 | 2.000 |
 | 2026-12-29 09:34:12 | 43fce284 | eric-pc x64-windows | 6 | 51275569 | 11392.9 | 15328 | 1203.7 | 1.998 | 2.18 | 1.82 | — | 31680896 | 2.000 |
 | 2026-12-29 09:44:11 | f1b700b0 | eric-pc x64-windows | 6 | 51275569 | 11392.9 | 15562 | 1196.1 | 1.998 | 1.97 | 1.78 | — | 31680896 | 2.000 |
+| 2026-12-29 09:50:02 | 2550efda | eric-pc x64-windows | 6 | 51275705 | 11394.5 | 15265 | 1199.8 | 1.998 | 2.19 | 1.82 | — | 31680902 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
