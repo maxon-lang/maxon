@@ -125,7 +125,15 @@ end 'modeAt'
 
 // fileModeOfWord is the FileMode of a word of a file's kind and permissions, as the runtime writes one (posixModeWord).
 export function fileModeOfWord(word Count) returns FileMode
-	let kind = match (word shr ModeKindShift) and ModeKindMask 'kind'
+	let kind = fileKindOf((word shr ModeKindShift) and ModeKindMask)
+	if (word and ModeNoPermissionsFlag) != 0 then return FileMode.make(kind, permissions: FilePermissions.notReported)
+	let bits = (word and ModePermissionMask) as PermissionBits
+	return FileMode.make(kind, permissions: FilePermissions.bits(bits))
+end 'fileModeOfWord'
+
+// fileKindOf is the FileKind of a number of the runtime's (ModeKind).
+export function fileKindOf(number Count) returns FileKind
+	return match number 'kind'
 		0 gives FileKind.regular
 		1 gives FileKind.directory
 		2 gives FileKind.symbolicLink
@@ -137,10 +145,7 @@ export function fileModeOfWord(word Count) returns FileMode
 		8 gives FileKind.junction
 		default panic("File.mode: a kind the runtime does not write")
 	end 'kind'
-	if (word and ModeNoPermissionsFlag) != 0 then return FileMode.make(kind, permissions: FilePermissions.notReported)
-	let bits = (word and ModePermissionMask) as PermissionBits
-	return FileMode.make(kind, permissions: FilePermissions.bits(bits))
-end 'fileModeOfWord'
+end 'fileKindOf'
 
 let FileReadFailedReason = "reading the file failed"
 
@@ -154,6 +159,13 @@ let FileLastReadOffset = (i64.max - FileReadMostBytes) as Count
 function readRoom(most Count) returns Count
 	return most if most < FileReadMostBytes else FileReadMostBytes
 end 'readRoom'
+
+// roomOf is how many more bytes a buffer holds without growing: none for one whose bytes are not its own to write (capacity()
+// is below 0).
+function roomOf(buffer ByteArray) returns Count
+	let capacity = try buffer.capacity() as Count otherwise return 0
+	return try capacity - buffer.count() otherwise panic("a buffer holds no more than its capacity")
+end 'roomOf'
 
 // The bytes one read of the file gives from offset, leaving its position as it was.
 function readChunkAt(mutates file __ManagedFile, offset Count, most Count) returns ByteArray throws __ManagedFileError
@@ -188,6 +200,25 @@ public type FileSource implements stream.ByteSource, stream.ByteStore
 		end 'readFailed'
 		return ByteArray.init(managed)
 	end 'readSome'
+
+	/// Read what comes next in the file into `buffer` after its bytes, up to `most` and no more than the room it has left
+	/// (`capacity()` less `count()`), and give the count, 0 at the end of the file or where it has no room. The buffer never
+	/// grows, so one that is cleared and read into again costs no allocation.
+	public function readInto(mutates self, mutates buffer ByteArray, most Count = FileReadMostBytes) returns FileSize throws stream.StreamError
+		let room = readRoom(min(most, roomOf(buffer)))
+		return try file.readAppending(buffer.managed, most: room) otherwise 'readFailed'
+			throw stream.StreamError.failed(FileReadFailedReason)
+		end 'readFailed'
+	end 'readInto'
+
+	/// Read into `buffer` as `readInto` does, from `offset` of the file, leaving what `readSome` and `readInto` read next as it was. A
+	/// file that has no offsets, a pipe or a socket, is `StreamError.failed`.
+	public function readIntoAt(mutates self, offset Count, mutates buffer ByteArray, most Count = FileReadMostBytes) returns FileSize throws stream.StreamError
+		let room = readRoom(min(most, roomOf(buffer)))
+		return try file.readAppendingAt(buffer.managed, most: room, offset: min(offset, FileLastReadOffset)) otherwise 'readFailed'
+			throw stream.StreamError.failed(FileReadFailedReason)
+		end 'readFailed'
+	end 'readIntoAt'
 
 	/// The size that the system gives for the file, which is 0 for one that it makes up as it is read (Linux's /proc).
 	public function size() returns FileSize throws stream.StreamError

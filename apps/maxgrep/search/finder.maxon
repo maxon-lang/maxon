@@ -1,0 +1,256 @@
+// The lines of a file's bytes that a pattern selects, found one after another.
+
+// Block is whole lines of the bytes, with the terminator of the last where it has one.
+export type Block
+	export var start as Count
+	export var stop as Count
+
+	export static function make(start Count, stop Count) returns Block
+		return Block{start: start, stop: stop}
+	end 'make'
+end 'Block'
+
+export typealias Matches = Array with regex.Match
+
+// after is the place one past another in the bytes.
+function after(place Count) returns Count
+	return try place + 1 otherwise panic("after: a place in a buffer")
+end 'after'
+
+// length is how many bytes lie from first up to last.
+function length(first Count, last Count) returns Count
+	return try last - first otherwise panic("length: places in their order")
+end 'length'
+
+// Lines is where the lines of bytes lie.
+type Lines
+	let terminator as Byte
+
+	static function of(terminator Byte) returns Lines
+		return Lines{terminator: terminator}
+	end 'of'
+
+	// startOf is the start of the line that holds the place, or ends there.
+	function startOf(bytes ByteArray, at Count) returns Count
+		return after(try ByteSearch.findLastByte(terminator, within: bytes, before: at) as Count otherwise return 0)
+	end 'startOf'
+
+	// stopOf is the place of the terminator of the line that holds the place, or the end of the bytes.
+	function stopOf(bytes ByteArray, at Count) returns Count
+		return try ByteSearch.findByte(terminator, within: bytes, from: at) otherwise bytes.count()
+	end 'stopOf'
+
+	// blockOf is the line that holds the place.
+	function blockOf(bytes ByteArray, at Count) returns Block
+		return Block.make(self.startOf(bytes, at: at), stop: min(after(self.stopOf(bytes, at: at)), bytes.count()))
+	end 'blockOf'
+
+	// textStop is the end of a block's text, without the terminator of its last line.
+	function textStop(bytes ByteArray, block Block) returns Count
+		if block.stop > block.start and (try bytes.get(block.stop - 1) otherwise terminator) == terminator and block.stop <= bytes.count() then return block.stop - 1
+		return block.stop
+	end 'textStop'
+
+	// count is how many lines end in the bytes from first up to last.
+	function count(bytes ByteArray, first Count, last Count) returns Count
+		return ByteSearch.countByte(terminator, within: try bytes.slice(first, endIndex: min(last, bytes.count())) otherwise panic("Lines.count: places in their order"))
+	end 'count'
+end 'Lines'
+
+// Finder finds the lines that the pattern matches, or with invert those that it does not.
+type Finder
+	var pattern as regex.Regex
+	var lines as Lines
+	var multiline as bool
+	var invert as bool
+	// ahead is the next lines that hit, which a search for those that do not keeps until it is past them.
+	var ahead as Option with Block
+	var aheadFrom = 0 as Count
+	// needles is the strings one of which every match has, where there are several.
+	let needles as Option with ByteNeedles
+
+	export static function make(consumes pattern regex.Regex, terminator Byte, multiline bool, invert bool) returns Finder
+		let needles = Option.some(ByteNeedles.of(pattern.needles)) if pattern.needles.count() > 1 else Option.none
+		return Finder{needles: needles, pattern: pattern, lines: Lines.of(terminator), multiline: multiline, invert: invert, ahead: Option.none}
+	end 'make'
+
+	// begin makes the finder ready for the bytes of another file.
+	export function begin(mutates self)
+		ahead = Option.none
+		aheadFrom = 0
+	end 'begin'
+
+	// next is the next lines that are selected from the start of a line on, none where no more are.
+	export function next(mutates self, bytes ByteArray, from Count) returns Option with Block
+		if not invert then return self.nextMatching(bytes, from: from)
+		var at = from
+		while at < bytes.count() 'lines'
+			let skipped = self.matchingFrom(bytes, at: at)
+			if not skipped.isSome() then return Option.some(lines.blockOf(bytes, at: at))
+			let block = skipped.unwrap()
+			if block.start > at then return Option.some(lines.blockOf(bytes, at: at))
+			at = block.stop
+		end 'lines'
+		return Option.none
+	end 'next'
+
+	function matchingFrom(mutates self, bytes ByteArray, at Count) returns Option with Block
+		let isKept = match ahead 'ahead'
+			some(block) gives block.start >= at and aheadFrom > 0
+			none gives aheadFrom > 0
+		end 'ahead'
+		if not isKept 'search'
+			ahead = self.nextMatching(bytes, from: at)
+			aheadFrom = after(at)
+		end 'search'
+		return ahead.clone()
+	end 'matchingFrom'
+
+	function nextMatching(mutates self, bytes ByteArray, from Count) returns Option with Block
+		if multiline then return self.nextSpan(bytes, from: from)
+		if not pattern.needles.isEmpty() then return self.nextByNeedle(bytes, from: from)
+		return self.nextByPattern(bytes, from: from, to: bytes.count())
+	end 'nextMatching'
+
+	// needleFrom is the first place at or after from where a needle lies.
+	function needleFrom(bytes ByteArray, from Count) returns ElementIndex throws ByteSearchError
+		return match needles 'needles'
+			some(several) gives try several.find(bytes, from: from)
+			none gives try ByteSearch.find(try pattern.needles.get(0) otherwise panic("needleFrom: the one needle"), within: bytes, from: from)
+		end 'needles'
+	end 'needleFrom'
+
+	// nextByNeedle looks for the bytes that every match has and asks the pattern of the lines that have them.
+	function nextByNeedle(mutates self, bytes ByteArray, from Count) returns Option with Block
+		var at = from
+		while at < bytes.count() 'candidates'
+			let found = try self.needleFrom(bytes, from: at) otherwise return Option.none
+			let block = lines.blockOf(bytes, at: found as Count)
+			if pattern.isNeedle then return Option.some(block)
+			if pattern.startsAtNeedle 'held'
+				let (place, isSure) = placeOf(pattern.endFrom(bytes, from: found as Count, to: lines.textStop(bytes, block: block)))
+				if isSure and place < u64.max then return Option.some(block)
+				if isSure 'elsewhere'
+					at = after(found as Count)
+					continue 'candidates'
+				end 'elsewhere'
+			end 'held'
+			if self.matchesLine(bytes, block: block) then return Option.some(block)
+			at = block.stop
+		end 'candidates'
+		return Option.none
+	end 'nextByNeedle'
+
+	function matchesLine(mutates self, bytes ByteArray, block Block) returns bool
+		let stop = lines.textStop(bytes, block: block)
+		return match pattern.earliestEnd(bytes, from: block.start, to: stop) 'end'
+			matched(_) gives true
+			none gives false
+			unsure(_) gives pattern.find(bytes, from: block.start, to: stop).isSome()
+		end 'end'
+	end 'matchesLine'
+
+	function nextByPattern(mutates self, bytes ByteArray, from Count, to Count) returns Option with Block
+		var at = from
+		while at < to 'lines'
+			let (place, isSure) = placeOf(pattern.earliestEnd(bytes, from: at, to: to))
+			if place > to then return Option.none
+			if place == to and lines.startOf(bytes, at: to) == to then return Option.none
+			let block = lines.blockOf(bytes, at: place)
+			if isSure or self.matchesLine(bytes, block: block) then return Option.some(block)
+			at = block.stop
+		end 'lines'
+		return Option.none
+	end 'nextByPattern'
+
+	// nextSpan is every line that the next match touches, with those of the matches that start on its last line.
+	function nextSpan(mutates self, bytes ByteArray, from Count) returns Option with Block
+		let first = pattern.find(bytes, from: from, to: bytes.count())
+		if not first.isSome() then return Option.none
+		let found = first.unwrap()
+		if found.start >= bytes.count() and lines.startOf(bytes, at: found.start) == bytes.count() then return Option.none
+		let start = lines.startOf(bytes, at: found.start)
+		var stop = lines.blockOf(bytes, at: lastPlace(found)).stop
+		var at = found.stop if found.stop > found.start else after(found.stop)
+		while at < stop 'joined'
+			let more = pattern.find(bytes, from: at, to: bytes.count())
+			if not more.isSome() then break 'joined'
+			let other = more.unwrap()
+			if other.start >= stop then break 'joined'
+			stop = max(stop, lines.blockOf(bytes, at: lastPlace(other)).stop)
+			at = other.stop if other.stop > other.start else after(other.stop)
+		end 'joined'
+		return Option.some(Block.make(start, stop: stop))
+	end 'nextSpan'
+
+	// matchesIn is each match in the block's text, in order.
+	export function matchesIn(mutates self, bytes ByteArray, block Block) returns Matches
+		var out = Matches.create(0)
+		let to = block.stop if multiline else lines.textStop(bytes, block: block)
+		var at = block.start
+		var last = u64.max as Count
+		while at <= to 'matches'
+			let found = pattern.find(bytes, from: at, to: to)
+			if not found.isSome() then break 'matches'
+			let hit = found.unwrap()
+			if hit.stop == hit.start 'empty'
+				if hit.start != last and (hit.start < block.stop or block.stop == block.start) then out.push(hit.clone())
+				at = pastCharacter(bytes, at: hit.stop)
+			end 'empty' else 'some'
+				last = hit.stop
+				at = hit.stop
+				out.push(hit)
+			end 'some'
+		end 'matches'
+		return out
+	end 'matchesIn'
+
+	export function groupsOf(mutates self, bytes ByteArray, hit regex.Match, block Block) returns Option with regex.Counts
+		return pattern.captures(bytes, hit: hit, to: block.stop if multiline else lines.textStop(bytes, block: block))
+	end 'groupsOf'
+
+	// takeGaveUp is whether a search since the last call ended with no answer.
+	export function takeGaveUp(mutates self) returns bool
+		return pattern.takeGaveUp()
+	end 'takeGaveUp'
+
+	// groupIndex is the group of the name, none where no group has it.
+	export function groupIndex(name String) returns Option with Count
+		for known in pattern.names 'names'
+			if known.name == name then return Option.some(known.index as Count)
+		end 'names'
+		return Option.none
+	end 'groupIndex'
+
+	export function textStop(bytes ByteArray, block Block) returns Count
+		return lines.textStop(bytes, block: block)
+	end 'textStop'
+
+	export function lineAt(bytes ByteArray, at Count) returns Block
+		return lines.blockOf(bytes, at: at)
+	end 'lineAt'
+
+	export function linesBetween(bytes ByteArray, first Count, last Count) returns Count
+		return lines.count(bytes, first: first, last: last)
+	end 'linesBetween'
+end 'Finder'
+
+// lastPlace is the place of the last byte of a hit, or the match's place where it is empty.
+function lastPlace(found regex.Match) returns Count
+	return found.stop - 1 if found.stop > found.start else found.start
+end 'lastPlace'
+
+// placeOf is where a search for the earliest end came to, past every place for none, and whether a match ends there.
+function placeOf(reached regex.End) returns (Count, bool)
+	return match reached 'reached'
+		matched(at) gives (at, true)
+		none gives (u64.max as Count, true)
+		unsure(at) gives (at, false)
+	end 'reached'
+end 'placeOf'
+
+// pastCharacter is the place after the character that starts at a place, or after the byte that starts none.
+function pastCharacter(bytes ByteArray, at Count) returns Count
+	let (_, length) = regex.decoded(bytes, at: at)
+	return try at + max(length as Count, 1) otherwise panic("pastCharacter: a place in a buffer")
+end 'pastCharacter'

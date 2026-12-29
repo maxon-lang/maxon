@@ -1,0 +1,208 @@
+// The byte strings that a match of a pattern cannot be without, which a search for bytes finds faster than an automaton reads.
+
+let mostNeedles = 64 as Count
+
+let mostNeedleBytes = 64 as Count
+
+// Needed is what is known of the bytes of a node's matches.
+type Needed
+	// exact is every string that the node matches, where isExact.
+	var exact as ByteNeedleList
+	var isExact as bool
+	// among is strings one of which is in each match, empty where nothing is known.
+	var among as ByteNeedleList
+
+	static function exactly(consumes strings ByteNeedleList) returns Needed
+		return Needed{exact: strings, isExact: true, among: ByteNeedleList.create(0)}
+	end 'exactly'
+
+	static function having(consumes among ByteNeedleList) returns Needed
+		return Needed{exact: ByteNeedleList.create(0), isExact: false, among: among}
+	end 'having'
+
+	static function nothing() returns Needed
+		return Needed.exactly(ByteNeedleList from [ByteArray.create(0)])
+	end 'nothing'
+
+	static function unknown() returns Needed
+		return Needed.having(ByteNeedleList.create(0))
+	end 'unknown'
+
+	// needles is strings one of which is in each match.
+	function needles() returns ByteNeedleList
+		return exact.clone() if isExact else among.clone()
+	end 'needles'
+end 'Needed'
+
+// neededBy is what is known of the matches of the node.
+function neededBy(tree Tree, node Count) returns Needed
+	return match tree.node(node) 'node'
+		empty gives Needed.nothing()
+		look(_, _) gives Needed.nothing()
+		keep gives Needed.nothing()
+		around(_, _, _) gives Needed.nothing()
+		set(set) gives neededBySet(set, isByte: false)
+		byteSet(set) gives neededBySet(set, isByte: true)
+		repeat(child, least, most, _) gives neededByRepeat(tree, child: child, least: least, most: most)
+		capture(child, _) gives neededBy(tree, node: child)
+		atomic(child) gives neededBy(tree, node: child)
+		concat(children) gives neededByConcat(tree, children: children)
+		alternate(children) gives neededByAlternate(tree, children: children)
+		back(_, _) gives Needed.unknown()
+		condition(_, _, _) gives Needed.unknown()
+		cluster gives Needed.unknown()
+	end 'node'
+end 'neededBy'
+
+let mostOfSet = 8 as Count
+
+function neededBySet(set ScalarSet, isByte bool) returns Needed
+	if set.size() > mostOfSet then return Needed.unknown() if isByte else Needed.having(leadsOf(set))
+	var strings = ByteNeedleList.create(0)
+	for range in set.ranges 'ranges'
+		for scalar in range.first as Count to range.last as Count 'scalars'
+			if scalar >= firstSurrogate and scalar <= lastSurrogate then return Needed.unknown()
+			strings.push(ByteArray.filled(1, value: byteOf(scalar)) if isByte else encoded(scalar))
+		end 'scalars'
+	end 'ranges'
+	return Needed.exactly(strings)
+end 'neededBySet'
+
+// leadsOf is the bytes that the characters of a set beyond ASCII start with: the first of two, and the first two of more. It is empty
+// where the set has a character of ASCII, or too many starts.
+function leadsOf(set ScalarSet) returns ByteNeedleList
+	var leads = ByteNeedleList.create(0)
+	for range in set.ranges 'ranges'
+		var scalar = range.first as Count
+		let last = range.last as Count
+		if range.first <= lastAscii then return ByteNeedleList.create(0)
+		while scalar <= last 'starts'
+			if leads.count() >= mostNeedles then return ByteNeedleList.create(0)
+			let bytes = encoded(scalar)
+			var lead = ByteArray.create(0)
+			for (i, byte) in bytes.enumerated() 'bytes'
+				if i as Count < max(bytes.count() / 2, 1) then lead.push(byte)
+			end 'bytes'
+			if (try leads.get(leads.count() - 1) otherwise ByteArray.create(0)) != lead then leads.push(lead)
+			// The characters of one start are 64, or in four bytes 4096.
+			scalar = (scalar or (4095 if bytes.count() == 4 else 63)) + 1
+		end 'starts'
+	end 'ranges'
+	return leads
+end 'leadsOf'
+
+function neededByRepeat(tree Tree, child Count, least RepeatCount, most RepeatMost) returns Needed
+	if least == 0 then return Needed.unknown()
+	let once = neededBy(tree, node: child)
+	let isFixed = match most 'most'
+		noEnd gives false
+		times(count) gives count == least
+	end 'most'
+	if not once.isExact then return once
+	var strings = once.exact.clone()
+	for _ in 1 upto least 'times'
+		let longer = crossed(strings, with: once.exact)
+		if longer.isEmpty() then return Needed.having(strings)
+		strings = longer
+	end 'times'
+	return Needed.exactly(strings) if isFixed else Needed.having(strings)
+end 'neededByRepeat'
+
+// crossed is each of the first strings followed by each of the others, empty where they are too many or too long.
+function crossed(firsts ByteNeedleList, with ByteNeedleList) returns ByteNeedleList
+	var out = ByteNeedleList.create(0)
+	if (try firsts.count() * with.count() otherwise u64.max) > mostNeedles then return out
+	for first in firsts 'firsts'
+		for second in with 'seconds'
+			var both = first.clone()
+			both.append(second.clone())
+			if both.count() > mostNeedleBytes then return ByteNeedleList.create(0)
+			out.push(both)
+		end 'seconds'
+	end 'firsts'
+	return out
+end 'crossed'
+
+function neededByConcat(tree Tree, children NodeList) returns Needed
+	var run = ByteNeedleList from [ByteArray.create(0)]
+	var best = ByteNeedleList.create(0)
+	var isExact = true
+	for child in children 'children'
+		let part = neededBy(tree, node: child)
+		if part.isExact 'exact'
+			let longer = crossed(run, with: part.exact)
+			if not longer.isEmpty() 'joined'
+				run = longer
+				continue 'children'
+			end 'joined'
+		end 'exact'
+		isExact = false
+		best = better(best, other: run)
+		run = part.exact.clone() if part.isExact else ByteNeedleList from [ByteArray.create(0)]
+		if not part.isExact then best = better(best, other: part.among)
+	end 'children'
+	if isExact then return Needed.exactly(run)
+	return Needed.having(better(best, other: run))
+end 'neededByConcat'
+
+function neededByAlternate(tree Tree, children NodeList) returns Needed
+	var strings = ByteNeedleList.create(0)
+	var isExact = true
+	for child in children 'children'
+		let part = neededBy(tree, node: child)
+		if not part.isExact then isExact = false
+		let needles = part.needles()
+		if needles.isEmpty() then return Needed.unknown()
+		strings.append(needles)
+		if strings.count() > mostNeedles then return Needed.unknown()
+	end 'children'
+	return Needed.exactly(strings) if isExact else Needed.having(strings)
+end 'neededByAlternate'
+
+// better is the strings of the two that a search is quicker to look for: any before none, then the fewer, then the rarer.
+function better(best ByteNeedleList, other ByteNeedleList) returns ByteNeedleList
+	let a = worth(best)
+	let b = worth(other)
+	return other.clone() if b > a else best.clone()
+end 'better'
+
+let worthOfDoubling = 30 as Count
+
+// worth is how good the strings are to look for: 0 where one is empty, as every place has it. Twice the strings are found about
+// twice as often, which takes off what a byte of a third of a frequent letter's worth adds.
+function worth(needles ByteNeedleList) returns Count
+	if needles.isEmpty() then return 0
+	var least = u32.max as Count
+	for needle in needles 'needles'
+		var sum = 0 as Count
+		for byte in needle 'bytes'
+			sum = try sum + rarity(byte) otherwise sum
+		end 'bytes'
+		least = min(least, sum)
+	end 'needles'
+	if least == 0 then return 0
+	var doubled = 1 as Count
+	while doubled < needles.count() 'doublings'
+		doubled = doubled * 2
+		least = try least - worthOfDoubling otherwise 1
+	end 'doublings'
+	return max(least, 1)
+end 'worth'
+
+// rarity is how little a byte is expected in text: a frequent letter is worth least.
+function rarity(byte Byte) returns Count
+	return match byte 'byte'
+		0x20 or
+		0x65 or
+		0x74 or
+		0x61 or
+		0x6F or
+		0x69 or
+		0x6E or
+		0x73 or
+		0x72 gives 100
+		0x30 to 0x39 gives 150
+		0x0A gives 1
+		default gives 200
+	end 'byte'
+end 'rarity'

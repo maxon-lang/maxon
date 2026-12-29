@@ -1,0 +1,48 @@
+// The globs and the ignore files, held to what git and ripgrep make of them.
+
+function isMatch(glob String, path String) returns bool
+	for one in try globsOf(glob) otherwise panic("{glob} is refused") 'choices'
+		if one.matches(path, from: 0) then return true
+	end 'choices'
+	return false
+end 'isMatch'
+
+test 'a star stays within a name and two pass over directories'
+	Expect.isTrue(isMatch("*.maxon", path: "main.maxon"))
+	Expect.isFalse(isMatch("*.maxon", path: "src/main.maxon"))
+	Expect.isTrue(isMatch("**/*.maxon", path: "src/deep/main.maxon"))
+	Expect.isTrue(isMatch("**/*.maxon", path: "main.maxon"))
+	Expect.isTrue(isMatch("src/**/main.maxon", path: "src/main.maxon"))
+	Expect.isTrue(isMatch("src/**", path: "src/a/b"))
+	Expect.isFalse(isMatch("src/**", path: "src"))
+	Expect.isTrue(isMatch("a*b*c", path: "axxbyybzc"))
+	Expect.isFalse(isMatch("a?c", path: "a/c"))
+end 'a star stays within a name and two pass over directories'
+
+test 'braces are choices and brackets are classes'
+	Expect.isTrue(isMatch("*.\{c,h\}", path: "x.h"))
+	Expect.isTrue(isMatch("\{a,b\{c,d\}\}", path: "bd"))
+	Expect.isTrue(isMatch("[a-c]x", path: "bx"))
+	Expect.isFalse(isMatch("[!a-c]x", path: "bx"))
+	Expect.isTrue(isMatch("[]]", path: "]"))
+	_ = try globsOf("[a") otherwise return
+	Expect.fail("a class with no end is taken")
+end 'braces are choices and brackets are classes'
+
+function saidOf(rules Rules, path String, isDirectory bool) returns String
+	let name = after(try ByteSearch.findLastByte(slash, within: path.toByteArray()) as Count otherwise u64.max as Count) if path.contains("/") else 0 as Count
+	return rules.said(path, from: 0, name: name, isDirectory: isDirectory).name
+end 'saidOf'
+
+test 'the last rule of an ignore file that matches holds'
+	var rules = Rules.empty(false)
+	Expect.isTrue(rules.addLines("# built\n/*.tmp\n*.log\n!keep.log\n/out\nbin/\n").isEmpty())
+	Expect.equal(saidOf(rules, path: "a/x.log", isDirectory: false), expected: "ignored")
+	Expect.equal(saidOf(rules, path: "a/keep.log", isDirectory: false), expected: "kept")
+	Expect.equal(saidOf(rules, path: "x.tmp", isDirectory: false), expected: "ignored")
+	Expect.equal(saidOf(rules, path: "a/x.tmp", isDirectory: false), expected: "unsaid")
+	Expect.equal(saidOf(rules, path: "out", isDirectory: true), expected: "ignored")
+	Expect.equal(saidOf(rules, path: "a/out", isDirectory: true), expected: "unsaid")
+	Expect.equal(saidOf(rules, path: "a/bin", isDirectory: false), expected: "unsaid")
+	Expect.equal(saidOf(rules, path: "a/bin", isDirectory: true), expected: "ignored")
+end 'the last rule of an ignore file that matches holds'

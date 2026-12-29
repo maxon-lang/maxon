@@ -1153,6 +1153,85 @@ function entryBytesToStringSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	giveText(vm, x: x, text: String.from(bytes))
 end 'entryBytesToStringSpan'
 
+function entryBytesFindByteSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let sought = countArg(vm, f: f, x: x, i: 0)
+	let bytes = try spanBytes(vm, f: f, x: x, index: 1, what: "a byte search")
+	giveCount(vm, x: x, n: placeOfRun(ByteArray.filled(1, value: (sought and byteMask) as Byte), bytes: bytes))
+end 'entryBytesFindByteSpan'
+
+function entryBytesFindSpans(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let needle = try spanBytes(vm, f: f, x: x, index: 0, what: "a byte search")
+	let bytes = try spanBytes(vm, f: f, x: x, index: 3, what: "a byte search")
+	giveCount(vm, x: x, n: placeOfRun(needle, bytes: bytes))
+end 'entryBytesFindSpans'
+
+function entryBytesFindLastByteSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let places = try placesOfByte(vm, f: f, x: x)
+	giveCount(vm, x: x, n: try places.get(places.count() - 1) otherwise 0)
+end 'entryBytesFindLastByteSpan'
+
+function entryBytesCountByteSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let places = try placesOfByte(vm, f: f, x: x)
+	giveCount(vm, x: x, n: places.count())
+end 'entryBytesCountByteSpan'
+
+// placesOfByte is the positions, plus 1, of the bytes of a span, the arguments from 1 on, that are the byte of argument 0.
+function placesOfByte(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns table.Places throws Halt
+	let sought = (countArg(vm, f: f, x: x, i: 0) and byteMask) as Byte
+	let bytes = try spanBytes(vm, f: f, x: x, index: 1, what: "a byte search")
+	var places = table.Places.create(0)
+	for (at, byte) in bytes.enumerated() 'bytes'
+		if byte == sought then places.push(table.successor(at as Count))
+	end 'bytes'
+	return places
+end 'placesOfByte'
+
+// The sets of rt.bytes.findSets, as runtime/bytesearch.maxon lays them out.
+let setBytes = 32 as Count
+
+let setHighOffset = 16 as Count
+
+function entryBytesFindSetsSpans(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let given = try spanBytes(vm, f: f, x: x, index: 0, what: "a search by sets of bytes")
+	let bytes = try spanBytes(vm, f: f, x: x, index: 3, what: "a search by sets of bytes")
+	let width = given.count() / setBytes
+	for at in 0 upto bytes.count() 'places'
+		if width > bytes.count() - at then break 'places'
+		if placeBuckets(given, width: width, bytes: bytes, at: at) == 0 then continue 'places'
+		giveCount(vm, x: x, n: table.successor(at))
+		return
+	end 'places'
+	giveCount(vm, x: x, n: 0)
+end 'entryBytesFindSetsSpans'
+
+// placeBuckets is the buckets of the sets that have the bytes at a place.
+function placeBuckets(given ByteArray, width Count, bytes ByteArray, at Count) returns Count
+	var buckets = byteMask
+	for i in 0 upto width 'bytes'
+		let byte = byteOf(bytes, at: ir.wrapAdd(at, b: i))
+		let row = ir.wrapMul(i, b: setBytes)
+		let low = byteOf(given, at: ir.wrapAdd(row, b: byte and 15))
+		let high = byteOf(given, at: ir.wrapAdd(ir.wrapAdd(row, b: setHighOffset), b: byte shr 4))
+		buckets = buckets and low and high
+	end 'bytes'
+	return buckets
+end 'placeBuckets'
+
+function byteOf(bytes ByteArray, at Count) returns Count
+	return (try bytes.get(at) otherwise panic("interp: a byte of a span")) as Count
+end 'byteOf'
+
+// placeOfRun is the position, plus 1, of the first place in bytes where the bytes of needle lie, or 0.
+function placeOfRun(needle ByteArray, bytes ByteArray) returns Count
+	if needle.count() > bytes.count() then return 0
+	let whole = needle.slice(0, endIndex: needle.count())
+	for at in 0 to bytes.count() - needle.count() 'places'
+		let here = try bytes.slice(at, endIndex: at + needle.count()) otherwise panic("placeOfRun: a place whose run lies in the bytes")
+		if here.equals(whole) then return at + 1
+	end 'places'
+	return 0
+end 'placeOfRun'
+
 // spanArgs is the collection of a kind that argument index is, with the start and the count of the span that the two arguments
 // after it give. A span outside its collection stops the program.
 function spanArgs(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, kind Count, what String) returns (Count, Count, Count) throws Halt

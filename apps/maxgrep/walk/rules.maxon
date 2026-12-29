@@ -1,0 +1,108 @@
+// The rules of an ignore file, as git reads them.
+
+// Verdict is what rules say of a path.
+export enum Verdict
+	unsaid
+	ignored
+	kept
+end 'Verdict'
+
+type Rule
+	var glob as Glob
+	var isKept as bool
+	var isForDirectories as bool
+	// isForNames is whether the rule is held to the last name of a path alone.
+	var isForNames as bool
+
+	static function make(consumes glob Glob, isKept bool, isForDirectories bool, isForNames bool) returns Rule
+		return Rule{glob: glob, isKept: isKept, isForDirectories: isForDirectories, isForNames: isForNames}
+	end 'make'
+end 'Rule'
+
+typealias RuleList = Array with Rule
+
+// Rules is the rules of one file, or of the command line, the last of which that matches holds.
+type Rules
+	var list = RuleList.create(0)
+	var ignoreCase as bool
+	// excludes is whether a glob of the command line asks for files, so that others are left out.
+	export var excludes = false
+
+	export static function empty(ignoreCase bool) returns Rules
+		return Rules{ignoreCase: ignoreCase}
+	end 'empty'
+
+	export function isEmpty() returns bool
+		return list.isEmpty()
+	end 'isEmpty'
+
+	// addLines adds each line of an ignore file, and gives what is wrong with those that cannot be read.
+	export function addLines(mutates self, text String) returns StringArray
+		var wrong = StringArray.create(0)
+		var number = 0 as Count
+		for line in text.split("\n") 'lines'
+			number = after(number)
+			let rule = trimmedRule(line)
+			if rule.isEmpty() or rule.startsWith("#") then continue 'lines'
+			try self.add(rule) otherwise (error) 'wrong'
+				wrong.push("line {number}: {error.text()}")
+			end 'wrong'
+		end 'lines'
+		return wrong
+	end 'addLines'
+
+	// addOverride adds a glob of the command line, which asks for the files it matches, or with ! leaves them out: a kept path is
+	// one that is left out.
+	export function addOverride(mutates self, rule String) throws GlobError
+		try self.add(rule)
+		if not rule.startsWith("!") then excludes = true
+	end 'addOverride'
+
+	export function add(mutates self, rule String) throws GlobError
+		var body = rule.clone()
+		var isKept = false
+		if body.startsWith("!") 'kept'
+			isKept = true
+			body = body.sliceBytes(1, endPos: body.byteLength()).clone()
+		end 'kept' else if body.startsWith("\\!") or body.startsWith("\\#") 'escaped'
+			body = body.sliceBytes(1, endPos: body.byteLength()).clone()
+		end 'escaped'
+		let isForDirectories = body.endsWith("/")
+		if isForDirectories then body = body.sliceBytes(0, endPos: try body.byteLength() - 1 otherwise 0).clone()
+		if body.isEmpty() then return
+		let isForNames = not body.contains("/")
+		if body.startsWith("/") then body = body.sliceBytes(1, endPos: body.byteLength()).clone()
+		if ignoreCase then body = body.toLower()
+		for glob in try globsOf(body) 'globs'
+			list.push(Rule.make(glob.clone(), isKept: isKept, isForDirectories: isForDirectories, isForNames: isForNames))
+		end 'globs'
+	end 'add'
+
+	// said is what the rules say of a path, which they are held to from a place of it on. name is where its last name starts.
+	export function said(path String, from Count, name Count, isDirectory bool) returns Verdict
+		if list.isEmpty() then return Verdict.unsaid
+		if ignoreCase then return self.lastSaid(path.toLower(), from: from, name: name, isDirectory: isDirectory)
+		return self.lastSaid(path, from: from, name: name, isDirectory: isDirectory)
+	end 'said'
+
+	function lastSaid(path String, from Count, name Count, isDirectory bool) returns Verdict
+		var i = list.count()
+		while i > 0 'rules'
+			i = i - 1
+			let rule = try list.get(i) otherwise panic("Rules.lastSaid: a rule")
+			if rule.isForDirectories and not isDirectory then continue 'rules'
+			if rule.glob.matches(path, from: name if rule.isForNames else from) then return Verdict.kept if rule.isKept else Verdict.ignored
+		end 'rules'
+		return Verdict.unsaid
+	end 'lastSaid'
+end 'Rules'
+
+// trimmedRule is the line without its return and without the spaces that end it, but for one that a backslash holds.
+function trimmedRule(line String) returns String
+	var stop = line.byteLength()
+	if line.endsWith("\r") then stop = stop - 1
+	while stop > 0 and line.byteAt(stop - 1) == 0x20 and not (stop > 1 and line.byteAt(stop - 2) == 0x5C) 'spaces'
+		stop = stop - 1
+	end 'spaces'
+	return line.sliceBytes(0, endPos: stop).clone()
+end 'trimmedRule'

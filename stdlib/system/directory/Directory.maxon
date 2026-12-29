@@ -71,6 +71,24 @@ enum EntryDeletion
 	refused
 end 'EntryDeletion'
 
+// The bytes that __Builtins.directoryListKinds puts before a name: the kinds of FileKind from EntryKindZero on, or
+// EntryKindUnknown.
+let EntryKindZero = 0x30 as Byte
+
+let EntryKindUnknown = 0x3F as Byte
+
+/// An entry of a directory, as `Directory.entries` gives it: its name alone, and what kind of file it is.
+public type DirectoryEntry
+	public let name as String
+	public let kind as file.FileKind
+
+	static function make(name String, kind file.FileKind) returns DirectoryEntry
+		return DirectoryEntry{name: name.clone(), kind: kind}
+	end 'make'
+end 'DirectoryEntry'
+
+public typealias DirectoryEntryArray = Array with DirectoryEntry
+
 /// Static directory operations.
 extension Directory
 	/// The bound for removing what a program has just run or been: `Directory.removeTree(path, waitForBusy:
@@ -120,6 +138,26 @@ extension Directory
 		end 'names'
 		return paths
 	end 'list'
+
+	/// Each entry of a directory with its kind, `.` and `..` left out, in the order the system gives. The kind is the entry's own, a
+	/// link's where it is one, as `File.linkMode` reads it, and comes from the directory itself where the system keeps it there, so
+	/// that a walk of a tree asks nothing of each file.
+	public static function entries(path filepath.FilePath) returns DirectoryEntryArray throws DirectoryListError
+		let texts = try __Builtins.directoryListKinds(path.path)
+		var entries = DirectoryEntryArray.create(texts.count(), zeroed: false)
+		for text in texts 'each'
+			let name = text.sliceBytes(1, endPos: text.byteLength()).clone()
+			let kind = text.byteAt(0)
+			if kind != EntryKindUnknown 'told'
+				entries.push(DirectoryEntry.make(name, kind: file.fileKindOf(try (kind - EntryKindZero) as Count otherwise panic("Directory.entries: a kind the runtime writes"))))
+				continue 'each'
+			end 'told'
+			// An entry that is gone by now is none of the directory's.
+			let mode = try File.linkMode(path.join(name)) otherwise continue 'each'
+			entries.push(DirectoryEntry.make(name, kind: mode.kind))
+		end 'each'
+		return entries
+	end 'entries'
 
 	/// The directory of temporary files, as Go's os.TempDir names it: on Windows what GetTempPathW gives (TMP, TEMP,
 	/// USERPROFILE, then the Windows directory), without the separator at its end unless it is a drive's root, throwing

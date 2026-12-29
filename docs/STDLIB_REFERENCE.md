@@ -40,7 +40,7 @@ end 'main'
 | Page | Sections |
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
-| [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, Markdown |
+| [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, ByteSearch, Markdown |
 | [Collections](#array) | Array, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, Link, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
@@ -2335,6 +2335,7 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Directory.list(path FilePath, endingIn String = "")` | `FilePathArray` | `DirectoryListError` | The entries of a directory whose names end in `endingIn`, each joined onto `path`; the default lists every entry. The names are compared byte for byte, case included, and an entry left out costs no allocation. Throws `notFound` for a directory that does not exist, `accessDenied` for one the process may not list, and `listFailed` for any other failure. |
+| `Directory.entries(path FilePath)` | `DirectoryEntryArray` | `DirectoryListError` | Each entry of a directory, `.` and `..` left out: a `DirectoryEntry` with its `name` alone and its `kind`, a `FileKind`, which is the entry's own where it is a link, as `File.linkMode` reads it. The kind comes from the directory itself where the system keeps it there, so a walk of a tree asks nothing of each file. Throws as `Directory.list` does. |
 | `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory, or a link to one. A link whose target is gone is not one. |
 | `Directory.isDirectory(path FilePath)` | `bool` | — | The same as `exists`. |
 | `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |
@@ -2737,6 +2738,8 @@ The `ByteSource` and the `ByteStore` of an open file. One read gives at most 16 
 | `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the file, an empty array at its end; a read that fails throws `StreamError.failed`. |
 | `size()` | `FileSize` | `StreamError` | The size the system gives for the file, which is 0 for one that it makes up as it is read (Linux's `/proc`). |
 | `readAt(mutates self, offset Count, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes from `offset`, empty at or past the end, leaving what `readSome` gives next as it was. A file that has no offsets, a pipe or a socket, throws `StreamError.failed`. |
+| `readInto(mutates self, mutates buffer ByteArray, most Count = 16777216)` | `FileSize` | `StreamError` | Appends what comes next in the file to `buffer`, up to `most` bytes and no more than the room it has left (`capacity()` less `count()`), and gives how many: 0 at the end of the file, or where the buffer has no room. The buffer never grows, so one that is cleared and read into again costs no allocation. |
+| `readIntoAt(mutates self, offset Count, mutates buffer ByteArray, most Count = 16777216)` | `FileSize` | `StreamError` | Appends to `buffer` as `readInto` does, from `offset`, leaving what `readSome` and `readInto` give next as it was. A file that has no offsets throws `StreamError.failed`. |
 | `close(destructs self)` | — | `FileAccessError` | Closes the file. |
 
 ### StdinSource
@@ -7859,6 +7862,72 @@ end 'main'
 ```stdout
 jsonObject maxon 42 b
 {"ok":true,"score":1.5}
+```
+
+## ByteSearch
+
+`ByteSearch` finds a byte, or a run of bytes, in bytes, on the processor's vectors. A `ByteArray` is searched where it lies, and
+so is a slice of one, with no copy.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ByteSearch.findByte(byte Byte, within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first `byte` at or after `from`. |
+| `ByteSearch.find(needle ArrayView with Byte, within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first place at or after `from` where the bytes of `needle` lie one after another. An empty `needle` lies at `from`, up to the end of the bytes. |
+| `ByteSearch.findLastByte(byte Byte, within ArrayView with Byte, before Count = u64.max)` | `ElementIndex` | `ByteSearchError` | The index of the last `byte` before `before`. |
+| `ByteSearch.countByte(byte Byte, within ArrayView with Byte)` | `Count` | | How many bytes of `within` are `byte`. |
+
+The time of a search grows with the bytes it reads, whatever the bytes and the needle are.
+
+### ByteNeedles
+
+`ByteNeedles` looks for several byte strings in one pass over the bytes. It is made once and used for any number of searches.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ByteNeedles.of(needles ByteNeedleList)` | `ByteNeedles` | | The needles made ready to be looked for. It panics where there is no needle, or an empty one. |
+| `needles.find(within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first place at or after `from` where the bytes of any needle lie. |
+
+`ByteNeedleList` is `Array with ByteArray`.
+
+```maxon
+function main() returns ExitCode
+	let log = "ok\nWARN: slow\nERROR: disk\n".toByteArray()
+	let wanted = ByteNeedles.of(ByteNeedleList from ["ERROR".toByteArray(), "WARN".toByteArray()])
+	let first = try wanted.find(log) otherwise return 1
+	let lineStart = try ByteSearch.findLastByte(0x0A, within: log, before: first) otherwise return 2
+	print("{first}, after the line end at {lineStart}, of {ByteSearch.countByte(0x0A, within: log)} lines\n")
+	return 0
+end 'main'
+```
+
+```stdout
+3, after the line end at 2, of 3 lines
+```
+
+### ByteSearchError
+
+| `ByteSearchError` case | When |
+|------------------------|------|
+| `notFound` | What is looked for lies nowhere at or after `from`. |
+
+```maxon
+function main() returns ExitCode
+	let log = "ok\nerror: disk\nok\nerror: net\n".toByteArray()
+	let first = try ByteSearch.find("error".toByteArray(), within: log) otherwise return 1
+	let lineEnd = try ByteSearch.findByte(0x0A, within: log, from: first) otherwise return 2
+	print("{first} to {lineEnd}\n")
+	let none = try ByteSearch.find("fatal".toByteArray(), within: log) otherwise (e) 'absent'
+		print("{e}\n")
+		return 0
+	end 'absent'
+	print("{none}\n")
+	return 3
+end 'main'
+```
+
+```stdout
+3 to 14
+notFound
 ```
 
 ## Base64

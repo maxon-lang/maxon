@@ -83,6 +83,7 @@ export union Problem implements Error
 	cell(error tsv.CellError)
 	notCodePoints(file String, line Count, text String)
 	unknownCategory(file String, line Count, name String)
+	unknownScript(name String)
 	hangul(codePoint Count)
 	categoryTooWide
 	suppTooWide(digits Count)
@@ -94,6 +95,7 @@ export union Problem implements Error
 			cell(error) gives "{tablePath}:{error.text()}"
 			notCodePoints(file, line, text) gives "{file}:{line}: {output.quoted(text)} is no code point or range of them"
 			unknownCategory(file, line, name) gives "{file}:{line}: unknown category {output.quoted(name)}"
+			unknownScript(name) gives "{ucdDir}{valueAliasesFile} names no script {output.quoted(name)}"
 			hangul(codePoint) gives "U+{hex4(codePoint)} is not the Hangul syllable class that its position gives"
 			categoryTooWide gives "a category is not one character of the BMP table"
 			suppTooWide(digits) gives "a supplementary entry does not fit {digits} digits"
@@ -155,6 +157,7 @@ export function run(root String) returns output.Outputs throws Problem
 	for path in outputPaths() 'grapheme'
 		outs.push(output.Output.make(path.clone(), code: text.clone()))
 	end 'grapheme'
+	outs.push(output.Output.make(propertiesPath, code: try propertiesText(root)))
 	return outs
 end 'run'
 
@@ -198,10 +201,27 @@ function dataFile(root String, path String) returns DataLines throws Problem
 	return dataLines(src)
 end 'dataFile'
 
-// dataLines are the lines of a data file that hold two fields apart by a semicolon before any comment, as bufio's lines
-// are: apart by newlines, each without the carriage return it ends in.
-function dataLines(src String) returns DataLines
-	var out = DataLines.create(0)
+// FieldLine is a line of a data file: its number and its fields, apart by semicolons before any comment, each trimmed.
+type FieldLine
+	var line as Count
+	var fields as StringArray
+
+	static function make(line Count, consumes fields StringArray) returns FieldLine
+		return FieldLine{line: line, fields: fields}
+	end 'make'
+
+	// field is the field at the place, which the caller knows the line has.
+	function field(at Count) returns String
+		return try fields.get(at).clone() otherwise panic("unicode: a field the line has")
+	end 'field'
+end 'FieldLine'
+
+typealias FieldLines = Array with FieldLine
+
+// fieldLines are the lines of a data file that hold more than a comment, as bufio's lines are: apart by newlines, each without the
+// carriage return it ends in.
+function fieldLines(src String) returns FieldLines
+	var out = FieldLines.create(0)
 	var start = 0 as Count
 	var number = 0 as Count
 	let n = src.byteLength()
@@ -217,9 +237,21 @@ function dataLines(src String) returns DataLines
 		while cut < finish and src.byteAt(cut) != hashByte 'comment'
 			cut = cut + 1
 		end 'comment'
-		let fields = src.sliceBytes(start, endPos: cut).split(";")
-		if fields.count() == 2 then out.push(DataLine.make(number, points: fields.get(0).trim().clone(), value: fields.get(1).trim().clone()))
+		var fields = StringArray.create(0)
+		for field in src.sliceBytes(start, endPos: cut).split(";") 'fields'
+			fields.push(field.trim().clone())
+		end 'fields'
+		if fields.count() > 1 then out.push(FieldLine.make(number, fields: fields))
 		start = stop + 1
+	end 'lines'
+	return out
+end 'fieldLines'
+
+// dataLines are the lines of a data file that hold two fields: code points and the value they have.
+function dataLines(src String) returns DataLines
+	var out = DataLines.create(0)
+	for line in fieldLines(src) 'lines'
+		if line.fields.count() == 2 then out.push(DataLine.make(line.line, points: line.field(0), value: line.field(1)))
 	end 'lines'
 	return out
 end 'dataLines'

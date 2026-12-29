@@ -1,0 +1,361 @@
+// Globs as git and ripgrep read them: * and ? within a name, ** over directories, [..] and {a,b}.
+
+type Span
+	var first as Codepoint
+	var last as Codepoint
+
+	static function make(first Codepoint, last Codepoint) returns Span
+		return Span{first: first, last: last}
+	end 'make'
+end 'Span'
+
+typealias Spans = Array with Span
+
+enum PartKind
+	byte
+	// one is any character but the separator.
+	one
+	// star is any characters but the separator.
+	star
+	among
+	notAmong
+	// deepStart is any directories before the rest, none included.
+	deepStart
+	// deepMiddle is a separator, with any directories after it.
+	deepMiddle
+	// deepEnd is a separator and everything below it.
+	deepEnd
+end 'PartKind'
+
+// Part is one step of a glob.
+type Part
+	var kind as PartKind
+	var value = 0 as Byte
+	var spans = Spans.create(0)
+
+	static function of(kind PartKind) returns Part
+		return Part{kind: kind}
+	end 'of'
+
+	static function byte(value Byte) returns Part
+		return Part{kind: PartKind.byte, value: value}
+	end 'byte'
+
+	static function among(consumes spans Spans, isNegated bool) returns Part
+		return Part{kind: PartKind.notAmong if isNegated else PartKind.among, spans: spans}
+	end 'among'
+
+	function isDeep() returns bool
+		return kind == PartKind.deepStart or kind == PartKind.deepMiddle
+	end 'isDeep'
+end 'Part'
+
+typealias Parts = Array with Part
+
+let slash = 0x2F as Byte
+
+// Shape is what a glob asks of a name, where that is less than a walk over its parts.
+union Shape
+	name(text String)
+	ending(text String)
+	parts
+end 'Shape'
+
+type Glob
+	var parts as Parts
+	var shape as Shape
+
+	static function make(consumes parts Parts) returns Glob
+		let shape = shapeOf(parts)
+		return Glob{parts: parts, shape: shape}
+	end 'make'
+
+	// matches is whether the glob is the whole of the bytes from a place on.
+	export function matches(text String, from Count) returns bool
+		return match shape 'shape'
+			name(known) gives lengthFrom(text, from: from) == known.byteLength() and text.endsWith(known)
+			ending(known) gives lengthFrom(text, from: from) >= known.byteLength() and text.endsWith(known) and not hasSeparator(text, from: from)
+			parts gives self.walk(text, from: from)
+		end 'shape'
+	end 'matches'
+
+	// walk goes back, where a part does not match, to the last star of the name, and then to the last run of directories.
+	function walk(text String, from Count) returns bool
+		let length = text.byteLength()
+		var p = 0 as Count
+		var t = from
+		var star = none
+		var starAt = 0 as Count
+		var deep = none
+		var deepAt = 0 as Count
+		while true 'parts'
+			if p == parts.count() and t == length then return true
+			if p < parts.count() 'part'
+				let part = parts.get(p)
+				let here = text.byteAt(t) if t < length else 0 as Byte
+				if part.kind == PartKind.star 'star'
+					p = after(p)
+					star = p
+					starAt = t
+					continue 'parts'
+				end 'star'
+				if part.kind == PartKind.deepEnd then return t < length and here == slash and after(t) < length
+				if part.kind == PartKind.deepStart or (part.kind == PartKind.deepMiddle and t < length and here == slash) 'deep'
+					if part.kind == PartKind.deepMiddle then t = after(t)
+					p = after(p)
+					deep = p
+					deepAt = t
+					star = none
+					continue 'parts'
+				end 'deep'
+				if part.kind == PartKind.byte and t < length and here == part.value 'byte'
+					t = after(t)
+					p = after(p)
+					continue 'parts'
+				end 'byte'
+				if t < length and here != slash and takes(part, text: text, at: t) 'character'
+					t = afterCharacter(text, at: t)
+					p = after(p)
+					continue 'parts'
+				end 'character'
+			end 'part'
+			if star != none and starAt < length and text.byteAt(starAt) != slash 'again'
+				starAt = after(starAt)
+				t = starAt
+				p = star
+				continue 'parts'
+			end 'again'
+			if deep == none then return false
+			while deepAt < length and text.byteAt(deepAt) != slash 'name'
+				deepAt = after(deepAt)
+			end 'name'
+			if deepAt >= length then return false
+			deepAt = after(deepAt)
+			t = deepAt
+			p = deep
+			star = none
+		end 'parts'
+		return false
+	end 'walk'
+end 'Glob'
+
+typealias Globs = Array with Glob
+
+// none is the place of a part where there is none.
+let none = u64.max as Count
+
+function lengthFrom(text String, from Count) returns Count
+	return try text.byteLength() - from otherwise panic("lengthFrom: a place in a path")
+end 'lengthFrom'
+
+function hasSeparator(text String, from Count) returns bool
+	return text.sliceBytes(from, endPos: text.byteLength()).contains("/")
+end 'hasSeparator'
+
+// takes is whether a part of one character is the one at a place.
+function takes(part Part, text String, at Count) returns bool
+	if part.kind == PartKind.one then return true
+	if part.kind != PartKind.among and part.kind != PartKind.notAmong then return false
+	return holds(part.spans, scalar: characterAt(text, at: at)) == (part.kind == PartKind.among)
+end 'takes'
+
+function after(at Count) returns Count
+	return try at + 1 otherwise panic("after: a place in a glob or a path")
+end 'after'
+
+function characterAt(text String, at Count) returns Codepoint
+	let (scalar, _) = regex.decoded(text.toByteArray(), at: at)
+	return scalar
+end 'characterAt'
+
+// afterCharacter is the place after the character at a place.
+function afterCharacter(text String, at Count) returns Count
+	var next = after(at)
+	while next < text.byteLength() and (text.byteAt(next) and 0xC0) == 0x80 'tail'
+		next = after(next)
+	end 'tail'
+	return next
+end 'afterCharacter'
+
+function holds(spans Spans, scalar Codepoint) returns bool
+	for span in spans 'spans'
+		if scalar >= span.first and scalar <= span.last then return true
+	end 'spans'
+	return false
+end 'holds'
+
+export union GlobError implements Error
+	malformed(what String)
+
+	export function text() returns String
+		return match self 'error'
+			malformed(what) gives what.clone()
+		end 'error'
+	end 'text'
+end 'GlobError'
+
+// globsOf is the globs that a pattern stands for, one for each choice of its braces.
+function globsOf(pattern String) returns Globs throws GlobError
+	var out = Globs.create(0)
+	for spelled in try choicesOf(pattern) 'choices'
+		out.push(try globOf(spelled))
+	end 'choices'
+	return out
+end 'globsOf'
+
+// choicesOf is the pattern with each choice of its first braces in their place, and so on for the rest.
+function choicesOf(pattern String) returns StringArray throws GlobError
+	var open = none
+	var depth = 0 as Count
+	var starts = Places.create(0)
+	var i = 0 as Count
+	var inClass = false
+	while i < pattern.byteLength() 'bytes'
+		let byte = pattern.byteAt(i)
+		if byte == 0x5C 'escape'
+			i = after(after(i))
+			continue 'bytes'
+		end 'escape'
+		if inClass 'class'
+			if byte == 0x5D then inClass = false
+			i = after(i)
+			continue 'bytes'
+		end 'class'
+		if byte == 0x5B and pattern.sliceBytes(i, endPos: pattern.byteLength()).contains("]") then inClass = true
+		if byte == 0x7B 'open'
+			if depth == 0 then open = i
+			if depth == 0 then starts.push(after(i))
+			depth = after(depth)
+		end 'open' else if byte == 0x2C and depth == 1 'comma'
+			starts.push(after(i))
+		end 'comma' else if byte == 0x7D 'close'
+			if depth == 0 then throw GlobError.malformed("error parsing glob '{pattern}': unopened alternate group; missing '\{' (maybe escape '\}' with '[\}]'?)")
+			depth = depth - 1
+			if depth == 0 then return try expanded(pattern, open: open, starts: starts, close: i)
+		end 'close'
+		i = after(i)
+	end 'bytes'
+	if depth > 0 then throw GlobError.malformed("error parsing glob '{pattern}': unclosed alternate group; missing '\}' (maybe escape '\{' with '[\{]'?)")
+	return [pattern.clone()]
+end 'choicesOf'
+
+typealias Places = Array with Count
+
+function expanded(pattern String, open Count, starts Places, close Count) returns StringArray throws GlobError
+	var out = StringArray.create(0)
+	let head = pattern.sliceBytes(0, endPos: open)
+	let rest = pattern.sliceBytes(after(close), endPos: pattern.byteLength())
+	for (i, start) in starts.enumerated() 'starts'
+		let stop = try (try starts.get(after(i as Count)) otherwise after(close)) - 1 otherwise 0
+		out.append(try choicesOf("{head}{pattern.sliceBytes(start, endPos: stop)}{rest}"))
+	end 'starts'
+	return out
+end 'expanded'
+
+function globOf(pattern String) returns Glob throws GlobError
+	var parts = Parts.create(0)
+	let length = pattern.byteLength()
+	var i = 0 as Count
+	while i < length 'bytes'
+		let byte = pattern.byteAt(i)
+		let next = pattern.byteAt(after(i)) if after(i) < length else 0 as Byte
+		if byte == 0x5C 'escape'
+			if after(i) >= length then throw GlobError.malformed("error parsing glob '{pattern}': dangling '\\'")
+			parts.push(Part.byte(next))
+			i = after(after(i))
+			continue 'bytes'
+		end 'escape'
+		if byte == 0x2A and next == 0x2A 'deep'
+			let stop = after(after(i))
+			let isStart = parts.isEmpty()
+			let endsName = stop >= length or pattern.byteAt(stop) == slash
+			let isName = isStart or pattern.byteAt(try i - 1 otherwise 0) == slash
+			if isName and endsName 'directories'
+				i = try pushDeep(parts, isStart: isStart, isEnd: stop >= length, stop: stop)
+				continue 'bytes'
+			end 'directories'
+		end 'deep'
+		if byte == 0x2A 'star'
+			parts.push(Part.of(PartKind.star))
+		end 'star' else if byte == 0x3F 'one'
+			parts.push(Part.of(PartKind.one))
+		end 'one' else if byte == 0x5B 'class'
+			i = try pushClass(parts, pattern: pattern, at: i)
+			continue 'bytes'
+		end 'class' else 'byte'
+			parts.push(Part.byte(byte))
+		end 'byte'
+		i = after(i)
+	end 'bytes'
+	return Glob.make(parts)
+end 'globOf'
+
+// pushDeep adds a run of directories in the place of the separator before it, and gives the place after the one that follows.
+function pushDeep(mutates parts Parts, isStart bool, isEnd bool, stop Count) returns Count throws GlobError
+	if isStart and isEnd 'all'
+		parts.push(Part.of(PartKind.deepStart))
+		parts.push(Part.of(PartKind.star))
+		return stop
+	end 'all'
+	if isStart 'start'
+		parts.push(Part.of(PartKind.deepStart))
+		return after(stop)
+	end 'start'
+	// A run right after another adds nothing to it.
+	let isRepeated = parts.get(parts.count() - 1).isDeep() if not parts.isEmpty() else false
+	if isRepeated and not isEnd then return after(stop)
+	if not isRepeated then _ = try parts.pop() otherwise panic("pushDeep: the separator before the run")
+	if isRepeated 'below'
+		parts.push(Part.of(PartKind.star))
+		return stop
+	end 'below'
+	parts.push(Part.of(PartKind.deepEnd) if isEnd else Part.of(PartKind.deepMiddle))
+	return stop if isEnd else after(stop)
+end 'pushDeep'
+
+function pushClass(mutates parts Parts, pattern String, at Count) returns Count throws GlobError
+	let length = pattern.byteLength()
+	var i = after(at)
+	let isNegated = i < length and (pattern.byteAt(i) == 0x21 or pattern.byteAt(i) == 0x5E)
+	if isNegated then i = after(i)
+	var spans = Spans.create(0)
+	var isFirst = true
+	while i < length 'members'
+		if pattern.byteAt(i) == 0x5D and not isFirst 'end'
+			parts.push(Part.among(spans, isNegated: isNegated))
+			return after(i)
+		end 'end'
+		isFirst = false
+		if pattern.byteAt(i) == 0x5C and after(i) < length then i = after(i)
+		let first = characterAt(pattern, at: i)
+		i = afterCharacter(pattern, at: i)
+		if after(i) < length and pattern.byteAt(i) == 0x2D and pattern.byteAt(after(i)) != 0x5D 'range'
+			i = after(i)
+			let last = characterAt(pattern, at: i)
+			if last < first then throw GlobError.malformed("error parsing glob '{pattern}': invalid range; its end is before its start")
+			spans.push(Span.make(first, last: last))
+			i = afterCharacter(pattern, at: i)
+			continue 'members'
+		end 'range'
+		spans.push(Span.make(first, last: first))
+	end 'members'
+	throw GlobError.malformed("error parsing glob '{pattern}': unclosed character class; missing ']'")
+end 'pushClass'
+
+// shapeOf finds the globs that are a name, or a star and an ending, which are most of those that are written.
+function shapeOf(parts Parts) returns Shape
+	var bytes = ByteArray.create(0)
+	var isEnding = false
+	for (i, part) in parts.enumerated() 'parts'
+		if part.kind == PartKind.byte 'byte'
+			bytes.push(part.value)
+			continue 'parts'
+		end 'byte'
+		if part.kind != PartKind.star or i > 0 then return Shape.parts
+		isEnding = true
+	end 'parts'
+	// A star passes over no separator, so an ending holds only for a name: one that has a separator is walked.
+	if bytes.contains(slash) then return Shape.parts
+	let text = String.from(bytes)
+	return Shape.ending(text) if isEnding else Shape.name(text)
+end 'shapeOf'

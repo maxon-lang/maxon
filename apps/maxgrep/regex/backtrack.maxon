@@ -1,0 +1,408 @@
+// The search for a pattern with parts that no automaton has: assertions about the text around a place, references to what a group matched,
+// and parts that give back nothing. It tries one way after another, so the time it takes has a limit.
+
+// Special is what a state does that only this search knows.
+union Special
+	// around goes on where the states from start match, or where negated do not, ahead of the place or behind it.
+	around(start Count, ahead bool, negated bool)
+	// atomic goes on from the first match of the states from start, and tries no other.
+	atomic(start Count)
+	back(groups GroupIndexes, folded bool)
+	// condition goes to other where the group took no part.
+	condition(group GroupIndex, other Count)
+	cluster
+	// mark keeps the place at which a repetition starts, and progress goes to other where the repetition came no further than that.
+	mark(slot Count)
+	progress(slot Count, other Count)
+end 'Special'
+
+// mostSteps is how many states one search may go through, as many as PCRE2's own limit.
+let mostSteps = 10000000 as Count
+
+// finished is the state after the last.
+let finished = noTarget - 1
+
+// restoring marks an entry of the stack that gives a slot its value back; any less is a state to go on from.
+let restoring = 0x100000000 as Count
+
+// clusterBytes is how much of the text is looked at for the end of a character with all its marks.
+let clusterBytes = 256 as Count
+
+typealias ByteFlags = Array with bool
+
+// Track is how far a search has come, and on its stack what is left to try: pairs of a state and its place, or of a slot and its value.
+type Track
+	var at = 0 as Count
+	var to = 0 as Count
+	var isBackwards = false
+	var slots as Counts
+	var stack = Counts.create(0)
+	var steps = 0 as Count
+
+	static function make(slotCount Count) returns Track
+		return Track{slots: Counts.filled(slotCount, value: unset)}
+	end 'make'
+
+	function begin(mutates self, limit Count, slotCount Count)
+		to = limit
+		isBackwards = false
+		stack.clear()
+		steps = 0
+		slots = Counts.filled(slotCount, value: unset)
+	end 'begin'
+
+	function slot(index Count) returns Count
+		return try slots.get(index) otherwise panic("Track.slot: a slot of the program")
+	end 'slot'
+
+	function setSlot(mutates self, index Count, value Count)
+		try slots.set(index, value: value) otherwise panic("Track.setSlot: a slot of the program")
+	end 'setSlot'
+
+	function saved(mutates self, index Count, next Count) returns Count
+		stack.push(restoring or index)
+		stack.push(self.slot(index))
+		self.setSlot(index, value: at)
+		return next
+	end 'saved'
+
+	function branched(mutates self, targets Counts) returns Count
+		var i = targets.count()
+		while i > 1 'targets'
+			i = i - 1
+			stack.push(try targets.get(i) otherwise panic("Track.branched: a target"))
+			stack.push(at)
+		end 'targets'
+		return try targets.get(0) otherwise noTarget
+	end 'branched'
+
+	function consumed(mutates self, arcs Arcs, bytes ByteArray) returns Count
+		if isBackwards 'behind'
+			let before = try at - 1 otherwise return noTarget
+			let next = targetIn(arcs, byte: try bytes.get(before) otherwise return noTarget)
+			at = before
+			return next
+		end 'behind'
+		if at >= to then return noTarget
+		let next = targetIn(arcs, byte: try bytes.get(at) otherwise return noTarget)
+		at = past(at, by: 1)
+		return next
+	end 'consumed'
+
+	// backed takes entries off the stack down to a height, up to one with a state to go on from.
+	function backed(mutates self, height Count) returns Count
+		while stack.count() > height 'entries'
+			let value = stack.pop()
+			let first = try stack.pop() otherwise panic("Track.backed: an entry's first half")
+			if first < restoring 'branch'
+				at = value
+				return first
+			end 'branch'
+			self.setSlot(first - restoring, value: value)
+		end 'entries'
+		return noTarget
+	end 'backed'
+
+	// undone gives every slot the value that it had at a height of the stack.
+	function undone(mutates self, height Count)
+		while self.backed(height) != noTarget 'entries'
+			continue 'entries'
+		end 'entries'
+	end 'undone'
+
+	// settled leaves nothing to try above a height, but for the values that the slots are to have back.
+	function settled(mutates self, height Count)
+		var from = height
+		var kept = height
+		while from < stack.count() 'entries'
+			let first = stack.get(from)
+			let value = try stack.get(past(from, by: 1)) otherwise panic("Track.settled: an entry's second half")
+			if first >= restoring 'restores'
+				try stack.set(kept, value: first) otherwise panic("Track.settled: a place in the stack")
+				try stack.set(past(kept, by: 1), value: value) otherwise panic("Track.settled: a place in the stack")
+				kept = past(kept, by: 2)
+			end 'restores'
+			from = past(from, by: 2)
+		end 'entries'
+		stack.truncate(kept)
+	end 'settled'
+end 'Track'
+
+// Judge is what tells the characters of words, and which are alike but for their case.
+type Judge
+	var words as ScalarSet
+	var pairs as ScalarRanges
+
+	static function of(program Program) returns Judge
+		let words = wordSet(true) if program.asksUnicodeWords else ScalarSet.empty()
+		let pairs = foldPairs() if program.asksFolded else ScalarRanges.create(0)
+		return Judge{words: words, pairs: pairs}
+	end 'of'
+end 'Judge'
+
+type Backtracker
+	var program as Program
+	var judge as Judge
+	var track as Track
+	// firsts is the bytes that a match may start with, empty where one may be empty or start with any.
+	var firsts as ByteFlags
+	let unicode as bool
+	// gaveUp is whether a search since the caller last cleared it came to the limit.
+	var gaveUp = false
+
+	static function make(consumes program Program, unicode bool) returns Backtracker
+		let judge = Judge.of(program)
+		let firsts = firstsOf(program)
+		let track = Track.make(program.slots)
+		return Backtracker{program: program, judge: judge, track: track, firsts: firsts, unicode: unicode}
+	end 'make'
+
+	// find is the first match that starts at or after from and ends by to.
+	function find(mutates self, bytes ByteArray, from Count, to Count) returns Option with Match
+		track.begin(to, slotCount: program.slots)
+		var start = from
+		while start <= to 'starts'
+			if not self.mayStart(bytes, at: start, from: from, to: to) 'not'
+				start = past(start, by: 1)
+				continue 'starts'
+			end 'not'
+			if self.tried(bytes, start: start) then return Option.some(Match.found(track.slot(0), stop: track.slot(1), origin: start))
+			if gaveUp then return Option.none
+			start = past(start, by: 1)
+		end 'starts'
+		return Option.none
+	end 'find'
+
+	function mayStart(bytes ByteArray, at Count, from Count, to Count) returns bool
+		if at >= to then return firsts.isEmpty()
+		let byte = try bytes.get(at) otherwise return firsts.isEmpty()
+		if unicode and at > from and (byte and 0xC0) == 0x80 then return false
+		return firsts.isEmpty() or (try firsts.get(byte as Count) otherwise true)
+	end 'mayStart'
+
+	function tried(mutates self, bytes ByteArray, start Count) returns bool
+		track.stack.clear()
+		track.at = start
+		track.setSlot(0, value: start)
+		let isMatch = ran(program, track: track, judge: judge, bytes: bytes, start: program.start)
+		if track.steps > mostSteps 'limit'
+			gaveUp = true
+			return false
+		end 'limit'
+		if isMatch then track.setSlot(1, value: track.at)
+		return isMatch
+	end 'tried'
+
+	// captures is the places of the groups of a match that was found.
+	function captures(mutates self, bytes ByteArray, hit Match, to Count) returns Option with Counts
+		track.begin(to, slotCount: program.slots)
+		if not self.tried(bytes, start: hit.origin) then return Option.none
+		return Option.some((try track.slots.slice(0, endIndex: try program.groups * 2 otherwise 0) otherwise panic("Backtracker.captures: the slots of the groups")).toArray())
+	end 'captures'
+end 'Backtracker'
+
+// ran is whether the states from start match at the track's place, which it moves to the end of the match.
+function ran(program Program, mutates track Track, judge Judge, bytes ByteArray, start Count) returns bool
+	let height = track.stack.count()
+	var state = start
+	while track.steps <= mostSteps 'steps'
+		track.steps = past(track.steps, by: 1)
+		state = match program.state(state) 'state'
+			arcs(arcs) gives track.consumed(arcs, bytes: bytes)
+			split(targets) gives track.branched(targets)
+			look(look, unicode, next) gives next if holdsAt(look, words: judge.words, unicode: unicode, bytes: bytes, at: track.at) else noTarget
+			save(slot, next) gives track.saved(slot, next: next)
+			special(special, next) gives specially(special, program: program, track: track, judge: judge, bytes: bytes, next: next)
+			found gives finished
+		end 'state'
+		if state == finished 'finished'
+			track.settled(height)
+			return true
+		end 'finished'
+		if state == noTarget then state = track.backed(height)
+		if state == noTarget then return false
+	end 'steps'
+	return false
+end 'ran'
+
+function specially(special Special, program Program, mutates track Track, judge Judge, bytes ByteArray, next Count) returns Count
+	return match special 'special'
+		around(start, ahead, negated) gives next if lookedAround(program, track: track, judge: judge, bytes: bytes, start: start, ahead: ahead) != negated else noTarget
+		atomic(start) gives next if ran(program, track: track, judge: judge, bytes: bytes, start: start) else noTarget
+		back(groups, folded) gives next if repeats(track, judge: judge, bytes: bytes, groups: groups, folded: folded) else noTarget
+		condition(group, other) gives other if track.slot((group as Count) * 2 + 1) == unset else next
+		cluster gives next if passedCluster(track, bytes: bytes) else noTarget
+		mark(slot) gives track.saved(slot, next: next)
+		progress(slot, other) gives other if track.slot(slot) == track.at else next
+	end 'special'
+end 'specially'
+
+// lookedAround is whether the states match beside the place, where the track stays. What groups they matched is kept only for a caller
+// that goes on, since the way back undoes it.
+function lookedAround(program Program, mutates track Track, judge Judge, bytes ByteArray, start Count, ahead bool) returns bool
+	let at = track.at
+	let wasBackwards = track.isBackwards
+	track.isBackwards = not ahead
+	let isMatch = ran(program, track: track, judge: judge, bytes: bytes, start: start)
+	track.isBackwards = wasBackwards
+	track.at = at
+	return isMatch
+end 'lookedAround'
+
+// repeats moves past what the first of the groups that took part matched, where it comes next.
+function repeats(mutates track Track, judge Judge, bytes ByteArray, groups GroupIndexes, folded bool) returns bool
+	for group in groups 'groups'
+		let start = track.slot((group as Count) * 2)
+		let stop = track.slot((group as Count) * 2 + 1)
+		if start == unset or stop == unset then continue 'groups'
+		let count = try stop - start otherwise return false
+		if track.isBackwards 'behind'
+			let first = try track.at - count otherwise return false
+			if endOfRepeat(bytes, at: first, to: track.at, start: start, stop: stop, judge: judge, folded: folded) != track.at then return false
+			track.at = first
+			return true
+		end 'behind'
+		let reached = endOfRepeat(bytes, at: track.at, to: track.to, start: start, stop: stop, judge: judge, folded: folded)
+		if reached == noTarget then return false
+		track.at = reached
+		return true
+	end 'groups'
+	return false
+end 'repeats'
+
+// endOfRepeat is where the bytes from start up to stop end when they come again at a place, noTarget where they do not.
+function endOfRepeat(bytes ByteArray, at Count, to Count, start Count, stop Count, judge Judge, folded bool) returns Count
+	var here = at
+	var there = start
+	while there < stop 'characters'
+		if here >= to then return noTarget
+		let mine = try bytes.get(here) otherwise return noTarget
+		let its = try bytes.get(there) otherwise return noTarget
+		if not folded or (mine == its and mine < 0x80) 'bytes'
+			if mine != its then return noTarget
+			here = past(here, by: 1)
+			there = past(there, by: 1)
+			continue 'characters'
+		end 'bytes'
+		let (first, firstLength) = decoded(bytes, at: here)
+		let (second, secondLength) = decoded(bytes, at: there)
+		if firstLength == 0 or secondLength == 0 or not isAlike(first, other: second, judge: judge) then return noTarget
+		here = past(here, by: firstLength as Count)
+		there = past(there, by: secondLength as Count)
+	end 'characters'
+	return here
+end 'endOfRepeat'
+
+function isAlike(scalar Codepoint, other Codepoint, judge Judge) returns bool
+	if scalar == other then return true
+	var set = ScalarSet.of(scalar, last: scalar)
+	set.folded(judge.pairs)
+	return set.holds(other)
+end 'isAlike'
+
+function passedCluster(mutates track Track, bytes ByteArray) returns bool
+	if track.at >= track.to then return false
+	let part = (try bytes.slice(track.at, endIndex: min(past(track.at, by: clusterBytes), track.to)) otherwise return false).toArray()
+	for character in String.from(part) 'first'
+		track.at = past(track.at, by: character.toString().byteLength())
+		return true
+	end 'first'
+	return false
+end 'passedCluster'
+
+// firstsOf is the bytes that a match of the program may start with, empty for any.
+function firstsOf(program Program) returns ByteFlags
+	var firsts = ByteFlags.filled(256, value: false)
+	var isSeen = StateFlags.create(program.states.count())
+	var open = Counts from [program.start]
+	var isAny = false
+	while not isAny and not open.isEmpty() 'states'
+		let at = open.pop()
+		if (try isSeen.get(at) otherwise true) then continue 'states'
+		try isSeen.set(at, value: true) otherwise panic("firstsOf: a state of the program")
+		match program.state(at) 'state'
+			arcs(arcs) then markFirsts(firsts, arcs: arcs)
+			split(targets) then open.append(targets.clone())
+			look(_, _, next) then open.push(next)
+			save(_, next) then open.push(next)
+			special(special, next) then isAny = opened(open, special: special, next: next)
+			found then isAny = true
+		end 'state'
+	end 'states'
+	return ByteFlags.create(0) if isAny else firsts
+end 'firstsOf'
+
+function markFirsts(mutates firsts ByteFlags, arcs Arcs)
+	for arc in arcs 'arcs'
+		for byte in arc.low as Count to arc.high as Count 'bytes'
+			try firsts.set(byte, value: true) otherwise panic("markFirsts: a byte")
+		end 'bytes'
+	end 'arcs'
+end 'markFirsts'
+
+// opened adds the states that a match may go on with, and gives whether it may go on with any byte.
+function opened(mutates open Counts, special Special, next Count) returns bool
+	match special 'special'
+		around(_, _, _) then open.push(next)
+		atomic(start) then open.push(start)
+		condition(_, other) then open.append(Counts from [next, other])
+		mark(_) then open.push(next)
+		progress(_, other) then open.append(Counts from [next, other])
+		back(_, _) then return true
+		cluster then return true
+	end 'special'
+	return false
+end 'opened'
+
+// isSpecial is whether the tree has a part that only this search knows.
+function isSpecial(tree Tree) returns bool
+	for node in tree.nodes 'nodes'
+		let isKnownToAll = match node 'node'
+			around(_, _, _) gives false
+			atomic(_) gives false
+			back(_, _) gives false
+			keep gives false
+			condition(_, _, _) gives false
+			cluster gives false
+			repeat(_, _, _, greed) gives greed != Greed.possessive
+			empty gives true
+			set(_) gives true
+			byteSet(_) gives true
+			look(_, _) gives true
+			capture(_, _) gives true
+			concat(_) gives true
+			alternate(_) gives true
+		end 'node'
+		if not isKnownToAll then return true
+	end 'nodes'
+	return false
+end 'isSpecial'
+
+// looserTree is the tree of a pattern without such parts that matches at least where this one does, so that an automaton tells most
+// lines without a match.
+function looserTree(tree Tree) returns Tree
+	var out = tree.clone()
+	let any = out.add(Node.byteSet(ScalarSet.of(0, last: lastByte)))
+	let anything = Node.repeat(any, least: 0, most: RepeatMost.noEnd, greed: Greed.greedy)
+	let something = Node.repeat(any, least: 1, most: RepeatMost.noEnd, greed: Greed.greedy)
+	for (i, node) in tree.nodes.enumerated() 'nodes'
+		let loose = match node 'node'
+			around(_, _, _) gives Node.empty
+			atomic(child) gives Node.concat(NodeList from [child])
+			back(_, _) gives anything.clone()
+			keep gives Node.empty
+			condition(_, yes, no) gives Node.alternate(NodeList from [yes, no])
+			cluster gives something.clone()
+			repeat(child, least, most, _) gives Node.repeat(child, least: least, most: most.clone(), greed: Greed.greedy)
+			empty gives node.clone()
+			set(_) gives node.clone()
+			byteSet(_) gives node.clone()
+			look(_, _) gives node.clone()
+			capture(_, _) gives node.clone()
+			concat(_) gives node.clone()
+			alternate(_) gives node.clone()
+		end 'node'
+		try out.nodes.set(i, value: loose) otherwise panic("looserTree: a node of the tree")
+	end 'nodes'
+	return out
+end 'looserTree'

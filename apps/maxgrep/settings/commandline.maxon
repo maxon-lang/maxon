@@ -1,0 +1,482 @@
+// The reading of the command line and of the configuration file into settings.
+
+export union UsageError implements Error
+	wrong(text String)
+
+	export function text() returns String
+		return match self 'error'
+			wrong(what) gives what.clone()
+		end 'error'
+	end 'text'
+end 'UsageError'
+
+// Choice is a flag that is on or off, or left to what the output is.
+enum Choice
+	unasked
+	on
+	off
+end 'Choice'
+
+// Asked is what a command line asks for: a run, or a text that is written instead of one.
+export union Asked
+	run(settings Settings)
+	help
+	version
+end 'Asked'
+
+// CommandReader reads arguments one after another. Of two flags that contradict each other the later one holds.
+type CommandReader
+	var settings as Settings
+	let specs as FlagSpecs
+	var positional = StringArray.create(0)
+	var hasPatterns = false
+	var heading = Choice.unasked
+	var lineNumbers = Choice.unasked
+	var columns = Choice.unasked
+	var fileNames = Choice.unasked
+	var color = "auto"
+	var colorSpecs = ColorSpecs.standard()
+	var unrestricted = 0 as Count
+	// around is what -C asks for, which -A and -B each hold against.
+	var around = 0 as Count
+	var before as Option with Count
+	var after as Option with Count
+	var asksHelp = false
+	var asksVersion = false
+	var hasOnlyFlags = false
+
+	static function make(workers Count) returns CommandReader
+		return CommandReader{settings: Settings.standard(workers), specs: flagSpecs(), before: Option.none, after: Option.none}
+	end 'make'
+
+	function read(mutates self, args StringArray) throws UsageError
+		var i = 0 as Count
+		while i < args.count() 'args'
+			let arg = args.get(i).clone()
+			let next = Option.some((try args.get(past(i)) otherwise "").clone()) if past(i) < args.count() else Option.none
+			let hasTaken = try self.readOne(arg, next: next)
+			i = past(past(i)) if hasTaken else past(i)
+		end 'args'
+	end 'read'
+
+	// readOne reads an argument, and gives whether the next one was its value.
+	function readOne(mutates self, arg String, next Option with String) returns bool throws UsageError
+		if hasOnlyFlags or arg == "-" or not arg.startsWith("-") 'positional'
+			positional.push(arg.clone())
+			return false
+		end 'positional'
+		if arg == "--" 'rest'
+			hasOnlyFlags = true
+			return false
+		end 'rest'
+		if arg.startsWith("--") then return try self.readLong(arg, next: next)
+		return try self.readShort(arg, next: next)
+	end 'readOne'
+
+	function readLong(mutates self, arg String, next Option with String) returns bool throws UsageError
+		let body = arg.sliceBytes(2, endPos: arg.byteLength())
+		let equals = try ByteSearch.findByte(0x3D, within: body.toByteArray()) as Count otherwise body.byteLength()
+		let name = body.sliceBytes(0, endPos: equals)
+		let hasValue = equals < body.byteLength()
+		for spec in specs.clone() 'specs'
+			if spec.name != name then continue 'specs'
+			if spec.value.isEmpty() 'switch'
+				if hasValue then throw UsageError.wrong("unexpected argument for option '--{name}': \"{body.sliceBytes(past(equals), endPos: body.byteLength())}\"")
+				try self.apply(spec.flag, isOn: spec.isOn, value: "")
+				return false
+			end 'switch'
+			if hasValue 'joined'
+				try self.apply(spec.flag, isOn: true, value: body.sliceBytes(past(equals), endPos: body.byteLength()))
+				return false
+			end 'joined'
+			try self.apply(spec.flag, isOn: true, value: try valueOf(next, spelled: "--{name}"))
+			return true
+		end 'specs'
+		throw UsageError.wrong("unrecognized flag --{name}")
+	end 'readLong'
+
+	function readShort(mutates self, arg String, next Option with String) returns bool throws UsageError
+		var at = 1 as Count
+		while at < arg.byteLength() 'letters'
+			let letter = arg.sliceBytes(at, endPos: past(at))
+			at = past(at)
+			var isKnown = false
+			for spec in specs.clone() 'specs'
+				if spec.short != letter then continue 'specs'
+				isKnown = true
+				if spec.value.isEmpty() 'switch'
+					try self.apply(spec.flag, isOn: spec.isOn, value: "")
+					break 'specs'
+				end 'switch'
+				if at < arg.byteLength() 'joined'
+					let rest = arg.sliceBytes(at, endPos: arg.byteLength())
+					try self.apply(spec.flag, isOn: true, value: rest.sliceBytes(1, endPos: rest.byteLength()).clone() if rest.startsWith("=") else rest.clone())
+					return false
+				end 'joined'
+				try self.apply(spec.flag, isOn: true, value: try valueOf(next, spelled: "-{letter}"))
+				return true
+			end 'specs'
+			if not isKnown then throw UsageError.wrong("unrecognized flag -{letter}")
+		end 'letters'
+		return false
+	end 'readShort'
+
+	function addPattern(mutates self, pattern String)
+		settings.patterns.push(pattern.clone())
+		hasPatterns = true
+	end 'addPattern'
+
+	function addPatternFile(mutates self, name String) throws UsageError
+		hasPatterns = true
+		var text = ""
+		if name == "-" 'stdin'
+			var stdin = Console.stdin()
+			text = String.from(try stdin.readToEnd() otherwise throw UsageError.wrong("-: the patterns cannot be read"))
+		end 'stdin' else 'file'
+			let path = try FilePath.from(name) otherwise throw UsageError.wrong("{name}: no such file")
+			text = try File.readText(path) otherwise throw UsageError.wrong("{name}: the patterns cannot be read")
+		end 'file'
+		if text.endsWith("\n") then text = text.sliceBytes(0, endPos: text.byteLength() - 1).clone()
+		if text.isEmpty() then return
+		for line in text.split("\n") 'lines'
+			settings.patterns.push(line.sliceBytes(0, endPos: line.byteLength() - 1).clone() if line.endsWith("\r") else line.clone())
+		end 'lines'
+	end 'addPatternFile'
+
+	function setReport(mutates self, report Report)
+		settings.report = report
+		settings.task = Task.search
+	end 'setReport'
+
+	function setPretty(mutates self)
+		color = "always"
+		heading = Choice.on
+		lineNumbers = Choice.on
+	end 'setPretty'
+
+	function setVimgrep(mutates self)
+		settings.perMatch = true
+	end 'setVimgrep'
+
+	function setIgnore(mutates self, isOn bool)
+		settings.ignoreDot = isOn
+		settings.ignoreExclude = isOn
+		settings.ignoreGlobal = isOn
+		settings.ignoreParent = isOn
+		settings.ignoreVcs = isOn
+	end 'setIgnore'
+
+	function setUnrestricted(mutates self)
+		unrestricted = past(unrestricted)
+		if unrestricted == 1 then self.setIgnore(false)
+		if unrestricted == 2 then settings.hidden = true
+		if unrestricted == 3 then settings.binary = BinaryMode.search
+	end 'setUnrestricted'
+
+	function setPassthru(mutates self)
+		settings.passthru = true
+		around = 0
+		before = Option.none
+		after = Option.none
+	end 'setPassthru'
+
+	function setContext(mutates self, flag Flag, count Count)
+		settings.passthru = false
+		if flag == Flag.context then around = count
+		if flag == Flag.beforeContext then before = Option.some(count)
+		if flag == Flag.afterContext then after = Option.some(count)
+	end 'setContext'
+
+	function setWhole(mutates self, word bool, line bool)
+		settings.word = word
+		settings.line = line
+	end 'setWhole'
+
+	function setSort(mutates self, key String, reversed bool) throws UsageError
+		if key == "none" 'none'
+			settings.order = Order.unordered
+			return
+		end 'none'
+		let sortKey = try sortKeyOf(key)
+		settings.order = Order.by(sortKey, reversed: reversed)
+	end 'setSort'
+
+	function setEngine(mutates self, name String) throws UsageError
+		if name == "default" 'default'
+			settings.engine = Engine.standard
+		end 'default' else if name == "pcre2" 'pcre'
+			settings.engine = Engine.pcre
+		end 'pcre' else if name == "auto" 'auto'
+			settings.engine = Engine.auto
+		end 'auto' else 'unknown'
+			throw UsageError.wrong("error parsing flag --engine: unrecognized regex engine '{name}'")
+		end 'unknown'
+	end 'setEngine'
+
+	function setPathSeparator(mutates self, value String) throws UsageError
+		let separator = unescaped(value)
+		if separator.byteLength() > 1 then throw UsageError.wrong("error parsing flag --path-separator: a path separator must be exactly one byte, but the given separator is {separator.byteLength()} bytes")
+		settings.pathSeparator = separator
+	end 'setPathSeparator'
+
+	function setColor(mutates self, when String) throws UsageError
+		if when != "auto" and when != "always" and when != "never" and when != "ansi" then throw UsageError.wrong("error parsing flag --color: choice '{when}' is unrecognized")
+		color = when.clone()
+	end 'setColor'
+
+	function apply(mutates self, flag Flag, isOn bool, value String) throws UsageError
+		match flag 'flag'
+			context or
+			beforeContext or
+			afterContext then self.setContext(flag, count: try countOf(value))
+			autoHybrid then settings.engine = Engine.auto if isOn else Engine.standard
+			binary then settings.binary = BinaryMode.search if isOn else BinaryMode.auto
+			blockBuffered then settings.lineBuffered = false
+			byteOffset then settings.byteOffsets = isOn
+			cache then settings.cache = isOn
+			caseSensitive then settings.caseMode = CaseMode.sensitive
+			color then try self.setColor(value)
+			colors then try colorSpecs.set(value)
+			column then columns = Choice.on if isOn else Choice.off
+			contextSeparator then settings.contextSeparator = Option.some(unescaped(value)) if isOn else Option.none
+			count then self.setReport(Report.count)
+			countMatches then self.setReport(Report.countMatches)
+			crlf then settings.crlf = isOn
+			dfaSizeLimit or
+			regexSizeLimit then _ = try sizeOf(value)
+			encoding then settings.encoding = try encodingOf(value.toLower()) if isOn else Encoding.auto
+			engine then try self.setEngine(value)
+			fieldContextSeparator then settings.contextFieldSeparator = unescaped(value)
+			fieldMatchSeparator then settings.matchSeparator = unescaped(value)
+			file then try self.addPatternFile(value)
+			files then settings.task = Task.listFiles
+			filesWithMatches then self.setReport(Report.filesWithMatches)
+			filesWithoutMatch then self.setReport(Report.filesWithoutMatch)
+			fixedStrings then settings.isLiteral = isOn
+			follow then settings.followLinks = isOn
+			glob then settings.globs.push(GlobRule.make(value.clone(), ignoreCase: false))
+			globNot then settings.globs.push(GlobRule.make("!{value}", ignoreCase: false))
+			globIgnoreCase then settings.ignoreCaseOfGlobs = isOn
+			heading then heading = Choice.on if isOn else Choice.off
+			help then asksHelp = true
+			hidden then settings.hidden = isOn
+			hyperlinkFormat then settings.hyperlink = try linkFormatOf(value)
+			iglob then settings.globs.push(GlobRule.make(value.clone(), ignoreCase: true))
+			ignore then self.setIgnore(isOn)
+			ignoreCase then settings.caseMode = CaseMode.insensitive
+			ignoreDot then settings.ignoreDot = isOn
+			ignoreExclude then settings.ignoreExclude = isOn
+			ignoreFile then settings.ignoreFiles.push(value.clone())
+			ignoreFileIgnoreCase then settings.ignoreCaseOfFiles = isOn
+			ignoreFiles then settings.ignoreNamed = isOn
+			ignoreGlobal then settings.ignoreGlobal = isOn
+			ignoreMessages then settings.ignoreMessages = isOn
+			ignoreParent then settings.ignoreParent = isOn
+			ignoreVcs then settings.ignoreVcs = isOn
+			includeZero then settings.includeZero = isOn
+			invertMatch then settings.invert = isOn
+			json then self.setReport(Report.json if isOn else Report.lines)
+			lineBuffered then settings.lineBuffered = isOn
+			lineNumber then lineNumbers = Choice.on if isOn else Choice.off
+			lineRegexp then self.setWhole(false, line: true)
+			maxColumns then settings.mostColumns = try countOf(value)
+			maxColumnsPreview then settings.previewColumns = isOn
+			maxCount then settings.mostMatches = Limit.most(try countOf(value))
+			maxDepth then settings.mostDepth = Limit.most(try countOf(value))
+			maxFilesize then settings.mostSize = Limit.most(try sizeOf(value))
+			messages then settings.messages = isOn
+			mmap then return
+			multiline then settings.multiline = isOn
+			multilineDotall then settings.dotAll = isOn
+			noConfig then return
+			null then settings.nullAfterPath = true
+			nullData then settings.nullData = true
+			oneFileSystem then settings.oneFileSystem = isOn
+			onlyMatching then settings.onlyMatching = true
+			passthru then self.setPassthru()
+			pathSeparator then try self.setPathSeparator(value)
+			pcre2 then settings.engine = Engine.pcre if isOn else Engine.standard
+			pcre2Unicode or
+			unicode then settings.unicode = isOn
+			pretty then self.setPretty()
+			quiet then settings.isQuiet = true
+			regexp then self.addPattern(value)
+			replace then settings.replacement = Option.some(value.clone())
+			requireGit then settings.requireGit = isOn
+			searchZip then settings.decompress = isOn
+			smartCase then settings.caseMode = CaseMode.smart
+			sort then try self.setSort(value, reversed: false)
+			sortr then try self.setSort(value, reversed: true)
+			stats then settings.stats = isOn
+			stopOnNonmatch then settings.stopOnNonmatch = true
+			text then settings.binary = BinaryMode.text if isOn else BinaryMode.auto
+			threads then settings.workers = try countOf(value)
+			trim then settings.trim = isOn
+			typed then settings.types.push(TypeChoice.make(value.clone(), isWanted: true))
+			typeAdd then settings.typeChanges.push("+{value}")
+			typeClear then settings.typeChanges.push("-{value}")
+			typeList then settings.task = Task.listTypes
+			typeNot then settings.types.push(TypeChoice.make(value.clone(), isWanted: false))
+			unrestricted then self.setUnrestricted()
+			version then asksVersion = true
+			vimgrep then self.setVimgrep()
+			withFilename then fileNames = Choice.on if isOn else Choice.off
+			wordRegexp then self.setWhole(true, line: false)
+		end 'flag'
+	end 'apply'
+
+	// finished is what was asked for, with what depends on the output and on the paths decided.
+	function finished(mutates self, isTerminal bool, wantsColor bool, readsStdin bool) returns Asked throws UsageError
+		if asksHelp then return Asked.help
+		if asksVersion then return Asked.version
+		var out = settings.clone()
+		var paths = positional.clone()
+		if out.task == Task.search and not hasPatterns 'pattern'
+			if paths.isEmpty() then throw UsageError.wrong("a pattern is needed: maxgrep PATTERN [PATH...]; see maxgrep --help")
+			let first = paths.get(0).clone()
+			out.patterns.push(first)
+			paths.remove(0)
+		end 'pattern'
+		if paths.isEmpty() 'default'
+			out.isDefaultPath = true
+			paths.push("-" if readsStdin and out.task == Task.search else ".")
+		end 'default'
+		out.paths = paths.clone()
+		out.isJson = out.report == Report.json and out.task == Task.search
+		if out.isJson then out.stats = true
+		if out.isQuiet and out.task == Task.search then out.report = Report.quiet
+		if out.report == Report.count and (out.onlyMatching and not out.invert) then out.report = Report.countMatches
+		if out.report == Report.countMatches and out.invert then out.report = Report.count
+		out.before = before.clone().unwrap() if before.isSome() else around
+		out.after = after.clone().unwrap() if after.isSome() else around
+		if out.passthru 'all'
+			out.before = u64.max as Count
+			out.after = u64.max as Count
+		end 'all'
+		let isOneFile = paths.count() == 1 and (paths.get(0) == "-" or not isDirectory(paths.get(0)))
+		out.fileNames = isChosen(fileNames, fallback: not isOneFile or out.perMatch)
+		out.heading = isChosen(heading, fallback: isTerminal) and not out.perMatch
+		out.columns = isChosen(columns, fallback: out.perMatch)
+		let isOnlyStdin = paths.count() == 1 and paths.get(0) == "-"
+		out.lineNumbers = isChosen(lineNumbers, fallback: (isTerminal and not isOnlyStdin) or out.columns or out.perMatch or out.isJson)
+		out.colored = (color == "always" or color == "ansi" or (color == "auto" and wantsColor)) and out.report != Report.json and not (out.perMatch and color == "auto")
+		out.colors = colorSpecs.colors()
+		out.lineBuffered = out.lineBuffered or isTerminal
+		if out.workers == 0 then out.workers = Settings.standard(1).workers
+		return Asked.run(out)
+	end 'finished'
+end 'CommandReader'
+
+function isChosen(choice Choice, fallback bool) returns bool
+	return match choice 'choice'
+		unasked gives fallback
+		on gives true
+		off gives false
+	end 'choice'
+end 'isChosen'
+
+function isDirectory(path String) returns bool
+	return Directory.exists(try FilePath.from(path) otherwise return false)
+end 'isDirectory'
+
+function past(at Count) returns Count
+	return try at + 1 otherwise panic("past: a place in the command line")
+end 'past'
+
+function valueOf(next Option with String, spelled String) returns String throws UsageError
+	return match next 'next'
+		some(value) gives value.clone()
+		none throws UsageError.wrong("missing value for flag {spelled}")
+	end 'next'
+end 'valueOf'
+
+function countOf(value String) returns Count throws UsageError
+	return try Count.fromDigits(value, base: 10) otherwise throw UsageError.wrong("value is not a valid number: '{value}'")
+end 'countOf'
+
+// sizeOf is a number of bytes, which K, M or G may multiply.
+function sizeOf(value String) returns Count throws UsageError
+	let isScaled = value.endsWith("K") or value.endsWith("M") or value.endsWith("G")
+	let digits = value.sliceBytes(0, endPos: try value.byteLength() - 1 otherwise 0).clone() if isScaled else value.clone()
+	let count = try Count.fromDigits(digits, base: 10) otherwise throw UsageError.wrong("invalid format for size '{value}', which should be a sequence of digits followed by an optional 'K', 'M' or 'G' suffix")
+	let unit = 1024 as Count if value.endsWith("K") else 1048576 as Count if value.endsWith("M") else 1073741824 as Count if value.endsWith("G") else 1 as Count
+	return try count * unit otherwise throw UsageError.wrong("size is too big: '{value}'")
+end 'sizeOf'
+
+// encodingOf is the encoding of a name in lower case.
+function encodingOf(name String) returns Encoding throws UsageError
+	if name == "auto" then return Encoding.auto
+	if name == "none" then return Encoding.none
+	if ["utf-8", "utf8"].contains(name) then return Encoding.utf8
+	if ["utf-16", "utf16", "utf-16le", "utf16le"].contains(name) then return Encoding.utf16Little
+	if ["utf-16be", "utf16be"].contains(name) then return Encoding.utf16Big
+	// The web's standard of encodings reads each of these as windows-1252, which has a character where they have a control code.
+	let western = ["latin1", "latin-1", "iso-8859-1", "iso8859-1", "iso_8859-1", "iso_8859_1", "l1", "iso-ir-100", "cp819", "ibm819", "windows-1252", "cp1252", "win1252", "x-cp1252", "ascii", "us-ascii", "ansi_x3.4-1968"]
+	if western.contains(name) then return Encoding.windows1252
+	throw UsageError.wrong("error parsing flag -E: unknown encoding '{name}'")
+end 'encodingOf'
+
+function sortKeyOf(key String) returns SortKey throws UsageError
+	if key == "path" then return SortKey.path
+	if key == "modified" then return SortKey.modified
+	if key == "accessed" then return SortKey.accessed
+	if key == "created" then return SortKey.created
+	throw UsageError.wrong("error parsing flag --sort: choice '{key}' is unrecognized")
+end 'sortKeyOf'
+
+// unescaped is the text with \t, \n, \r, \0, \\ and \x7F read as the bytes that they spell.
+function unescaped(text String) returns String
+	let bytes = text.toByteArray()
+	var out = ByteArray.create(0)
+	var i = 0 as Count
+	while i < bytes.count() 'bytes'
+		let byte = bytes.get(i)
+		let next = try bytes.get(past(i)) otherwise 0
+		if byte != 0x5C or past(i) >= bytes.count() 'plain'
+			out.push(byte)
+			i = past(i)
+			continue 'bytes'
+		end 'plain'
+		i = past(past(i))
+		if next == 0x74 'tab'
+			out.push(0x09)
+		end 'tab' else if next == 0x6E 'line'
+			out.push(0x0A)
+		end 'line' else if next == 0x72 'return'
+			out.push(0x0D)
+		end 'return' else if next == 0x30 'nul'
+			out.push(0)
+		end 'nul' else if next == 0x5C 'backslash'
+			out.push(0x5C)
+		end 'backslash' else if next == 0x78 and past(i) < bytes.count() 'hex'
+			let value = try Count.fromDigits(text.sliceBytes(i, endPos: past(past(i))), base: 16) otherwise 0
+			out.push(try value as Byte otherwise 0)
+			i = past(past(i))
+		end 'hex' else 'other'
+			out.push(byte)
+			out.push(next)
+		end 'other'
+	end 'bytes'
+	return String.from(out)
+end 'unescaped'
+
+// readCommand is what the arguments ask for, after those of the configuration file, which they are held to come before.
+export function readCommand(args StringArray, configured StringArray, output Output) returns Asked throws UsageError
+	var reader = CommandReader.make(output.workers)
+	try reader.read(configured)
+	reader.hasOnlyFlags = false
+	try reader.read(args)
+	return try reader.finished(output.isTerminal, wantsColor: output.wantsColor, readsStdin: output.readsStdin)
+end 'readCommand'
+
+// Output is what the program was started with, which decides what no flag does.
+export type Output
+	export var isTerminal as bool
+	export var wantsColor as bool
+	export var readsStdin as bool
+	export var workers as Count
+
+	export static function make(isTerminal bool, wantsColor bool, readsStdin bool, workers Count) returns Output
+		return Output{isTerminal: isTerminal, wantsColor: wantsColor, readsStdin: readsStdin, workers: workers}
+	end 'make'
+end 'Output'

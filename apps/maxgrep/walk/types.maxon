@@ -1,0 +1,133 @@
+// The types of files, each a name for some globs, which -t and -T ask for.
+
+type FileType
+	export var name as String
+	export var globs as StringArray
+
+	static function make(consumes name String, consumes globs StringArray) returns FileType
+		return FileType{name: name, globs: globs}
+	end 'make'
+end 'FileType'
+
+typealias FileTypes = Array with FileType
+
+export union TypeError implements Error
+	wrong(what String)
+
+	export function text() returns String
+		return match self 'error'
+			wrong(what) gives what.clone()
+		end 'error'
+	end 'text'
+end 'TypeError'
+
+// TypeRule is a glob of a type that was asked for, or asked against.
+type TypeRule
+	var glob as Glob
+	var isWanted as bool
+
+	static function make(consumes glob Glob, isWanted bool) returns TypeRule
+		return TypeRule{glob: glob, isWanted: isWanted}
+	end 'make'
+end 'TypeRule'
+
+typealias TypeRules = Array with TypeRule
+
+// Types is the types that are known, and the rules of those that were asked for, the last of which that matches holds.
+export type Types
+	var known = FileTypes.create(0)
+	var rules = TypeRules.create(0)
+	var hasWanted = false
+
+	// none is no types, for a run that asks of none.
+	export static function none() returns Types
+		return Types{}
+	end 'none'
+
+	export static function standard() returns Types
+		var types = Types{}
+		for line in typeLines 'lines'
+			let colon = try ByteSearch.findByte(0x3A, within: line.toByteArray()) as Count otherwise panic("Types.standard: a type's line has a colon")
+			let globs = line.sliceBytes(after(after(colon)), endPos: line.byteLength()).split(", ")
+			types.known.push(FileType.make(line.sliceBytes(0, endPos: colon).clone(), globs: globs))
+		end 'lines'
+		return types
+	end 'standard'
+
+	function placeOf(name String) returns Count
+		for (i, other) in known.enumerated() 'types'
+			if other.name == name then return i as Count
+		end 'types'
+		return none
+	end 'placeOf'
+
+	// change adds to a type for +name:glob, or for +name:include:name,name, and clears one for -name.
+	export function change(mutates self, spelled String) throws TypeError
+		let body = spelled.sliceBytes(1, endPos: spelled.byteLength())
+		if spelled.startsWith("-") 'clear'
+			let at = self.placeOf(body)
+			if at < known.count() then known.remove(at)
+			return
+		end 'clear'
+		let parts = body.split(":")
+		let name = (try parts.get(0) otherwise "").clone()
+		if parts.count() < 2 or name.isEmpty() or name == "all" then throw TypeError.wrong("invalid definition (format is type:glob, e.g., html:*.html)")
+		var globs = StringArray.create(0)
+		if parts.count() == 3 and parts.get(1) == "include" 'include'
+			for other in parts.get(2).split(",") 'others'
+				let at = self.placeOf(other)
+				let included = try known.get(at) otherwise throw TypeError.wrong("unrecognized file type: {other}")
+				globs.append(included.globs.clone())
+			end 'others'
+		end 'include' else 'glob'
+			globs.push(body.sliceBytes(after(name.byteLength()), endPos: body.byteLength()).clone())
+		end 'glob'
+		let at = self.placeOf(name)
+		if at >= known.count() 'new'
+			known.push(FileType.make(name, globs: globs))
+			known.sortBy(function(x FileType, y FileType) gives x.name.compare(y.name))
+			return
+		end 'new'
+		var changed = known.get(at).clone()
+		changed.globs.append(globs)
+		known.set(at, value: changed)
+	end 'change'
+
+	// ask adds the rules of a type, or of all.
+	export function ask(mutates self, name String, isWanted bool) throws TypeError
+		if isWanted then hasWanted = true
+		for kind in known.clone() 'types'
+			if name != "all" and kind.name != name then continue 'types'
+			for glob in kind.globs 'globs'
+				for one in try globsOf(glob) otherwise throw TypeError.wrong("the glob '{glob}' of type {kind.name} is malformed") 'choices'
+					rules.push(TypeRule.make(one.clone(), isWanted: isWanted))
+				end 'choices'
+			end 'globs'
+			if name != "all" then return
+		end 'types'
+		if name != "all" then throw TypeError.wrong("unrecognized file type: {name}")
+	end 'ask'
+
+	// said is what the types say of a file, whose last name starts at a place of its path.
+	export function said(path String, name Count) returns Verdict
+		if rules.isEmpty() then return Verdict.unsaid
+		var i = rules.count()
+		while i > 0 'rules'
+			i = i - 1
+			let rule = try rules.get(i) otherwise panic("Types.said: a rule")
+			if rule.glob.matches(path, from: name) then return Verdict.kept if rule.isWanted else Verdict.ignored
+		end 'rules'
+		return Verdict.ignored if hasWanted else Verdict.unsaid
+	end 'said'
+
+	// listed is what --type-list writes.
+	export function listed() returns String
+		var out = ""
+		for kind in known 'types'
+			var globs = kind.globs.clone()
+			globs.sort()
+			out = "{out}{kind.name}: {globs.joined(", ")}\n"
+		end 'types'
+		return out
+	end 'listed'
+end 'Types'

@@ -1,0 +1,342 @@
+// Sets of code points, which are sets of bytes too where a pattern matches bytes: ranges in order, apart from one another.
+
+let lastScalar = 0x10FFFF as Codepoint
+
+let lastAscii = 0x7F as Codepoint
+
+let lastByte = 0xFF as Codepoint
+
+type ScalarRange
+	var first as Codepoint
+	var last as Codepoint
+
+	static function make(first Codepoint, last Codepoint) returns ScalarRange
+		return ScalarRange{first: first, last: last}
+	end 'make'
+end 'ScalarRange'
+
+typealias ScalarRanges = Array with ScalarRange
+
+// ScalarSet is a set of code points. What adds to it leaves its ranges in any order; ordered puts them right.
+type ScalarSet
+	var ranges = ScalarRanges.create(0)
+
+	static function empty() returns ScalarSet
+		return ScalarSet{}
+	end 'empty'
+
+	static function of(first Codepoint, last Codepoint) returns ScalarSet
+		var set = ScalarSet{}
+		set.add(first, last: last)
+		return set
+	end 'of'
+
+	function add(mutates self, first Codepoint, last Codepoint)
+		ranges.push(ScalarRange.make(first, last: last))
+	end 'add'
+
+	function addAll(mutates self, other ScalarSet)
+		for range in other.ranges 'ranges'
+			ranges.push(range.clone())
+		end 'ranges'
+	end 'addAll'
+
+	function isEmpty() returns bool
+		return ranges.isEmpty()
+	end 'isEmpty'
+
+	// single is the one code point of the set, none where it holds more or none.
+	function single() returns Option with Codepoint
+		if ranges.count() != 1 then return Option.none
+		let only = ranges.get(0)
+		if only.first != only.last then return Option.none
+		return Option.some(only.first)
+	end 'single'
+
+	function contains(scalar Codepoint) returns bool
+		for range in ranges 'ranges'
+			if scalar >= range.first and scalar <= range.last then return true
+		end 'ranges'
+		return false
+	end 'contains'
+
+	// size is how many code points a set in order holds.
+	function size() returns Count
+		var total = 0 as Count
+		for range in ranges 'ranges'
+			total = try total + (range.last as Count) - range.first + 1 otherwise panic("ScalarSet.size: ranges in order")
+		end 'ranges'
+		return total
+	end 'size'
+
+	// ordered puts the ranges in order and makes those that meet one.
+	function ordered(mutates self)
+		var sorted = true
+		for i in 1 upto ranges.count() 'pairs'
+			if ranges.get(i).first as Count <= (ranges.get(i - 1).last as Count) + 1 then sorted = false
+		end 'pairs'
+		if sorted or ranges.isEmpty() then return
+		ranges.sortBy(function(a, b) gives a.first.compare(b.first))
+		var out = ScalarRanges.create(0)
+		var open = try ranges.get(0).clone() otherwise return
+		for range in ranges 'ranges'
+			if range.first as Count <= (open.last as Count) + 1 'meets'
+				open.last = max(open.last, range.last)
+			end 'meets' else 'apart'
+				out.push(open.clone())
+				open = range.clone()
+			end 'apart'
+		end 'ranges'
+		out.push(open)
+		ranges = out
+	end 'ordered'
+
+	// negated is every code point up to most that a set in order does not hold.
+	function negated(most Codepoint) returns ScalarSet
+		var out = ScalarSet{}
+		var next = 0 as Count
+		for range in ranges 'ranges'
+			if range.first as Count > next then out.add(try next as Codepoint otherwise panic("ScalarSet.negated: a code point"), last: try range.first - 1 as Codepoint otherwise panic("ScalarSet.negated: a code point"))
+			next = (range.last as Count) + 1
+		end 'ranges'
+		if next <= most as Count then out.add(try next as Codepoint otherwise panic("ScalarSet.negated: a code point"), last: most)
+		return out
+	end 'negated'
+
+	// intersected is what two sets in order both hold.
+	function intersected(other ScalarSet) returns ScalarSet
+		var out = ScalarSet{}
+		var i = 0 as Count
+		var j = 0 as Count
+		while i < ranges.count() and j < other.ranges.count() 'pairs'
+			let a = ranges.get(i)
+			let b = other.ranges.get(j)
+			let first = max(a.first, b.first)
+			let last = min(a.last, b.last)
+			if first <= last then out.add(first, last: last)
+			if a.last < b.last 'behind'
+				i = i + 1
+			end 'behind' else 'ahead'
+				j = j + 1
+			end 'ahead'
+		end 'pairs'
+		return out
+	end 'intersected'
+
+	// folded adds each code point that simple case folding makes equal to one of the set, by the pairs of foldPairs, and puts the
+	// set in order: with no pairs, of the ASCII letters alone.
+	function folded(mutates self, pairs ScalarRanges)
+		var more = ScalarRanges.create(0)
+		for range in ranges 'ranges'
+			foldAsciiInto(more, range: range, first: 0x41, other: 0x61)
+			foldAsciiInto(more, range: range, first: 0x61, other: 0x41)
+		end 'ranges'
+		self.ordered()
+		for pair in pairs 'pairs'
+			if self.holds(pair.first) then more.push(ScalarRange.make(pair.last, last: pair.last))
+		end 'pairs'
+		ranges.append(more)
+		self.ordered()
+	end 'folded'
+
+	// holds is whether a set in order has the code point.
+	function holds(scalar Codepoint) returns bool
+		var low = 0 as Count
+		var high = ranges.count()
+		while low < high 'halves'
+			let middle = low + (high - low) / 2
+			let range = try ranges.get(middle) otherwise panic("ScalarSet.holds: a range between two")
+			if scalar < range.first 'below'
+				high = middle
+			end 'below' else if scalar > range.last 'above'
+				low = middle + 1
+			end 'above' else 'inside'
+				return true
+			end 'inside'
+		end 'halves'
+		return false
+	end 'holds'
+end 'ScalarSet'
+
+// foldAsciiInto adds the letters of the other case of those that the range has of the 26 from first.
+function foldAsciiInto(mutates out ScalarRanges, range ScalarRange, first Count, other Count)
+	let last = try first + 25 otherwise panic("foldAsciiInto: the last of 26 letters")
+	for letter in max(range.first as Count, first) to min(range.last as Count, last) 'letters'
+		let folded = scalarOf(try letter - first + other otherwise panic("foldAsciiInto: a letter from the first"))
+		out.push(ScalarRange.make(folded, last: folded))
+	end 'letters'
+end 'foldAsciiInto'
+
+// TableReader reads the numbers of a table of unicode_gen.maxon, five bits to a character with the lowest first.
+type TableReader
+	var text as String
+	var at = 0 as Count
+
+	static function of(text String) returns TableReader
+		return TableReader{text: text.clone()}
+	end 'of'
+
+	function atEnd() returns bool
+		return at >= text.byteLength()
+	end 'atEnd'
+
+	function next(mutates self) returns Count
+		var value = 0 as Count
+		var bits = 0 as Count
+		while at < text.byteLength() and bits < 32 'digits'
+			// The digits pass over the backslash, which a literal would read as an escape.
+			let byte = text.byteAt(at) as Count
+			let digit = try (byte if byte < 0x5C else byte - 1) - 0x30 otherwise panic("TableReader: a digit")
+			at = at + 1
+			value = value or ((digit and 31) shl bits)
+			bits = bits + 5
+			if (digit and 32) == 0 then return value
+		end 'digits'
+		panic("TableReader: a number that ends")
+	end 'next'
+
+	function nextScalar(mutates self, base Count) returns Codepoint
+		let step = self.next()
+		return scalarOf(try base + step otherwise panic("TableReader: a code point"))
+	end 'nextScalar'
+end 'TableReader'
+
+// foldPairs are the pairs of code points that simple case folding makes equal, each way.
+function foldPairs() returns ScalarRanges
+	var out = ScalarRanges.create(0)
+	var reader = TableReader.of(foldingPairs)
+	var before = 0 as Count
+	while not reader.atEnd() 'pairs'
+		let first = reader.nextScalar(before) as Count
+		let distance = reader.next()
+		let apart = distance shr 1
+		let other = try (first - apart if (distance and 1) == 1 else first + apart) otherwise panic("foldPairs: a code point")
+		out.push(ScalarRange.make(scalarOf(first), last: scalarOf(other)))
+		before = first
+	end 'pairs'
+	return out
+end 'foldPairs'
+
+// propertyNamed is the set of a row of the table of properties by one of its names, none where no row has it.
+function propertyNamed(name String) returns Option with ScalarSet
+	var i = 0 as Count
+	while i + 1 < propertyTable.count() 'rows'
+		for known in tableText(i).split(" ") 'names'
+			if known == name then return Option.some(rangesOf(tableText(i + 1)))
+		end 'names'
+		i = i + 2
+	end 'rows'
+	return Option.none
+end 'propertyNamed'
+
+function tableText(at Count) returns String
+	return try propertyTable.get(at).clone() otherwise panic("tableText: a place in the table of properties")
+end 'tableText'
+
+function rangesOf(table String) returns ScalarSet
+	var out = ScalarSet.empty()
+	var reader = TableReader.of(table)
+	var next = 0 as Count
+	while not reader.atEnd() 'ranges'
+		let first = reader.nextScalar(next)
+		let last = reader.nextScalar(first as Count)
+		out.add(first, last: last)
+		next = (last as Count) + 1
+	end 'ranges'
+	return out
+end 'rangesOf'
+
+// known is a property that a class of the syntax is made of, which the table has.
+function known(name String) returns ScalarSet
+	return match consumes propertyNamed(name) 'property'
+		some(set) gives set
+		none panic("the table of properties has no '{name}'")
+	end 'property'
+end 'known'
+
+// wordSet is what \w matches: the letters, marks, decimal digits, connector punctuation and join controls of Unicode, or of ASCII.
+function wordSet(unicode bool) returns ScalarSet
+	var out = ScalarSet.empty()
+	if unicode 'unicode'
+		for name in ["alphabetic", "gc=mn", "gc=mc", "gc=me", "gc=nd", "gc=pc", "joincontrol"] 'properties'
+			out.addAll(known(name))
+		end 'properties'
+	end 'unicode' else 'ascii'
+		out.add(0x30, last: 0x39)
+		out.add(0x41, last: 0x5A)
+		out.add(0x5F, last: 0x5F)
+		out.add(0x61, last: 0x7A)
+	end 'ascii'
+	out.ordered()
+	return out
+end 'wordSet'
+
+function digitSet(unicode bool) returns ScalarSet
+	return known("gc=nd") if unicode else ScalarSet.of(0x30, last: 0x39)
+end 'digitSet'
+
+function spaceSet(unicode bool) returns ScalarSet
+	if unicode then return known("whitespace")
+	var out = ScalarSet.of(0x09, last: 0x0D)
+	out.add(0x20, last: 0x20)
+	return out
+end 'spaceSet'
+
+// loosened is a property's name as the table spells it: in lower case, without spaces, hyphens and underscores.
+function loosened(name String) returns String
+	var out = ByteArray.create(0)
+	for b in name.toLower().bytes() 'bytes'
+		if b != 0x20 and b != 0x2D and b != 0x5F then out.push(b)
+	end 'bytes'
+	return String.from(out)
+end 'loosened'
+
+// propertyOf is what \p{text} names: a general category, a script or a binary property by its name alone, or property=value. A
+// script's bare name is its Script_Extensions where extensions says so, as PCRE2 reads it. None where nothing has the name.
+function propertyOf(text String, extensions bool) returns Option with ScalarSet
+	if let equals = try text.findFirst("=") 'named'
+		let property = loosened(text.sliceBytes(0, endPos: equals.bytePos()))
+		let value = loosened(text.sliceBytes(past(equals.bytePos(), by: 1), endPos: text.byteLength()))
+		return match property 'property'
+			"gc" or
+			"generalcategory" gives categoryNamed(value)
+			"sc" or
+			"script" gives propertyNamed("sc={value}")
+			"scx" or
+			"scriptextensions" gives propertyNamed("scx={value}")
+			default gives Option.none
+		end 'property'
+	end 'named'
+	let name = loosened(text)
+	let category = categoryNamed(name)
+	if category.isSome() then return category
+	let script = propertyNamed("scx={name}" if extensions else "sc={name}")
+	if script.isSome() then return script
+	return propertyNamed(name)
+end 'propertyOf'
+
+// The categories that are made of others, by each name, and the letters that begin the names of those they are made of.
+let groupNames = ["l", "letter", "lc", "casedletter", "m", "mark", "combiningmark", "n", "number", "p", "punctuation", "punct", "s", "symbol", "z", "separator", "c", "other"]
+
+let groupMembers = ["lu ll lt lm lo", "lu ll lt lm lo", "lu ll lt", "lu ll lt", "mn mc me", "mn mc me", "mn mc me", "nd nl no", "nd nl no", "pc pd ps pe pi pf po", "pc pd ps pe pi pf po", "pc pd ps pe pi pf po", "sm sc sk so", "sm sc sk so", "zs zl zp", "zs zl zp", "cc cf cs co cn", "cc cf cs co cn"]
+
+function categoryNamed(name String) returns Option with ScalarSet
+	if name == "any" then return Option.some(ScalarSet.of(0, last: lastScalar))
+	if name == "ascii" then return Option.some(ScalarSet.of(0, last: lastAscii))
+	if name == "assigned" then return Option.some(known("gc=cn").negated(lastScalar))
+	for (i, group) in groupNames.enumerated() 'groups'
+		if group != name then continue 'groups'
+		var out = ScalarSet.empty()
+		for member in (try groupMembers.get(i) otherwise panic("categoryNamed: a group's members")).split(" ") 'members'
+			out.addAll(known("gc={member}"))
+		end 'members'
+		out.ordered()
+		return Option.some(out)
+	end 'groups'
+	return propertyNamed("gc={name}")
+end 'categoryNamed'
+
+// isUpperCase is whether the character is a letter in upper case.
+export function isUpperCase(scalar Codepoint) returns bool
+	return known("uppercase").holds(scalar)
+end 'isUpperCase'

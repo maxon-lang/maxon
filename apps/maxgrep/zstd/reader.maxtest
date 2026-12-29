@@ -1,0 +1,38 @@
+// The decoding of a Zstandard file that the `zstd` command wrote.
+
+// packed is `expected()` as `zstd -9` writes it, with a checksum.
+let packed = "28b52ffd04604d0900d6912b1590256d037f95226d84bbcb9e227bb3c931abe70d402800230025001fced6b3a5e6c9e5b266186d4aef2e6354725fa085cb992a39968433104830028080001982110c02a727fad0ae5e239be29643e1512dd3d1ba8bea1f3f393bd021955cef6349aa83d90536be63840766d9a2ae93c76f5c3e45c152efe7d844fa7c0822972a76a8b06b2081574e352303811724c21908b7d7ee98d3d2ca56f6c1ca0caf963eb29add1769a3a2899cfb9b3fec76a82016de9539909324cd011260a64871dbffff3f033e2f2367881e5920bd6f1c03afcbceb2d9e4e95b71facb56c117c021625304ebbac8c2f7206aa5fb9716ef33624759bedadbc903ef38c19fa0199674cf3af4f520a0ef2cd02dc6690ddc90055abc28f6effd73fffcdf71472caffc8e64c9412d24034a6a80bd"
+
+function expected() returns String
+	var text = ""
+	for _ in 0 upto 40 'alike'
+		text = "{text}one ab\n"
+	end 'alike'
+	for i in 0 as Word64 upto 60 'lines'
+		text = "{text}line {i} of {i * i * 2654435761 mod 65536:x}\n"
+	end 'lines'
+	return text
+end 'expected'
+
+function unpacked(consumes bytes ByteArray) returns String throws StreamError
+	var reader = ZstdReader.over(BytesSource.over(bytes))
+	var out = ByteArray.create(0)
+	while true 'parts'
+		let some = try reader.readSome(1000)
+		if some.isEmpty() then break 'parts'
+		out.append(some)
+	end 'parts'
+	return String.from(out)
+end 'unpacked'
+
+test 'a file of the zstd command gives its content'
+	Expect.equal(unpacked(Hex.decode(packed)), expected: expected())
+end 'a file of the zstd command gives its content'
+
+test 'a byte that is not as it was written is found by the checksum'
+	var bytes = Hex.decode(packed)
+	let last = bytes.count() - 1
+	bytes.set(last, value: bytes.get(last) xor 1)
+	_ = try unpacked(bytes) otherwise return
+	Expect.fail("damaged bytes are taken")
+end 'a byte that is not as it was written is found by the checksum'

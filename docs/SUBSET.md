@@ -3472,27 +3472,28 @@ in either on the way to the first compare, and the first compare is the first ve
 after `from` and has no byte that the first word did not already look at where fewer than 16 bytes remain (so neither word is masked), each a
 `readWord64` that its `requires` proves in the text, with no loop, no call and no bounds test.
 A needle of one byte from a place with 16 or more bytes left is searched by `strFindByte`,
-which each of the three modules that hold the text defines, as each defines `strKnownSimple`. The runtime's (`runtime/bytesearch.maxon`)
+which each of the three modules that hold the text defines, as each defines `strKnownSimple`. The runtime's is `spanFindByte`
+(`runtime/bytesearch.maxon`) over the text's bytes, the search that `__Builtins.bytesFindByte` makes of a run of bytes too. It
 reads the vector of 16 bytes at `from` first, compares it with the byte spread over a vector and returns at a hit there, whatever the length of the
 text: nothing of the wider search (the size of the rest, the processor's features, a vector of 256 bits) is set up before that vector has
 shown no match, so a hit near the start of a long text costs what a hit in a text of 16 bytes costs. A miss goes on from `from + 16`: on x64,
-where 176 bytes (`strAvx2Least`, 192 from `from`) or more remain after that vector and `__Builtins.cpuHasAvx2()` says the
-processor has AVX2, to `strFindByte256` (a function at level avx2, below); everywhere else, and where fewer remain, here: it
+where 176 bytes (`spanAvx2Least`, 192 from `from`) or more remain after that vector and `__Builtins.cpuHasAvx2()` says the
+processor has AVX2, to `spanFindByte256` (a function at level avx2, below); everywhere else, and where fewer remain, here: it
 reads the text two vectors of 16 bytes at a time (`__Raw.vectorLoad` at addresses that the loop's condition keeps inside the text, so
 no bounds test a trip), compares each with the byte spread over a vector (`vectorCompareBytesEqual`), takes the union of the two
 (`vectorOr`) into one mask (`vectorMatchMask`) that a trip tests once, and on a hit the first vector's mask, whose lowest set bit
 over `vectorMatchStride()` is the place of the first match (1 on x64, 4 on arm64), and then the second's (the loop's one exit to the next trip
 is a `continue`, so that the loop is the compare, its test and one jump back, and the code of the hit lies after it); then one vector more where
 more than 16 bytes still remain; the last 16 bytes of the text are the last vector read again, and need no mask for the bytes looked at before,
-since the search ended at the first vector that had a match. `strFindByte256` (x64 only, under `#if arch(x64)`: a 256-bit vector is `E5901` on arm64, so the
+since the search ended at the first vector that had a match. `spanFindByte256` (x64 only, under `#if arch(x64)`: a 256-bit vector is `E5901` on arm64, so the
 arm64 build of the runtime holds no 256-bit code) is the same search on 32-byte vectors, two a trip (`vector256Load`,
 `vector256CompareBytesEqual`, `vector256Or`, `vector256MatchMask`: one mask, one test a trip), then one vector, then the last 32 bytes read again, with
-`requires from + 32 <= text.byteLength()` that the test of `strAvx2Least` in `strFindByte` proves; it leaves the upper halves clean
+`requires from + 32 <= size` that the test of `spanAvx2Least` in `spanFindByte` proves; it leaves the upper halves clean
 (`vzeroupper` before each return). The threshold is a measurement on an i7-8700 of the full scan, against the 128-bit search: the 256-bit search,
 which starts after the first vector, is level at about 160 bytes from `from`, ahead by 0.4 ns at 208 and by 1.2 ns (8%) at 320, and behind by 0.7
 to 0.8 ns at 128 to 144 (its setup is a call, a vector built by one more instruction, and `vzeroupper`), so 192 is the first size from which every text
 is no slower; it is paid only by a miss of the first vector, never by a hit there. The place of a match is `at + 1 + the bytes before it in the vector`
-(`strVectorPlace`), where the sum of `at + 1` needs no check, since `at` and 16 bytes lie in the text, and the other is the one checked sum. The interpreter has no vectors, and the parser's copy of the text does not use them
+(`spanVectorPlace`), where the sum of `at + 1` needs no check, since `at` and 16 bytes lie in the text, and the other is the one checked sum. The interpreter has no vectors, and the parser's copy of the text does not use them
 (`__Raw` is the runtime's alone), so each defines `strFindByte` as `strFindByteWords`, which reads the text a word at a time
 (`readWord64`, one proven load and no bounds test a trip) and finds the byte by `(x - 0x01..) and not x and 0x80..` of the word
 xor that byte spread over eight (`strZeroBytes`), where the lowest flag is always a byte that matches (a flag above a match can be a

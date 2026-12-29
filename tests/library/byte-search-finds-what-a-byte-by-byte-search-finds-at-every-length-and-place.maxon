@@ -1,0 +1,85 @@
+// ByteSearch gives the place that a search of one byte after another gives: for each length up to past the widest vectors' trip, each
+// place of a match, a needle of each short length, bytes that make every place a candidate, and an array read from a later place.
+//> 0 differences
+//> periodic 199990
+//> across pieces 1048570
+//> empty 3, past the end not found
+
+typealias TextPlace = int(0 to 2000000)
+
+typealias Tally = int(0 to u32.max)
+
+typealias NoiseState = int(0 to 65535)
+
+let longest = 150 as TextPlace
+
+let letterX = 0x58 as Byte
+
+// plainFind is the place of needle in bytes at or after from, plus 1, or 0.
+function plainFind(needle ByteArray, bytes ByteArray, from TextPlace) returns Count
+	let whole = needle.slice(0, endIndex: needle.count())
+	for at in from as Count upto bytes.count() 'places'
+		let here = try bytes.slice(at, endIndex: at + needle.count()) otherwise return 0
+		if here.equals(whole) then return at + 1
+	end 'places'
+	return 0
+end 'plainFind'
+
+function searched(needle ByteArray, bytes ByteArray, from TextPlace) returns Count
+	return try (try ByteSearch.find(needle, within: bytes, from: from as Count) otherwise return 0) + 1 otherwise panic("a place")
+end 'searched'
+
+function searchedByte(byte Byte, bytes ByteArray, from TextPlace) returns Count
+	return try (try ByteSearch.findByte(byte, within: bytes, from: from as Count) otherwise return 0) + 1 otherwise panic("a place")
+end 'searchedByte'
+
+// textOf is size bytes of a small alphabet, so that a rare byte's candidates are many.
+function textOf(size TextPlace, seed TextPlace) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var state = (seed mod 65536) as NoiseState
+	for _ in 0 upto size 'each'
+		state = ((state * 1103 + 12345) mod 65536) as NoiseState
+		bytes.push((97 + (state / 64) mod 3) as Byte)
+	end 'each'
+	return bytes
+end 'textOf'
+
+function placeOf(found Count) returns Count
+	return try found - 1 otherwise panic("not found")
+end 'placeOf'
+
+function main() returns ExitCode
+	var differences = 0 as Tally
+	for size in 0 to longest 'sizes'
+		let bytes = textOf(size, seed: size + 7)
+		for length in 1 to 9 'lengths'
+			let needle = textOf(length, seed: size * 3 + length)
+			for from in 0 to 2 'places'
+				if searched(needle, bytes: bytes, from: from) != plainFind(needle, bytes: bytes, from: from) then differences = try differences + 1 otherwise panic("differences")
+			end 'places'
+		end 'lengths'
+		for place in 0 upto size 'marks'
+			var marked = bytes.clone()
+			try marked.set(place as ElementIndex, value: letterX) otherwise panic("a place")
+			if searchedByte(letterX, bytes: marked, from: 0) != place + 1 then differences = try differences + 1 otherwise panic("differences")
+			if searchedByte(letterX, bytes: marked, from: place + 1) != 0 then differences = try differences + 1 otherwise panic("differences")
+			if place + 1 < size 'pair'
+				try marked.set((place + 1) as ElementIndex, value: 0x71) otherwise panic("a place")
+				if searched("Xq".toByteArray(), bytes: marked, from: 0) != place + 1 then differences = try differences + 1 otherwise panic("differences")
+			end 'pair'
+		end 'marks'
+	end 'sizes'
+	print("{differences} differences\n")
+	var periodic = ByteArray.filled(200000, value: 0x61)
+	try periodic.set(199999, value: 0x62) otherwise panic("a place")
+	print("periodic {placeOf(searched("aaaaaaaaab".toByteArray(), bytes: periodic, from: 0))}\n")
+	var pieces = ByteArray.filled(1100000, value: 0x2E)
+	for (i, b) in "needle-over-a-piece".toByteArray().enumerated() 'write'
+		try pieces.set(try 1048570 + i otherwise panic("a place"), value: b) otherwise panic("a place")
+	end 'write'
+	print("across pieces {placeOf(searched("needle-over-a-piece".toByteArray(), bytes: pieces, from: 0))}\n")
+	let short = "abc".toByteArray()
+	let past = searched(ByteArray.create(0), bytes: short, from: 4)
+	print("empty {placeOf(searched(ByteArray.create(0), bytes: short, from: 3))}, past the end {"not found" if past == 0 else "found"}\n")
+	return 0
+end 'main'

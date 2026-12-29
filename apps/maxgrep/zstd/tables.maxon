@@ -1,0 +1,190 @@
+// The tables that a Zstandard block's symbols are read by: of states (FSE) and of codes (Huffman).
+
+typealias Words = Array with Word64
+
+typealias Counts = Array with Count
+
+// Probability is a symbol's share of a table's states, -1 for less than one of them.
+typealias Probability = int(-1 to 65535)
+
+typealias Probabilities = Array with Probability
+
+// An entry of a table holds its symbol in the lowest byte, the bits to read in the next and, for one of states, above them the state
+// that the bits are added to.
+let symbolMask = 0xFF as Count
+
+let bitsShift = 8
+
+let baseShift = 16
+
+// StateTable is a table of states.
+type StateTable
+	var accuracy as BitCount
+	var entries as Words
+
+	static function empty() returns StateTable
+		return StateTable{accuracy: 0, entries: Words.create(0)}
+	end 'empty'
+
+	// single is the table of one symbol, which takes no bits.
+	static function single(symbol Byte) returns StateTable
+		return StateTable{accuracy: 0, entries: Words from [symbol as Word64]}
+	end 'single'
+
+	static function of(shares Probabilities, accuracy Count) returns StateTable throws StreamError
+		let size = power(accuracy)
+		var symbols = Counts.filled(size, value: 0)
+		var nexts = Counts.create(0)
+		var free = size
+		for (symbol, share) in shares.enumerated() 'rare'
+			nexts.push(1 if share < 0 else share as Count)
+			if share >= 0 then continue 'rare'
+			free = try free - 1 otherwise throw malformed("a table with too many symbols")
+			try symbols.set(free, value: symbol as Count) otherwise throw malformed("a table with too many symbols")
+		end 'rare'
+		let step = (size shr 1) + (size shr 3) + 3
+		var place = 0 as Count
+		for (symbol, share) in shares.enumerated() 'spread'
+			if share <= 0 then continue 'spread'
+			for _ in 0 upto share as Count 'states'
+				try symbols.set(place, value: symbol as Count) otherwise throw malformed("a table's state")
+				place = try plus(place, other: step) mod size otherwise 0
+				while place >= free and free > 0 'taken'
+					place = try plus(place, other: step) mod size otherwise 0
+				end 'taken'
+			end 'states'
+		end 'spread'
+		var entries = Words.create(size, zeroed: false)
+		for symbol in symbols 'entries'
+			let next = try nexts.get(symbol) otherwise throw malformed("a table's symbol")
+			try nexts.set(symbol, value: plus(next, other: 1)) otherwise throw malformed("a table's symbol")
+			let bits = try accuracy - highBit(next) otherwise throw malformed("a table's state")
+			let base = try next * power(bits) - size otherwise throw malformed("a table's state")
+			entries.push((symbol or (bits and 31) shl bitsShift or (base and 0xFFFF) shl baseShift) as Word64)
+		end 'entries'
+		return StateTable{accuracy: try accuracy as BitCount otherwise throw malformed("a table's size"), entries: entries}
+	end 'of'
+
+	function entry(state Count) returns Count throws StreamError
+		return (try entries.get(state) otherwise throw malformed("a state past its table")) as Count
+	end 'entry'
+end 'StateTable'
+
+// describedStates reads the description of a table of states, of at most so many symbols and so large.
+function describedStates(bytes ByteArray, at Count, symbols Count, limit Count) returns (StateTable, Count) throws StreamError
+	var bits = ForwardBits.at(at)
+	let accuracy = plus(bits.peek(bytes, count: 4), other: 5)
+	bits.pass(4)
+	if accuracy > limit then throw malformed("a table past its largest size")
+	var left = power(accuracy)
+	var shares = Probabilities.create(0)
+	while left > 0 'symbols'
+		if shares.count() >= symbols then throw malformed("a table with too many symbols")
+		let most = plus(left, other: 1)
+		let narrow = highBit(most)
+		let width = plus(narrow, other: 1)
+		let whole = bits.peek(bytes, count: try width as BitCount otherwise throw malformed("a table's share"))
+		let half = power(narrow)
+		let low = try whole mod half otherwise 0
+		let short = try power(width) - 1 - most otherwise 0
+		var value = low as Count
+		if low < short 'short'
+			bits.pass(try narrow as BitCount otherwise 0)
+		end 'short' else 'full'
+			bits.pass(try width as BitCount otherwise 0)
+			value = whole if whole < half else try whole - short otherwise 0
+		end 'full'
+		shares.push(-1 if value == 0 else try (value - 1) as Probability otherwise throw malformed("a table's share"))
+		left = try left - (1 if value == 0 else value - 1) otherwise throw malformed("a table's shares past its size")
+		if value != 1 then continue 'symbols'
+		while true 'zeros'
+			let more = bits.peek(bytes, count: 2)
+			bits.pass(2)
+			for _ in 0 upto more 'zero'
+				shares.push(0)
+			end 'zero'
+			if more != 3 then break 'zeros'
+		end 'zeros'
+	end 'symbols'
+	if shares.count() > symbols then throw malformed("a table with too many symbols")
+	return (try StateTable.of(shares, accuracy: accuracy), bits.byte())
+end 'describedStates'
+
+// CodeTable is a table of Huffman codes, by the next bits of the stream as many as the longest code has.
+type CodeTable
+	var width as BitCount
+	var entries as Counts
+
+	static function empty() returns CodeTable
+		return CodeTable{width: 0, entries: Counts.create(0)}
+	end 'empty'
+
+	// of is the table of the symbols' weights, the last of which is not told.
+	static function of(told Counts) returns CodeTable throws StreamError
+		var weights = told.clone()
+		var sum = 0 as Count
+		for weight in weights 'sum'
+			if weight > mostCodeBits then throw malformed("a code past its longest")
+			if weight > 0 then sum = plus(sum, other: power(weight - 1))
+		end 'sum'
+		if sum == 0 then throw malformed("a table with no code")
+		let width = plus(highBit(sum), other: 1)
+		if width > mostCodeBits then throw malformed("a code past its longest")
+		let left = try power(width) - sum otherwise throw malformed("a table's weights")
+		if left != power(highBit(left)) then throw malformed("a table's weights")
+		weights.push(plus(highBit(left), other: 1))
+		var entries = Counts.create(power(width as Count), zeroed: false)
+		for weight in 1 to width 'weights'
+			for (symbol, its) in weights.enumerated() 'symbols'
+				if its != weight then continue 'symbols'
+				let entry = symbol as Count or (try width + 1 - weight otherwise 0) shl bitsShift
+				for _ in 0 upto (1 as Count) shl (weight - 1) 'codes'
+					entries.push(entry)
+				end 'codes'
+			end 'symbols'
+		end 'weights'
+		return CodeTable{width: width as BitCount, entries: entries}
+	end 'of'
+end 'CodeTable'
+
+// mostCodeBits is the length of the longest Huffman code.
+let mostCodeBits = 11 as Count
+
+// mostTold is the most weights that a table tells.
+let mostTold = 255 as Count
+
+// describedCodes reads the description of a table of codes, and gives the byte after it too.
+function describedCodes(bytes ByteArray, at Count, last Count) returns (CodeTable, Count) throws StreamError
+	let head = (try bytes.get(at) otherwise 0) as Count
+	let first = plus(at, other: 1)
+	var weights = Counts.create(0)
+	if head >= 128 'direct'
+		let count = head - 127
+		let stop = plus(first, other: (count + 1) / 2)
+		if stop > last then throw malformed("a table past its block")
+		for i in 0 upto count 'weights'
+			let pair = (try bytes.get(plus(first, other: i / 2)) otherwise 0) as Count
+			weights.push(pair shr 4 if i mod 2 == 0 else pair and 15)
+		end 'weights'
+		return (try CodeTable.of(weights), stop)
+	end 'direct'
+	let stop = plus(first, other: head)
+	if stop > last then throw malformed("a table past its block")
+	let (table, coded) = try describedStates(bytes, at: first, symbols: 13, limit: 6)
+	var bits = try BackwardBits.over(bytes, first: coded, last: stop)
+	var state = bits.read(bytes, count: table.accuracy)
+	var other = bits.read(bytes, count: table.accuracy)
+	while true 'weights'
+		if weights.count() >= mostTold then throw malformed("a table with too many symbols")
+		let entry = try table.entry(state)
+		weights.push(entry and symbolMask)
+		let next = plus(entry shr baseShift, other: bits.read(bytes, count: ((entry shr bitsShift) and 31) as BitCount))
+		if bits.place < 0 'ended'
+			weights.push((try table.entry(other)) and symbolMask)
+			break 'weights'
+		end 'ended'
+		state = other
+		other = next
+	end 'weights'
+	return (try CodeTable.of(weights), stop)
+end 'describedCodes'

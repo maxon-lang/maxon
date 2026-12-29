@@ -1,0 +1,330 @@
+// A compiled pattern and the searches it is made for.
+
+// Whole is what the matches of a pattern are held to besides the pattern.
+export enum Whole
+	any
+	// word is a match with no character of a word beside it (`-w`).
+	word
+	// line is a match that is a whole line (`-x`).
+	line
+end 'Whole'
+
+// Options are how a pattern is read.
+export type Options
+	export var dialect = Dialect.standard
+	export var flags = Flags.standard()
+	export var isLiteral = false
+	export var whole = Whole.any
+	// terminator is the byte that ends the lines that a match is held within, none where a match may span lines.
+	export var terminator as Option with Byte
+
+	export static function make(consumes terminator Option with Byte) returns Options
+		return Options{terminator: terminator}
+	end 'make'
+end 'Options'
+
+// Match is the bytes of a match, from its first up to the one after its last.
+export type Match
+	export var start as Count
+	export var stop as Count
+	// origin is where the search for it began, which lies before start where the pattern has `\K`.
+	var origin as Count
+
+	export static function make(start Count, stop Count) returns Match
+		return Match{start: start, stop: stop, origin: start}
+	end 'make'
+
+	static function found(start Count, stop Count, origin Count) returns Match
+		return Match{start: start, stop: stop, origin: origin}
+	end 'found'
+end 'Match'
+
+// Regex searches bytes for a pattern. A search changes the tables that it keeps, so each thread has a clone.
+export type Regex
+	var ends as Dfa
+	// tree is what starts and pike are made of when a search first needs them, as one that only selects lines never does.
+	let tree as frozen with Tree
+	var starts as Option with Dfa
+	var pike as Option with Pike
+	// tracker is the search of a pattern that the others only have a looser form of.
+	var tracker as Option with Backtracker
+	let isPcre as bool
+	// needles is strings one of which is in each match, empty where the pattern gives none.
+	export var needles as ByteNeedleList
+	// isNeedle is whether a needle is a whole match wherever it lies.
+	export var isNeedle as bool
+	// startsAtNeedle is whether every match starts where a needle lies and is one, held to what lies beside it.
+	export var startsAtNeedle as bool
+	export var groups as Count
+	export var names as GroupNames
+
+	// compile is the regex of the patterns, any of which it matches.
+	export static function compile(patterns StringArray, options Options) returns Regex throws RegexError
+		var tree = Tree.empty()
+		var branches = NodeList.create(0)
+		for pattern in patterns 'patterns'
+			tree = try parsedInto(tree, pattern: pattern, options: options)
+			branches.push(tree.root)
+		end 'patterns'
+		if branches.count() == 1 'one'
+			tree.root = branches.get(0)
+		end 'one' else 'either'
+			let either = tree.add(Node.alternate(branches))
+			tree.root = either
+		end 'either'
+		let whole = held(tree, whole: options.whole)
+		tree.root = whole
+		if options.terminator.isSome() then try heldToLines(tree, byte: options.terminator.clone().unwrap(), options: options)
+		let isPcre = options.dialect == Dialect.pcre
+		let isTracked = isSpecial(tree)
+		let tracker = Option.some(Backtracker.make(try compiled(tree, backwards: false, saves: true, marks: true), unicode: options.flags.unicode)) if isTracked else Option.none
+		if isTracked then tree = try loosenedWithin(tree, options: options)
+		let needed = neededBy(tree, node: tree.root)
+		let hasLooks = hasLook(tree)
+		let forwards = try compiled(tree, backwards: false, saves: false)
+		let needles = needed.needles()
+		return Regex{ends: Dfa.make(freeze(forwards), backwards: false, keepsAll: false), tree: freeze(tree.clone()), starts: Option.none, pike: Option.none, needles: ByteNeedleList.create(0) if worth(needles) == 0 else needles, isNeedle: needed.isExact and not hasLooks and not isTracked, startsAtNeedle: needed.isExact and not isTracked, tracker: tracker, isPcre: isPcre, groups: tree.groups, names: tree.names.clone()}
+	end 'compile'
+
+	// prepare makes what a search for the places of matches needs, and for those of groups where withGroups, so that the clones share it.
+	export function prepare(mutates self, withGroups bool)
+		self.makeStarts()
+		if withGroups or ends.program.asksUnicodeWords then self.makePike()
+	end 'prepare'
+
+	function makeStarts(mutates self)
+		if starts.isSome() then return
+		let program = try compiled(tree, backwards: true, saves: false, isLimited: false) otherwise panic("Regex.makeStarts: a program with no limit")
+		starts = Option.some(Dfa.make(freeze(program), backwards: true, keepsAll: true))
+	end 'makeStarts'
+
+	function makePike(mutates self)
+		if pike.isSome() then return
+		let program = try compiled(tree, backwards: false, saves: true, isLimited: false) otherwise panic("Regex.makePike: a program with no limit")
+		pike = Option.some(Pike.make(freeze(program)))
+	end 'makePike'
+
+	// placesOf is the places of the groups of the first match, one that starts at from where not anywhere.
+	function placesOf(mutates self, bytes ByteArray, from Count, to Count, anywhere bool) returns Option with Counts
+		self.makePike()
+		return match pike 'pike'
+			some(mutates p) gives p.find(bytes, from: from, to: to, anywhere: anywhere)
+			none gives panic("Regex.placesOf: the search that was made")
+		end 'pike'
+	end 'placesOf'
+
+	function backward(mutates self, bytes ByteArray, from Count, to Count) returns End
+		self.makeStarts()
+		return match starts 'starts'
+			some(mutates s) gives s.backward(bytes, from: from, to: to)
+			none gives panic("Regex.backward: the automaton that was made")
+		end 'starts'
+	end 'backward'
+
+	// takes is whether a match may have the byte in it.
+	export function takes(byte Byte) returns bool
+		return isPcre or ends.program.takes(byte)
+	end 'takes'
+
+	// earliestEnd is the first place at or after from where a match ends.
+	export function earliestEnd(mutates self, bytes ByteArray, from Count, to Count) returns End
+		let reached = ends.forward(bytes, from: from, to: to, anywhere: true, until: Until.earliest)
+		if not tracker.isSome() then return reached
+		return match reached 'reached'
+			matched(at) gives End.unsure(at)
+			none gives End.none
+			unsure(at) gives End.unsure(at)
+		end 'reached'
+	end 'earliestEnd'
+
+	// endFrom is the first place where a match that starts at from ends.
+	export function endFrom(mutates self, bytes ByteArray, from Count, to Count) returns End
+		return ends.forward(bytes, from: from, to: to, anywhere: false, until: Until.earliest)
+	end 'endFrom'
+
+	// find is the first match that starts at or after from and ends by to, the one the pattern prefers of those with its start.
+	export function find(mutates self, bytes ByteArray, from Count, to Count) returns Option with Match
+		if tracker.isSome() then return self.tracked(bytes, from: from, to: to)
+		match ends.forward(bytes, from: from, to: to, anywhere: true, until: Until.preferred) 'end'
+			matched(stop) then return self.startOf(bytes, from: from, stop: stop, to: to)
+			none then return Option.none
+			unsure(_) then return self.slowly(bytes, from: from, to: to)
+		end 'end'
+		return Option.none
+	end 'find'
+
+	function tracked(mutates self, bytes ByteArray, from Count, to Count) returns Option with Match
+		let isPossible = match self.earliestEnd(bytes, from: from, to: to) 'end'
+			none gives false
+			matched(_) gives true
+			unsure(_) gives true
+		end 'end'
+		if not isPossible then return Option.none
+		return match tracker 'tracker'
+			some(mutates t) gives t.find(bytes, from: from, to: to)
+			none gives Option.none
+		end 'tracker'
+	end 'tracked'
+
+	// takeGaveUp is whether a search since the last call ended at the limit of its steps, and not with an answer.
+	export function takeGaveUp(mutates self) returns bool
+		return match tracker 'tracker'
+			some(mutates t) gives exchange(t.gaveUp, value: false)
+			none gives false
+		end 'tracker'
+	end 'takeGaveUp'
+
+	function startOf(mutates self, bytes ByteArray, from Count, stop Count, to Count) returns Option with Match
+		match self.backward(bytes, from: from, to: stop) 'start'
+			matched(start) then return Option.some(Match.make(start, stop: stop))
+			none then panic("Regex.startOf: a match has a start")
+			unsure(_) then return self.slowly(bytes, from: from, to: to)
+		end 'start'
+		return Option.none
+	end 'startOf'
+
+	function slowly(mutates self, bytes ByteArray, from Count, to Count) returns Option with Match
+		match self.placesOf(bytes, from: from, to: to, anywhere: true) 'slots'
+			some(slots) then return Option.some(Match.make(try slots.get(0) otherwise 0, stop: try slots.get(1) otherwise 0))
+			none then return Option.none
+		end 'slots'
+		return Option.none
+	end 'slowly'
+
+	// captures is the places of the groups of a match that was found, two to a group, unset for one that took no part.
+	export function captures(mutates self, bytes ByteArray, hit Match, to Count) returns Option with Counts
+		return match tracker 'tracker'
+			some(mutates t) gives t.captures(bytes, hit: hit, to: to)
+			none gives self.placesOf(bytes, from: hit.start, to: to, anywhere: false)
+		end 'tracker'
+	end 'captures'
+end 'Regex'
+
+// parsedInto is the tree with the pattern's nodes and groups added, and its root as the root.
+function parsedInto(tree Tree, pattern String, options Options) returns Tree throws RegexError
+	var parser = Parser.make(pattern, dialect: options.dialect, flags: options.flags)
+	parser.tree = tree.clone()
+	if options.isLiteral 'literal'
+		var parts = NodeList.create(0)
+		while not parser.atEnd() 'chars'
+			parts.push(parser.literal(parser.peek()))
+			parser.advance()
+		end 'chars'
+		let all = parser.tree.add(Node.concat(parts))
+		parser.tree.root = all
+		return parser.tree.clone()
+	end 'literal'
+	let root = try parser.alternation()
+	if not parser.atEnd() then throw parser.refused("unopened group", first: parser.at, last: past(parser.at, by: 1))
+	parser.tree.root = root
+	return parser.tree.clone()
+end 'parsedInto'
+
+// held is the root with the assertions that hold a match to a word or to a line.
+function held(mutates tree Tree, whole Whole) returns Count
+	let root = tree.root
+	return match whole 'whole'
+		any gives root
+		word gives between(tree, first: Look.wordStartHalf, last: Look.wordEndHalf)
+		line gives between(tree, first: Look.lineStart, last: Look.lineEnd)
+	end 'whole'
+end 'held'
+
+function between(mutates tree Tree, first Look, last Look) returns Count
+	let root = tree.root
+	let before = tree.add(Node.look(first, unicode: true))
+	let after = tree.add(Node.look(last, unicode: true))
+	return tree.add(Node.concat(NodeList from [before, root, after]))
+end 'between'
+
+// heldToLines makes the pattern one of the text of a line: no match has the byte that ends lines, and the ends of the text are the line's.
+function heldToLines(mutates tree Tree, byte Byte, options Options) throws RegexError
+	try withoutByte(tree, byte: byte, isRefused: options.dialect == Dialect.standard)
+	if byte != 0x0A then return
+	for mutates node in tree.nodes 'nodes'
+		match node 'node'
+			look(mutates look, _) then look = lineLookOf(look, crlf: options.flags.crlf)
+			set(_) then continue 'nodes'
+			byteSet(_) then continue 'nodes'
+			empty then continue 'nodes'
+			repeat(_, _, _, _) then continue 'nodes'
+			capture(_, _) then continue 'nodes'
+			concat(_) then continue 'nodes'
+			alternate(_) then continue 'nodes'
+			around(_, _, _) then continue 'nodes'
+			atomic(_) then continue 'nodes'
+			back(_, _) then continue 'nodes'
+			keep then continue 'nodes'
+			condition(_, _, _) then continue 'nodes'
+			cluster then continue 'nodes'
+		end 'node'
+	end 'nodes'
+end 'heldToLines'
+
+// loosenedWithin is the looser tree for the automata, held to lines as the tree is.
+function loosenedWithin(tree Tree, options Options) returns Tree throws RegexError
+	var loose = looserTree(tree)
+	if options.terminator.isSome() then try withoutByte(loose, byte: options.terminator.clone().unwrap(), isRefused: false)
+	return loose
+end 'loosenedWithin'
+
+// lineLookOf is the assertion about an end of the text as one about the same end of a line, and any other as it is.
+function lineLookOf(look Look, crlf bool) returns Look
+	if look == Look.textStart then return Look.lineStartCrlf if crlf else Look.lineStart
+	if look == Look.textEnd or look == Look.textEndOrLine then return Look.lineEndCrlf if crlf else Look.lineEnd
+	return look
+end 'lineLookOf'
+
+// withoutByte takes the byte that ends lines out of every set that has others, so that no match spans lines. A pattern that names it is refused, or
+// where that is not asked for matches nothing there.
+function withoutByte(mutates tree Tree, byte Byte, isRefused bool) throws RegexError
+	let scalar = scalarOf(byte as Count)
+	let rest = ScalarSet.of(scalar, last: scalar).negated(lastScalar)
+	for mutates node in tree.nodes 'nodes'
+		match node 'node'
+			set(mutates set) then try cutTo(set, rest: rest, scalar: scalar, isRefused: isRefused)
+			byteSet(mutates set) then try cutTo(set, rest: rest, scalar: scalar, isRefused: isRefused)
+			empty then continue 'nodes'
+			look(_, _) then continue 'nodes'
+			repeat(_, _, _, _) then continue 'nodes'
+			capture(_, _) then continue 'nodes'
+			concat(_) then continue 'nodes'
+			alternate(_) then continue 'nodes'
+			around(_, _, _) then continue 'nodes'
+			atomic(_) then continue 'nodes'
+			back(_, _) then continue 'nodes'
+			keep then continue 'nodes'
+			condition(_, _, _) then continue 'nodes'
+			cluster then continue 'nodes'
+		end 'node'
+	end 'nodes'
+end 'withoutByte'
+
+function cutTo(mutates set ScalarSet, rest ScalarSet, scalar Codepoint, isRefused bool) throws RegexError
+	if not set.holds(scalar) then return
+	if isRefused and set.single().isSome() then throw RegexError.newline("\\n" if scalar == 0x0A else "\\0")
+	set = set.intersected(rest)
+end 'cutTo'
+
+// hasLook is whether the tree asserts anything, which a search for its bytes alone would leave out.
+function hasLook(tree Tree) returns bool
+	for node in tree.nodes 'nodes'
+		match node 'node'
+			look(_, _) then return true
+			around(_, _, _) then return true
+			empty then continue 'nodes'
+			set(_) then continue 'nodes'
+			byteSet(_) then continue 'nodes'
+			repeat(_, _, _, _) then continue 'nodes'
+			capture(_, _) then continue 'nodes'
+			concat(_) then continue 'nodes'
+			alternate(_) then continue 'nodes'
+			atomic(_) then continue 'nodes'
+			back(_, _) then continue 'nodes'
+			keep then return true
+			condition(_, _, _) then return true
+			cluster then continue 'nodes'
+		end 'node'
+	end 'nodes'
+	return false
+end 'hasLook'

@@ -1,0 +1,512 @@
+// The program of a pattern: a nondeterministic automaton over bytes, made from the tree from its end to its start.
+
+export typealias Counts = Array with Count
+
+// Arc is the bytes that lead from a state to another.
+type Arc
+	var low as Byte
+	var high as Byte
+	var next as Count
+
+	static function make(low Byte, high Byte, next Count) returns Arc
+		return Arc{low: low, high: high, next: next}
+	end 'make'
+end 'Arc'
+
+typealias Arcs = Array with Arc
+
+union State
+	// arcs is the state that a byte leaves by the one arc that has it.
+	arcs(arcs Arcs)
+	// split is the states that it stands for, the preferred first.
+	split(targets Counts)
+	look(look Look, unicode bool, next Count)
+	// save keeps the place in a slot: two to a group, its start and its end.
+	save(slot Count, next Count)
+	// special is a state of a pattern that only the backtracking search takes.
+	special(special Special, next Count)
+	found
+end 'State'
+
+typealias States = Array with State
+
+// StateIndex is the states of arcs by the hash of their arcs.
+typealias StateIndex = Map with (Count, Count)
+
+// hashMask keeps a hash small enough that its product with hashFactor is a Count.
+let hashMask = 0xFFFFFFFFFFFF as Count
+
+let hashFactor = 8191 as Count
+
+// mostStates bounds a program, as a pattern of repetitions in repetitions grows past any use.
+let mostStates = 400000 as Count
+
+let sizeLimit = 10485760 as Count
+
+// ByteSpans is the bytes of the characters from one to another, a range for each byte of their UTF-8.
+typealias ByteSpans = Array with ByteSpan
+
+type ByteSpan
+	var low as Byte
+	var high as Byte
+
+	static function make(low Byte, high Byte) returns ByteSpan
+		return ByteSpan{low: low, high: high}
+	end 'make'
+end 'ByteSpan'
+
+typealias SpanLists = Array with ByteSpans
+
+type Program
+	var states as States
+	// start is where a match that begins at the place starts; anywhere also passes over any bytes first.
+	var start as Count
+	var anywhere as Count
+	var groups as Count
+	var names as GroupNames
+	var hasLooks as bool
+	// asksUnicodeWords is whether an assertion asks for the characters of words beyond ASCII, which one byte does not tell.
+	var asksUnicodeWords as bool
+	// asksFolded is whether what a group matched may come again in another case.
+	var asksFolded as bool
+	// slots is how many places the program keeps: those of the groups first, then those of its repetitions.
+	var slots as Count
+
+	static function make(consumes builder Builder, start Count, anywhere Count) returns Program
+		return Program{states: builder.states.clone(), start: start, anywhere: anywhere, groups: builder.tree.groups, names: builder.tree.names.clone(), hasLooks: builder.hasLooks, asksUnicodeWords: builder.asksUnicodeWords, asksFolded: builder.asksFolded, slots: builder.slots}
+	end 'make'
+
+	function isFound(at Count) returns bool
+		return match self.state(at) 'state'
+			found gives true
+			arcs(_) gives false
+			split(_) gives false
+			look(_, _, _) gives false
+			save(_, _) gives false
+			special(_, _) gives false
+		end 'state'
+	end 'isFound'
+
+	// takes is whether an arc that a match may come to has the byte.
+	function takes(byte Byte) returns bool
+		var isSeen = StateFlags.create(states.count())
+		var open = Counts from [start]
+		var isTaken = false
+		while not isTaken and not open.isEmpty() 'states'
+			let at = open.pop()
+			if (try isSeen.get(at) otherwise true) then continue 'states'
+			try isSeen.set(at, value: true) otherwise panic("Program.takes: a state of the program")
+			match self.state(at) 'state'
+				found then continue 'states'
+				arcs(arcs) then isTaken = pushArcs(open, arcs: arcs, byte: byte)
+				split(targets) then open.append(targets.clone())
+				look(_, _, next) then open.push(next)
+				save(_, next) then open.push(next)
+				special(_, _) then panic("Program.takes: a program that an automaton runs")
+			end 'state'
+		end 'states'
+		return isTaken
+	end 'takes'
+
+	function state(at Count) returns borrowed State
+		return try states.get(at) otherwise panic("Program.state: a state of the program")
+	end 'state'
+end 'Program'
+
+type Builder
+	var states = States.create(0)
+	// known is the states of arcs that were made, so that the many ranges of a class share the ends that are alike.
+	var known = StateIndex.create()
+	var tree as Tree
+	var backwards as bool
+	var saves as bool
+	var hasLooks = false
+	var asksUnicodeWords = false
+	var asksFolded = false
+	var slots as Count
+	// isLimited is whether the program may be too big: one of a tree whose program was not needs no limit.
+	var isLimited as bool
+	// marks is whether a repetition whose child may match nothing is to end there.
+	var marks as bool
+
+	static function make(tree Tree, backwards bool, saves bool, marks bool, isLimited bool) returns Builder
+		return Builder{tree: tree.clone(), backwards: backwards, saves: saves, slots: try tree.groups * 2 otherwise panic("Builder.make: two slots to a group"), isLimited: isLimited, marks: marks}
+	end 'make'
+
+	function add(mutates self, consumes state State) returns Count throws RegexError
+		if isLimited and states.count() >= mostStates then throw RegexError.tooBig(sizeLimit)
+		states.push(state)
+		return states.count() - 1
+	end 'add'
+
+	// arcsState is the state of the arcs, which are in order and apart: one that has them already where there is one.
+	function arcsState(mutates self, consumes arcs Arcs) returns Count throws RegexError
+		var key = arcs.count()
+		for arc in arcs 'arcs'
+			key = mixed(mixed(key, value: (arc.low as Count) * 256 + (arc.high as Count)), value: arc.next)
+		end 'arcs'
+		if let state = try known.get(key) 'known'
+			if hasArcs(try states.get(state) otherwise panic("Builder.arcsState: a state of the program"), arcs: arcs) then return state
+		end 'known'
+		let state = try self.add(State.arcs(arcs))
+		known.upsert(key, value: state)
+		return state
+	end 'arcsState'
+
+	// emitted is the state from which the node's part of a match leads to next.
+	function emitted(mutates self, node Count, next Count) returns Count throws RegexError
+		let kind = tree.node(node).clone()
+		return match kind 'node'
+			empty gives next
+			set(set) gives try self.setState(set, next: next)
+			byteSet(set) gives try self.byteState(set, next: next)
+			look(look, unicode) gives try self.lookState(look, unicode: unicode, next: next)
+			repeat(child, least, most, greed) gives try self.repeatState(child, least: least, most: most, greed: greed, next: next)
+			capture(child, index) gives try self.captureState(child, index: index, next: next)
+			concat(children) gives try self.concatState(children, next: next)
+			alternate(children) gives try self.alternateState(children, next: next)
+			around(child, ahead, negated) gives try self.aroundState(child, ahead: ahead, negated: negated, next: next)
+			atomic(child) gives try self.atomicState(child, next: next)
+			back(groups, folded) gives try self.backState(groups, folded: folded, next: next)
+			keep gives try self.add(State.save(0, next: next))
+			condition(group, yes, no) gives try self.conditionState(group, yes: yes, no: no, next: next)
+			cluster gives try self.add(State.special(Special.cluster, next: next))
+		end 'node'
+	end 'emitted'
+
+	function concatState(mutates self, children NodeList, next Count) returns Count throws RegexError
+		var state = next
+		var ordered = children.clone()
+		if not backwards then ordered = reversed(children)
+		for child in ordered 'children'
+			state = try self.emitted(child, next: state)
+		end 'children'
+		return state
+	end 'concatState'
+
+	function alternateState(mutates self, children NodeList, next Count) returns Count throws RegexError
+		var targets = Counts.create(0)
+		for child in children 'children'
+			targets.push(try self.emitted(child, next: next))
+		end 'children'
+		return try self.add(State.split(targets))
+	end 'alternateState'
+
+	function captureState(mutates self, child Count, index GroupIndex, next Count) returns Count throws RegexError
+		if not saves then return try self.emitted(child, next: next)
+		let slot = (index as Count) * 2
+		let (first, last) = (slot + 1, slot) if backwards else (slot, slot + 1)
+		let after = try self.add(State.save(last, next: next))
+		let inner = try self.emitted(child, next: after)
+		return try self.add(State.save(first, next: inner))
+	end 'captureState'
+
+	// innerState is the first state of a program within the program, which ends where that does.
+	function innerState(mutates self, child Count, isBehind bool) returns Count throws RegexError
+		let was = backwards
+		backwards = isBehind
+		let state = try self.emitted(child, next: foundAt)
+		backwards = was
+		return state
+	end 'innerState'
+
+	function aroundState(mutates self, child Count, ahead bool, negated bool, next Count) returns Count throws RegexError
+		let start = try self.innerState(child, isBehind: not ahead)
+		return try self.add(State.special(Special.around(start, ahead: ahead, negated: negated), next: next))
+	end 'aroundState'
+
+	function atomicState(mutates self, child Count, next Count) returns Count throws RegexError
+		let start = try self.innerState(child, isBehind: backwards)
+		return try self.add(State.special(Special.atomic(start), next: next))
+	end 'atomicState'
+
+	function backState(mutates self, groups GroupIndexes, folded bool, next Count) returns Count throws RegexError
+		if folded then asksFolded = true
+		return try self.add(State.special(Special.back(groups.clone(), folded: folded), next: next))
+	end 'backState'
+
+	function conditionState(mutates self, group GroupIndex, yes Count, no Count, next Count) returns Count throws RegexError
+		let first = try self.emitted(yes, next: next)
+		let other = try self.emitted(no, next: next)
+		return try self.add(State.special(Special.condition(group, other: other), next: first))
+	end 'conditionState'
+
+	function lookState(mutates self, look Look, unicode bool, next Count) returns Count throws RegexError
+		hasLooks = true
+		if unicode and asksWords(look) then asksUnicodeWords = true
+		return try self.add(State.look(look, unicode: unicode, next: next))
+	end 'lookState'
+
+	function split(mutates self, first Count, second Count, greed Greed) returns Count throws RegexError
+		return try self.add(State.split(preferred(first, second: second, greed: greed)))
+	end 'split'
+
+	function repeatState(mutates self, child Count, least RepeatCount, most RepeatMost, greed Greed, next Count) returns Count throws RegexError
+		if greed == Greed.possessive 'possessive'
+			let start = try self.repeatState(child, least: least, most: most, greed: Greed.greedy, next: foundAt)
+			return try self.add(State.special(Special.atomic(start), next: next))
+		end 'possessive'
+		var state = next
+		match most 'most'
+			noEnd then return try self.endlessState(child, least: least, greed: greed, next: next)
+			times(count) then state = try self.optionalStates(child, count: try (count as Count) - (least as Count) otherwise 0, greed: greed, next: next)
+		end 'most'
+		for _ in 0 upto least 'least'
+			state = try self.emitted(child, next: state)
+		end 'least'
+		return state
+	end 'repeatState'
+
+	// endlessState is the state of a repetition with no end. The body of its loop, which every turn starts with, is the last of the
+	// copies that there must be.
+	function endlessState(mutates self, child Count, least RepeatCount, greed Greed, next Count) returns Count throws RegexError
+		let (loop, body) = try self.loopState(child, greed: greed, next: next)
+		if least == 0 then return loop
+		var state = body
+		for _ in 1 upto least 'copies'
+			state = try self.emitted(child, next: state)
+		end 'copies'
+		return state
+	end 'endlessState'
+
+	// loopState is the state of a loop that may take no turn, and that of one which takes a turn at least.
+	function loopState(mutates self, child Count, greed Greed, next Count) returns (Count, Count) throws RegexError
+		let loop = try self.add(State.found)
+		var body = 0 as Count
+		if marks and canBeEmpty(tree, node: child) 'marked'
+			let slot = slots
+			slots = past(slots, by: 1)
+			let progress = try self.add(State.special(Special.progress(slot, other: next), next: loop))
+			let inner = try self.emitted(child, next: progress)
+			body = try self.add(State.special(Special.mark(slot), next: inner))
+		end 'marked' else 'plain'
+			body = try self.emitted(child, next: loop)
+		end 'plain'
+		try states.set(loop, value: State.split(preferred(body, second: next, greed: greed))) otherwise panic("Builder.loopState: the loop's state")
+		return (loop, body)
+	end 'loopState'
+
+	function optionalStates(mutates self, child Count, count Count, greed Greed, next Count) returns Count throws RegexError
+		var state = next
+		for _ in 0 upto count 'times'
+			let body = try self.emitted(child, next: state)
+			state = try self.split(body, second: next, greed: greed)
+		end 'times'
+		return state
+	end 'optionalStates'
+
+	function byteState(mutates self, set ScalarSet, next Count) returns Count throws RegexError
+		var arcs = Arcs.create(0)
+		for range in set.ranges 'ranges'
+			if range.first > lastByte then break 'ranges'
+			arcs.push(Arc.make(byteOf(range.first as Count), high: byteOf(min(range.last, lastByte) as Count), next: next))
+		end 'ranges'
+		return try self.arcsState(arcs)
+	end 'byteState'
+
+	// setState is the state of one character of the set, in UTF-8.
+	function setState(mutates self, set ScalarSet, next Count) returns Count throws RegexError
+		var spans = SpanLists.create(0)
+		for range in set.ranges 'ranges'
+			pushEncoded(spans, first: range.first as Count, last: range.last as Count)
+		end 'ranges'
+		if not backwards then return try self.forwardSpans(spans, depth: 0, next: next)
+		var targets = Counts.create(0)
+		var single = Arcs.create(0)
+		for list in spans 'lists'
+			if list.count() == 1 'ascii'
+				let only = list.get(0)
+				single.push(Arc.make(only.low, high: only.high, next: next))
+				continue 'lists'
+			end 'ascii'
+			var state = next
+			for span in list 'bytes'
+				state = try self.arcsState(Arcs from [Arc.make(span.low, high: span.high, next: state)])
+			end 'bytes'
+			targets.push(state)
+		end 'lists'
+		if not single.isEmpty() or targets.isEmpty() then targets.push(try self.arcsState(single))
+		if targets.count() == 1 then return targets.get(0)
+		return try self.add(State.split(targets))
+	end 'setState'
+
+	// forwardSpans is the state that reads the lists from their byte at depth on. Lists in the order of their characters have first bytes
+	// that are alike or apart, so those that share one are next to each other.
+	function forwardSpans(mutates self, lists SpanLists, depth Count, next Count) returns Count throws RegexError
+		var arcs = Arcs.create(0)
+		var i = 0 as Count
+		while i < lists.count() 'lists'
+			let span = spanAt(lists.get(i), depth: depth)
+			var rest = SpanLists.create(0)
+			var j = i
+			while j < lists.count() 'alike'
+				let other = spanAt(lists.get(j), depth: depth)
+				if other.low != span.low or other.high != span.high then break 'alike'
+				if lists.get(j).count() > past(depth, by: 1) then rest.push(lists.get(j).clone())
+				j = j + 1
+			end 'alike'
+			let target = next if rest.isEmpty() else try self.forwardSpans(rest, depth: past(depth, by: 1), next: next)
+			arcs.push(Arc.make(span.low, high: span.high, next: target))
+			i = max(j, i + 1)
+		end 'lists'
+		return try self.arcsState(arcs)
+	end 'forwardSpans'
+end 'Builder'
+
+function mixed(hash Count, value Count) returns Count
+	return (hash and hashMask) * hashFactor + (value and hashMask)
+end 'mixed'
+
+function hasArcs(state State, arcs Arcs) returns bool
+	return match state 'state'
+		arcs(held) gives sameArcs(held, other: arcs)
+		split(_) gives false
+		look(_, _, _) gives false
+		save(_, _) gives false
+		special(_, _) gives false
+		found gives false
+	end 'state'
+end 'hasArcs'
+
+function sameArcs(arcs Arcs, other Arcs) returns bool
+	if arcs.count() != other.count() then return false
+	for (i, arc) in arcs.enumerated() 'arcs'
+		let beside = try other.get(i) otherwise return false
+		if arc.low != beside.low or arc.high != beside.high or arc.next != beside.next then return false
+	end 'arcs'
+	return true
+end 'sameArcs'
+
+function spanAt(list ByteSpans, depth Count) returns ByteSpan
+	return try list.get(depth).clone() otherwise panic("spanAt: a byte of a character")
+end 'spanAt'
+
+function preferred(first Count, second Count, greed Greed) returns Counts
+	return Counts from [second, first] if greed == Greed.lazy else Counts from [first, second]
+end 'preferred'
+
+function asksWords(look Look) returns bool
+	return match look 'look'
+		wordBoundary or
+		notWordBoundary or
+		wordStart or
+		wordEnd or
+		wordStartHalf or
+		wordEndHalf gives true
+		textStart or
+		textEnd or
+		textEndOrLine or
+		lineStart or
+		lineEnd or
+		lineStartCrlf or
+		lineEndCrlf gives false
+	end 'look'
+end 'asksWords'
+
+function byteOf(value Count) returns Byte
+	return try value as Byte otherwise panic("byteOf: a byte")
+end 'byteOf'
+
+// The last code point that each length of UTF-8 has, and the surrogates, which have none.
+let lastOfLength = [0x7F, 0x7FF, 0xFFFF, 0x10FFFF] as Counts
+
+let firstSurrogate = 0xD800 as Count
+
+let lastSurrogate = 0xDFFF as Count
+
+// pushEncoded adds the lists of byte ranges that spell exactly the characters from first to last.
+function pushEncoded(mutates out SpanLists, first Count, last Count)
+	if first > last then return
+	if first <= lastSurrogate and last >= firstSurrogate 'surrogates'
+		if first < firstSurrogate then pushEncoded(out, first: first, last: firstSurrogate - 1)
+		if last > lastSurrogate then pushEncoded(out, first: lastSurrogate + 1, last: last)
+		return
+	end 'surrogates'
+	for edge in lastOfLength 'lengths'
+		if first <= edge and last > edge 'apart'
+			pushEncoded(out, first: first, last: edge)
+			pushEncoded(out, first: edge + 1, last: last)
+			return
+		end 'apart'
+	end 'lengths'
+	for tail in [0x3F as Count, 0xFFF, 0x3FFFF] 'tails'
+		if first <= lastAscii as Count or (first or tail) == (last or tail) then break 'tails'
+		if (first and tail) != 0 'start'
+			let edge = first or tail
+			pushEncoded(out, first: first, last: edge)
+			pushEncoded(out, first: past(edge, by: 1), last: last)
+			return
+		end 'start'
+		if (last and tail) != tail 'finish'
+			let edge = try last - (last and tail) - 1 otherwise panic("pushEncoded: a last past the first's block")
+			pushEncoded(out, first: first, last: edge)
+			pushEncoded(out, first: past(edge, by: 1), last: last)
+			return
+		end 'finish'
+	end 'tails'
+	let low = encoded(first)
+	let high = encoded(last)
+	var spans = ByteSpans.create(0)
+	for i in 0 upto low.count() 'bytes'
+		spans.push(ByteSpan.make(low.get(i), high: try high.get(i) otherwise panic("pushEncoded: two characters of one length")))
+	end 'bytes'
+	out.push(spans)
+end 'pushEncoded'
+
+// encoded is the UTF-8 of a code point.
+export function encoded(scalar Count) returns ByteArray
+	var out = ByteArray.create(0)
+	if scalar <= 0x7F 'one'
+		out.push(byteOf(scalar))
+	end 'one' else if scalar <= 0x7FF 'two'
+		out.push(byteOf(0xC0 or (scalar shr 6)))
+		out.push(byteOf(0x80 or (scalar and 63)))
+	end 'two' else if scalar <= 0xFFFF 'three'
+		out.push(byteOf(0xE0 or (scalar shr 12)))
+		out.push(byteOf(0x80 or ((scalar shr 6) and 63)))
+		out.push(byteOf(0x80 or (scalar and 63)))
+	end 'three' else 'four'
+		out.push(byteOf(0xF0 or (scalar shr 18)))
+		out.push(byteOf(0x80 or ((scalar shr 12) and 63)))
+		out.push(byteOf(0x80 or ((scalar shr 6) and 63)))
+		out.push(byteOf(0x80 or (scalar and 63)))
+	end 'four'
+	return out
+end 'encoded'
+
+// foundAt is the state that ends a match: the first of every program.
+let foundAt = 0 as Count
+
+// compiled is the program of a tree, read from the end of a match to its start where backwards, with the places of groups where saves, and
+// for the backtracking search where marks.
+function compiled(tree Tree, backwards bool, saves bool, marks bool = false, isLimited bool = true) returns Program throws RegexError
+	var builder = Builder.make(tree, backwards: backwards, saves: saves, marks: marks, isLimited: isLimited)
+	let found = try builder.add(State.found)
+	let start = try builder.emitted(tree.root, next: found)
+	let skip = try builder.add(State.found)
+	let any = try builder.arcsState(Arcs from [Arc.make(0, high: 255, next: skip)])
+	try builder.states.set(skip, value: State.split(Counts from [start, any])) otherwise panic("compiled: the state that skips")
+	return Program.make(builder, start: start, anywhere: skip)
+end 'compiled'
+
+// reversed is the children from the last to the first.
+function reversed(children NodeList) returns NodeList
+	var out = NodeList.create(0)
+	var i = children.count()
+	while i > 0 'children'
+		i = i - 1
+		out.push(try children.get(i) otherwise panic("reversed: a child"))
+	end 'children'
+	return out
+end 'reversed'
+
+typealias StateFlags = Array with bool
+
+// pushArcs adds the states that arcs lead to, and gives whether an arc has the byte.
+function pushArcs(mutates open Counts, arcs Arcs, byte Byte) returns bool
+	for arc in arcs 'arcs'
+		if arc.low <= byte and byte <= arc.high then return true
+		open.push(arc.next)
+	end 'arcs'
+	return false
+end 'pushArcs'

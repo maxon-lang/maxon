@@ -571,6 +571,7 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Directory.list(path FilePath, endingIn String = "")` | `FilePathArray` | `DirectoryListError` | The entries of a directory whose names end in `endingIn`, each joined onto `path`; the default lists every entry. The names are compared byte for byte, case included, and an entry left out costs no allocation. Throws `notFound` for a directory that does not exist, `accessDenied` for one the process may not list, and `listFailed` for any other failure. |
+| `Directory.entries(path FilePath)` | `DirectoryEntryArray` | `DirectoryListError` | Each entry of a directory, `.` and `..` left out: a `DirectoryEntry` with its `name` alone and its `kind`, a `FileKind`, which is the entry's own where it is a link, as `File.linkMode` reads it. The kind comes from the directory itself where the system keeps it there, so a walk of a tree asks nothing of each file. Throws as `Directory.list` does. |
 | `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory, or a link to one. A link whose target is gone is not one. |
 | `Directory.isDirectory(path FilePath)` | `bool` | — | The same as `exists`. |
 | `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |
@@ -973,6 +974,8 @@ The `ByteSource` and the `ByteStore` of an open file. One read gives at most 16 
 | `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the file, an empty array at its end; a read that fails throws `StreamError.failed`. |
 | `size()` | `FileSize` | `StreamError` | The size the system gives for the file, which is 0 for one that it makes up as it is read (Linux's `/proc`). |
 | `readAt(mutates self, offset Count, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes from `offset`, empty at or past the end, leaving what `readSome` gives next as it was. A file that has no offsets, a pipe or a socket, throws `StreamError.failed`. |
+| `readInto(mutates self, mutates buffer ByteArray, most Count = 16777216)` | `FileSize` | `StreamError` | Appends what comes next in the file to `buffer`, up to `most` bytes and no more than the room it has left (`capacity()` less `count()`), and gives how many: 0 at the end of the file, or where the buffer has no room. The buffer never grows, so one that is cleared and read into again costs no allocation. |
+| `readIntoAt(mutates self, offset Count, mutates buffer ByteArray, most Count = 16777216)` | `FileSize` | `StreamError` | Appends to `buffer` as `readInto` does, from `offset`, leaving what `readSome` and `readInto` give next as it was. A file that has no offsets throws `StreamError.failed`. |
 | `close(destructs self)` | — | `FileAccessError` | Closes the file. |
 
 ### StdinSource

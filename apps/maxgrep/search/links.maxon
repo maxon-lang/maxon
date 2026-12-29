@@ -1,0 +1,104 @@
+// The links that a terminal makes of the names of files, by the format of --hyperlink-format.
+
+let linkStart = "\u001B]8;;"
+
+let linkStop = "\u001B\\"
+
+// Links makes the address of a file, or of a line of one.
+export type Links
+	// format is empty where nothing is linked. What does not change from one file to another is in its place already.
+	let format as String
+	// isByLine is whether the address tells the line.
+	let isByLine as bool
+	let pathSeparator as String
+	let base as FilePath
+	// target is the file's part of an address, empty for what is no file.
+	var target = ""
+
+	export static function make(settings settings.Settings) returns Links
+		let format = settings.hyperlink.clone() if settings.colored else ""
+		let base = FilePath.empty() if format.isEmpty() else try Directory.currentPath() otherwise FilePath.empty()
+		return Links{format: withSystem(format), isByLine: format.contains("\{line\}"), pathSeparator: settings.pathSeparator.clone(), base: base}
+	end 'make'
+
+	function isOn() returns bool
+		return not format.isEmpty() and not target.isEmpty()
+	end 'isOn'
+
+	// begin makes ready for the file that is shown by a name.
+	export function begin(mutates self, shown String)
+		if format.isEmpty() then return
+		target = ""
+		let name = shown.replace(pathSeparator, with: "/") if not pathSeparator.isEmpty() else shown.clone()
+		let path = try FilePath.from(name) otherwise return
+		let whole = try path.resolve(base).resolvedPhysically() otherwise return
+		target = encodedPath(whole.path)
+	end 'begin'
+
+	// opened is what begins a link to a place in the file.
+	function opened(line Count, column Count) returns String
+		let address = format.replace("\{path\}", with: target).replace("\{line\}", with: "{line}").replace("\{column\}", with: "{column}")
+		return "{linkStart}{address}{linkStop}"
+	end 'opened'
+
+	function closed() returns String
+		return "{linkStart}{linkStop}"
+	end 'closed'
+
+	// around is the text as a link to the file.
+	export function around(text String) returns String
+		return "{self.opened(1, column: 1)}{text}{self.closed()}" if self.isOn() else text.clone()
+	end 'around'
+end 'Links'
+
+// withSystem is the format with the name of the computer and of the Linux below Windows in their places.
+function withSystem(format String) returns String
+	if not format.contains("\{host\}") and not format.contains("\{wslprefix\}") then return format.clone()
+	let distribution = try Process.environmentVariable("WSL_DISTRO_NAME") otherwise ""
+	let prefix = "" if distribution.isEmpty() or FilePath.separator() != "/" else "wsl$/{distribution}"
+	return format.replace("\{host\}", with: hostName()).replace("\{wslprefix\}", with: prefix)
+end 'withSystem'
+
+function hostName() returns String
+	let kept = try File.readText(FilePath from "/proc/sys/kernel/hostname") otherwise ""
+	if not kept.isEmpty() then return kept.trim().clone()
+	for name in ["COMPUTERNAME", "HOSTNAME"] 'names'
+		let value = try Process.environmentVariable(name) otherwise ""
+		if not value.isEmpty() then return value
+	end 'names'
+	return ""
+end 'hostName'
+
+// encodedPath is an absolute path as an address has it: / between names and before the first, and what an address gives a meaning, or
+// no terminal takes, in hexadecimal.
+function encodedPath(path String) returns String
+	var out = ByteArray.create(0)
+	let isWindows = FilePath.separator() == "\\"
+	if isWindows then out.push(0x2F)
+	for byte in path.toByteArray() 'bytes'
+		if isWindows and byte == 0x5C 'separator'
+			out.push(0x2F)
+			continue 'bytes'
+		end 'separator'
+		if isPlainInAddress(byte) 'plain'
+			out.push(byte)
+			continue 'bytes'
+		end 'plain'
+		out.append("%{byte:02X}".toByteArray())
+	end 'bytes'
+	return String.from(out)
+end 'encodedPath'
+
+function isPlainInAddress(byte Byte) returns bool
+	return match byte 'byte'
+		0x30 to 0x39 or
+		0x41 to 0x5A or
+		0x61 to 0x7A or
+		0x2D to 0x2F or
+		0x3A or
+		0x5F or
+		0x7E or
+		0x80 to 0xFF gives true
+		default gives false
+	end 'byte'
+end 'isPlainInAddress'

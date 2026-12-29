@@ -1,0 +1,198 @@
+// The bytes of a file as UTF-8, whatever encoding they are in.
+
+// markBytes is the length of the longest byte order mark, which the encoding of a file is not known without.
+let markBytes = 3 as Count
+
+// Mark is the byte order mark that bytes start with.
+enum Mark
+	none
+	utf8
+	utf16Little
+	utf16Big
+
+	function length() returns Count
+		return match self 'mark'
+			none gives 0
+			utf8 gives 3
+			utf16Little or
+			utf16Big gives 2
+		end 'mark'
+	end 'length'
+end 'Mark'
+
+function markOf(bytes ByteArray) returns Mark
+	let first = try bytes.get(0) otherwise 0
+	let second = try bytes.get(1) otherwise 0
+	if first == 0xEF and second == 0xBB and (try bytes.get(2) otherwise 0) == 0xBF then return Mark.utf8
+	if first == 0xFF and second == 0xFE then return Mark.utf16Little
+	if first == 0xFE and second == 0xFF then return Mark.utf16Big
+	return Mark.none
+end 'markOf'
+
+// Decoder turns what is read of one file after another into UTF-8. A byte order mark says more than what was asked for.
+type Decoder
+	let asked as settings.Encoding
+	var encoding as settings.Encoding
+	var isKnown = false
+	// pending is the bytes that were read and not decoded: a part of a mark or of a character.
+	var pending as ByteArray
+
+	static function make(asked settings.Encoding) returns Decoder
+		return Decoder{asked: asked, encoding: asked, pending: ByteArray.create(0)}
+	end 'make'
+
+	// begin makes the decoder ready for another file.
+	function begin(mutates self)
+		encoding = asked
+		isKnown = asked == settings.Encoding.none
+		pending.clear()
+	end 'begin'
+
+	// isPlain is whether the bytes are taken as they are.
+	function isPlain() returns bool
+		return encoding == settings.Encoding.none or encoding == settings.Encoding.auto
+	end 'isPlain'
+
+	// decode decodes the bytes of the buffer from a place on, which were just read.
+	function decode(mutates self, mutates buffer ByteArray, from Count, isLast bool)
+		if isKnown and self.isPlain() then return
+		if not isKnown and self.isPlain() and pending.isEmpty() and buffer.count() >= markBytes and markOf(buffer) == Mark.none 'plain'
+			isKnown = true
+			return
+		end 'plain'
+		var raw = exchange(pending, value: ByteArray.create(0))
+		pushSlice(raw, bytes: buffer, first: from, last: buffer.count())
+		buffer.truncate(from)
+		var at = 0 as Count
+		if not isKnown 'mark'
+			if raw.count() < markBytes and not isLast 'short'
+				pending = raw
+				return
+			end 'short'
+			let mark = markOf(raw)
+			encoding = match mark 'said'
+				none gives encoding
+				utf8 gives settings.Encoding.auto if encoding == settings.Encoding.auto else settings.Encoding.utf8
+				utf16Little gives settings.Encoding.utf16Little
+				utf16Big gives settings.Encoding.utf16Big
+			end 'said'
+			isKnown = true
+			at = mark.length()
+		end 'mark'
+		let stop = match encoding 'encoding'
+			auto or
+			none gives pushAll(buffer, bytes: raw, from: at)
+			utf8 gives pushUtf8(buffer, bytes: raw, from: at, isLast: isLast)
+			utf16Little gives pushUtf16(buffer, bytes: raw, from: at, isLast: isLast, isBig: false)
+			utf16Big gives pushUtf16(buffer, bytes: raw, from: at, isLast: isLast, isBig: true)
+			windows1252 gives pushWindows1252(buffer, bytes: raw, from: at)
+		end 'encoding'
+		pushSlice(pending, bytes: raw, first: stop, last: raw.count())
+	end 'decode'
+end 'Decoder'
+
+// Each of these appends the bytes from a place on, as UTF-8, and gives the place that it came to, which lies before the end where a
+// character has not ended.
+
+function pushAll(mutates out ByteArray, bytes ByteArray, from Count) returns Count
+	pushSlice(out, bytes: bytes, first: from, last: bytes.count())
+	return bytes.count()
+end 'pushAll'
+
+function pushUtf8(mutates out ByteArray, bytes ByteArray, from Count, isLast bool) returns Count
+	var at = from
+	var run = from
+	while at < bytes.count() 'characters'
+		let (_, length) = regex.decoded(bytes, at: at)
+		if length > 0 'whole'
+			at = plus(at, other: length as Count)
+			continue 'characters'
+		end 'whole'
+		let good = goodLength(bytes, at: at)
+		if not isLast and good > 0 and plus(at, other: good) == bytes.count() then break 'characters'
+		pushSlice(out, bytes: bytes, first: run, last: at)
+		pushScalar(out, scalar: replacementScalar)
+		at = plus(at, other: max(good, 1))
+		run = at
+	end 'characters'
+	pushSlice(out, bytes: bytes, first: run, last: at)
+	return at
+end 'pushUtf8'
+
+// replacementScalar stands for bytes that are no character.
+let replacementScalar = 0xFFFD as Count
+
+// goodLength is how many bytes from a place on begin a character which the byte after them does not go on with.
+function goodLength(bytes ByteArray, at Count) returns Count
+	let lead = try bytes.get(at) otherwise 0
+	if lead < 0xC2 or lead > 0xF4 then return 0
+	let least = 0xA0 as Byte if lead == 0xE0 else 0x90 as Byte if lead == 0xF0 else 0x80 as Byte
+	let most = 0x9F as Byte if lead == 0xED else 0x8F as Byte if lead == 0xF4 else 0xBF as Byte
+	let second = try bytes.get(after(at)) otherwise return 1
+	if second < least or second > most then return 1
+	let third = try bytes.get(plus(at, other: 2)) otherwise return 2
+	return 2 if (third and 0xC0) != 0x80 else 3
+end 'goodLength'
+
+function pushUtf16(mutates out ByteArray, bytes ByteArray, from Count, isLast bool, isBig bool) returns Count
+	var at = from
+	while plus(at, other: 1) < bytes.count() 'units'
+		let unit = unitAt(bytes, at: at, isBig: isBig)
+		if unit < 0xD800 or unit > 0xDFFF 'single'
+			pushScalar(out, scalar: unit)
+			at = plus(at, other: 2)
+			continue 'units'
+		end 'single'
+		let isCut = plus(at, other: 3) >= bytes.count()
+		if isCut and not isLast and unit < 0xDC00 then return at
+		let low = 0 as Count if isCut else unitAt(bytes, at: plus(at, other: 2), isBig: isBig)
+		let isPair = unit < 0xDC00 and low >= 0xDC00 and low <= 0xDFFF
+		pushScalar(out, scalar: 0x10000 + ((unit and 0x3FF) shl 10) + (low and 0x3FF) if isPair else replacementScalar)
+		at = plus(at, other: 4 if isPair else 2)
+	end 'units'
+	if isLast and at < bytes.count() 'half'
+		pushScalar(out, scalar: replacementScalar)
+		return bytes.count()
+	end 'half'
+	return at
+end 'pushUtf16'
+
+function unitAt(bytes ByteArray, at Count, isBig bool) returns Count
+	let first = (try bytes.get(at) otherwise 0) as Count
+	let second = (try bytes.get(after(at)) otherwise 0) as Count
+	return ((first and 0xFF) shl 8) or second if isBig else ((second and 0xFF) shl 8) or first
+end 'unitAt'
+
+// windows1252High is the characters of the bytes 0x80 to 0x9F, a byte that stands for none giving its own value.
+let windows1252High = "\u20AC\u0081\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u008D\u017D\u008F\u0090\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u009D\u017E\u0178"
+
+function pushWindows1252(mutates out ByteArray, bytes ByteArray, from Count) returns Count
+	var high = Counts.create(0)
+	for scalar in windows1252High.codepoints() 'characters'
+		high.push(scalar as Count)
+	end 'characters'
+	var at = from
+	var run = from
+	while at < bytes.count() 'bytes'
+		let byte = bytes.get(at) as Count
+		if byte >= 0x80 'high'
+			pushSlice(out, bytes: bytes, first: run, last: at)
+			pushScalar(out, scalar: try high.get(byte - 0x80) otherwise byte)
+			run = after(at)
+		end 'high'
+		at = after(at)
+	end 'bytes'
+	pushSlice(out, bytes: bytes, first: run, last: at)
+	return at
+end 'pushWindows1252'
+
+typealias Counts = Array with Count
+
+// pushScalar appends the UTF-8 of a character.
+function pushScalar(mutates out ByteArray, scalar Count)
+	if scalar < 0x80 'ascii'
+		out.push((scalar and 0x7F) as Byte)
+		return
+	end 'ascii'
+	out.append(regex.encoded(scalar))
+end 'pushScalar'

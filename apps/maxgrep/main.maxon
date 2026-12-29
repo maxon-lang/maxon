@@ -1,0 +1,85 @@
+// maxgrep searches files for lines that match a pattern, with the flags and the output of ripgrep.
+
+let programVersion = "maxgrep 1.0.0"
+
+// Outcome is the exit code that a run ends with.
+enum Outcome
+	matched = 0
+	unmatched = 1
+	troubled = 2
+end 'Outcome'
+
+function main() returns ExitCode
+	var args = CommandLine.args()
+	if not args.isEmpty() then args.remove(0)
+	var configured = StringArray.create(0) if args.contains("--no-config") else configuredArguments()
+	if variable("MAXGREP_CACHE") == "1" then configured.insert(0, value: "--cache")
+	let asked = try settings.readCommand(args, configured: configured, output: startedWith()) otherwise (error) 'usage'
+		printError("maxgrep: {error.text()}\n")
+		return Outcome.troubled
+	end 'usage'
+	match asked 'asked'
+		help then print(settings.helpText())
+		version then print("{programVersion}\n")
+		run(chosen) then return run.runWith(withCache(chosen))
+	end 'asked'
+	return Outcome.matched
+end 'main'
+
+// startedWith is what the program's streams and environment say of the output.
+function startedWith() returns settings.Output
+	let wantsColor = Console.stdoutWantsColor()
+	let usesColor = wantsColor and (try Process.environmentVariable("CLICOLOR") otherwise "1") != "0"
+	return settings.Output.make(wantsColor or isCharacterDevice("/dev/stdout"), wantsColor: usesColor, readsStdin: readsStdin(), workers: Scheduler.processorCount() as Count)
+end 'startedWith'
+
+function variable(name String) returns String
+	return try Process.environmentVariable(name) otherwise ""
+end 'variable'
+
+// withCache is the settings with the folder of the indexes, where they are asked for and there is one.
+function withCache(chosen settings.Settings) returns settings.Settings
+	var out = chosen.clone()
+	if not chosen.cache or variable("MAXGREP_NO_CACHE") == "1" then return out
+	let own = try FilePath.from(variable("MAXGREP_CACHE_DIR")) otherwise FilePath.empty()
+	if own.isAbsolute() 'own'
+		out.cacheFolder = Option.some(own)
+		return out
+	end 'own'
+	for (name, below) in [("XDG_CACHE_HOME", "maxgrep"), ("LOCALAPPDATA", "maxgrep/cache"), ("HOME", ".cache/maxgrep")] 'folders'
+		let folder = try FilePath.from(variable(name)) otherwise FilePath.empty()
+		if not folder.isAbsolute() then continue 'folders'
+		out.cacheFolder = Option.some(folder.join(below))
+		break 'folders'
+	end 'folders'
+	return out
+end 'withCache'
+
+function isCharacterDevice(path String) returns bool
+	let mode = try File.mode(try FilePath.from(path) otherwise return false) otherwise return false
+	return mode.kind == FileKind.characterDevice
+end 'isCharacterDevice'
+
+// readsStdin is whether standard input holds something to search when no path is given.
+function readsStdin() returns bool
+	let mode = try File.mode(FilePath from "/dev/stdin") otherwise return false
+	return mode.kind == FileKind.regular or mode.kind == FileKind.namedPipe or mode.kind == FileKind.socket
+end 'readsStdin'
+
+// configuredArguments is the arguments of the configuration file, one to a line.
+function configuredArguments() returns StringArray
+	var out = StringArray.create(0)
+	let own = try Process.environmentVariable("MAXGREP_CONFIG_PATH") otherwise ""
+	let name = own if not own.isEmpty() else try Process.environmentVariable("RIPGREP_CONFIG_PATH") otherwise ""
+	if name.isEmpty() then return out
+	let path = try FilePath.from(name) otherwise return out
+	let text = try File.readText(path) otherwise 'unread'
+		printError("maxgrep: {name}: the configuration file cannot be read\n")
+		return out
+	end 'unread'
+	for line in text.split("\n") 'lines'
+		let argument = line.trim()
+		if not argument.isEmpty() and not argument.startsWith("#") then out.push(argument.clone())
+	end 'lines'
+	return out
+end 'configuredArguments'

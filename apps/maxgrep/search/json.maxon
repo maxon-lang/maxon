@@ -1,0 +1,135 @@
+// The records of `--json`, one to a line, with the fields and the order of ripgrep's.
+
+let nanosOfSecond = 1000000000 as Count
+
+typealias ByteArrays = Array with ByteArray
+
+// Records writes the records of one file after another.
+type Records
+	let hasNumbers as bool
+	// path is the file's name as a record holds it.
+	var path as ByteArray
+	var hasBegun = false
+
+	static function make(hasNumbers bool) returns Records
+		return Records{hasNumbers: hasNumbers, path: ByteArray.create(0)}
+	end 'make'
+
+	function begin(mutates self, shown String)
+		hasBegun = false
+		path.clear()
+		let name = shown.toByteArray()
+		pushData(path, bytes: name, first: 0, last: name.count())
+	end 'begin'
+
+	// line writes lines that were found, or that lie around them, with the matches and what is to replace each, if anything.
+	function line(mutates self, mutates out ByteArray, isMatch bool, bytes ByteArray, block Block, number Count, offset Count, matches Matches, replacements ByteArrays)
+		if not hasBegun 'begin'
+			hasBegun = true
+			pushText(out, text: "\{\"type\":\"begin\",\"data\":\{\"path\":")
+			out.append(path.clone())
+			pushText(out, text: "\}\}\n")
+		end 'begin'
+		pushText(out, text: "\{\"type\":\"{"match" if isMatch else "context"}\",\"data\":\{\"path\":")
+		out.append(path.clone())
+		pushText(out, text: ",\"lines\":")
+		pushData(out, bytes: bytes, first: block.start, last: block.stop)
+		pushText(out, text: ",\"line_number\":{"{number}" if hasNumbers else "null"},\"absolute_offset\":{offset},\"submatches\":[")
+		for (i, hit) in matches.enumerated() 'matches'
+			pushText(out, text: "\{\"match\":" if i == 0 else ",\{\"match\":")
+			pushData(out, bytes: bytes, first: hit.start, last: hit.stop)
+			if not replacements.isEmpty() 'replacement'
+				let text = try replacements.get(i) otherwise panic("Records.line: what replaces each match")
+				pushText(out, text: ",\"replacement\":")
+				pushData(out, bytes: text, first: 0, last: text.count())
+			end 'replacement'
+			pushText(out, text: ",\"start\":{length(block.start, last: hit.start)},\"end\":{length(block.start, last: hit.stop)}\}")
+		end 'matches'
+		pushText(out, text: "]\}\}\n")
+	end 'line'
+
+	// finish writes the record that ends the file, where one began it.
+	function finish(mutates out ByteArray, nul Option with Count, tally Tally)
+		if not hasBegun then return
+		let binary = match nul 'nul'
+			some(at) gives "{at}"
+			none gives "null"
+		end 'nul'
+		pushText(out, text: "\{\"type\":\"end\",\"data\":\{\"path\":")
+		out.append(path.clone())
+		pushText(out, text: ",\"binary_offset\":{binary},\"stats\":\{\"elapsed\":\{\"secs\":{tally.elapsed / nanosOfSecond},\"nanos\":{tally.elapsed mod nanosOfSecond},\"human\":\"{secondsOf(tally.elapsed)}s\"\},\"searches\":{tally.files},\"searches_with_match\":{tally.filesMatched},\"bytes_searched\":{tally.searched},\"bytes_printed\":{tally.printed},\"matched_lines\":{tally.lines},\"matches\":{tally.matches}\}\}\}\n")
+	end 'finish'
+end 'Records'
+
+// summaryOf is the record that ends a run.
+export function summaryOf(all Tally, elapsed Count) returns String
+	return "\{\"data\":\{\"elapsed_total\":{durationOf(elapsed)},\"stats\":\{\"bytes_printed\":{all.printed},\"bytes_searched\":{all.searched},\"elapsed\":{durationOf(all.elapsed)},\"matched_lines\":{all.lines},\"matches\":{all.matches},\"searches\":{all.files},\"searches_with_match\":{all.filesMatched}\}\},\"type\":\"summary\"\}\n"
+end 'summaryOf'
+
+function durationOf(nanos Count) returns String
+	return "\{\"human\":\"{secondsOf(nanos)}s\",\"nanos\":{nanos mod nanosOfSecond},\"secs\":{nanos / nanosOfSecond}\}"
+end 'durationOf'
+
+// secondsOf is a count of nanoseconds as seconds with six digits after the point.
+export function secondsOf(nanos Count) returns String
+	let micros = plus(nanos, other: 500) / 1000
+	var digits = "{micros mod 1000000}"
+	while digits.byteLength() < 6 'pad'
+		digits = "0{digits}"
+	end 'pad'
+	return "{micros / 1000000}.{digits}"
+end 'secondsOf'
+
+function pushText(mutates out ByteArray, text String)
+	out.append(text.toByteArray())
+end 'pushText'
+
+// pushData writes bytes as a string, or in base 64 where they are not UTF-8.
+function pushData(mutates out ByteArray, bytes ByteArray, first Count, last Count)
+	if not isUtf8(bytes, first: first, last: last) 'encoded'
+		var part = ByteArray.create(0)
+		pushSlice(part, bytes: bytes, first: first, last: last)
+		pushText(out, text: "\{\"bytes\":\"{Base64.encode(part)}\"\}")
+		return
+	end 'encoded'
+	pushText(out, text: "\{\"text\":\"")
+	var run = first
+	var at = first
+	while at < last 'bytes'
+		let byte = try bytes.get(at) otherwise panic("pushData: a place in the bytes")
+		if byte < 0x20 or byte == 0x22 or byte == 0x5C 'escaped'
+			pushSlice(out, bytes: bytes, first: run, last: at)
+			pushEscaped(out, byte: byte)
+			run = after(at)
+		end 'escaped'
+		at = after(at)
+	end 'bytes'
+	pushSlice(out, bytes: bytes, first: run, last: last)
+	pushText(out, text: "\"\}")
+end 'pushData'
+
+function pushEscaped(mutates out ByteArray, byte Byte)
+	let letter = 0x62 as Byte if byte == 0x08 else 0x74 as Byte if byte == 0x09 else 0x6E as Byte if byte == 0x0A else 0x66 as Byte if byte == 0x0C else 0x72 as Byte if byte == 0x0D else byte
+	out.push(0x5C)
+	if letter >= 0x20 'letter'
+		out.push(letter)
+		return
+	end 'letter'
+	pushText(out, text: "u00{"1" if letter >= 0x10 else "0"}")
+	let low = letter and 15
+	out.push(0x30 + low if low < 10 else 0x57 + low)
+end 'pushEscaped'
+
+function isUtf8(bytes ByteArray, first Count, last Count) returns bool
+	var at = first
+	while at < last 'characters'
+		if (try bytes.get(at) otherwise 0) < 0x80 'ascii'
+			at = after(at)
+			continue 'characters'
+		end 'ascii'
+		let (_, length) = regex.decoded(bytes, at: at)
+		if length == 0 then return false
+		at = plus(at, other: length as Count)
+	end 'characters'
+	return at == last
+end 'isUtf8'

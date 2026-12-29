@@ -1,0 +1,139 @@
+// The colours of the parts of a line, as `--colors` sets them.
+
+// Style is the colours and the weight of one part.
+type Style
+	var foreground = ""
+	var background = ""
+	var isBold = false
+	var isIntense = false
+	var isUnderlined = false
+	var isItalic = false
+
+	static function plain() returns Style
+		return Style{}
+	end 'plain'
+
+	function isPlain() returns bool
+		return foreground.isEmpty() and background.isEmpty() and not isBold and not isUnderlined and not isItalic
+	end 'isPlain'
+
+	// sequence is the escapes that begin the style, after the one that ends any other.
+	function sequence() returns String
+		var out = "\u001B[0m"
+		if isBold then out = "{out}\u001B[1m"
+		if isItalic then out = "{out}\u001B[3m"
+		if isUnderlined then out = "{out}\u001B[4m"
+		if not foreground.isEmpty() then out = "{out}{colorSequence(foreground, ground: 3, isIntense: isIntense)}"
+		if not background.isEmpty() then out = "{out}{colorSequence(background, ground: 4, isIntense: isIntense)}"
+		return out
+	end 'sequence'
+end 'Style'
+
+let colorNames = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+
+// colorSequence is the escape of a colour that is named, a number, or three of red, green and blue.
+function colorSequence(color String, ground Count, isIntense bool) returns String
+	for (i, name) in colorNames.enumerated() 'names'
+		if name != color then continue 'names'
+		if not isIntense then return "\u001B[{ground}{i}m"
+		return "\u001B[{ground}8;5;{8 as Count + (i mod 8)}m"
+	end 'names'
+	if color.contains(";") then return "\u001B[{ground}8;2;{color}m"
+	return "\u001B[{ground}8;5;{color}m"
+end 'colorSequence'
+
+type ColorSpecs
+	var path = Style.plain()
+	var line = Style.plain()
+	var column = Style.plain()
+	var matched = Style.plain()
+	var highlight = Style.plain()
+
+	static function standard() returns ColorSpecs
+		var out = ColorSpecs{}
+		out.path.foreground = "magenta"
+		#if os(Windows)
+			out.path.foreground = "cyan"
+		#endif
+		out.line.foreground = "green"
+		out.matched.foreground = "red"
+		out.matched.isBold = true
+		return out
+	end 'standard'
+
+	function colors() returns Colors
+		var out = Colors.standard()
+		out.path = path.sequence()
+		out.line = line.sequence()
+		out.column = column.sequence()
+		// A match with no style is written with no escapes, as a highlighted line is.
+		out.matched = matched.sequence() if not matched.isPlain() else ""
+		out.highlight = highlight.sequence() if not highlight.isPlain() else ""
+		return out
+	end 'colors'
+
+	// set reads a specification, as match:fg:red, match:style:bold or match:none.
+	function set(mutates self, spec String) throws UsageError
+		let parts = spec.split(":")
+		let part = (try parts.get(0) otherwise "").toLower()
+		if part == "path" 'path'
+			path = try changed(path, spec: spec, parts: parts)
+		end 'path' else if part == "line" 'line'
+			line = try changed(line, spec: spec, parts: parts)
+		end 'line' else if part == "column" 'column'
+			column = try changed(column, spec: spec, parts: parts)
+		end 'column' else if part == "match" 'match'
+			matched = try changed(matched, spec: spec, parts: parts)
+		end 'match' else if part == "highlight" 'highlight'
+			highlight = try changed(highlight, spec: spec, parts: parts)
+		end 'highlight' else 'unknown'
+			throw UsageError.wrong("error parsing flag --colors: unrecognized output type '{part}'. Choose from: path, line, column, match, highlight.")
+		end 'unknown'
+	end 'set'
+end 'ColorSpecs'
+
+// changed is the style with what the parts after the first set.
+function changed(style Style, spec String, parts StringArray) returns Style throws UsageError
+	let attribute = (try parts.get(1) otherwise "").toLower()
+	if attribute == "none" and parts.count() == 2 then return Style.plain()
+	if parts.count() != 3 then throw UsageError.wrong("error parsing flag --colors: invalid color spec format: '{spec}'. Valid format is '(path|line|column|match|highlight):(fg|bg|style):(value)'.")
+	let value = parts.get(2).toLower()
+	var out = style.clone()
+	if attribute == "fg" 'foreground'
+		out.foreground = try colorOf(value)
+	end 'foreground' else if attribute == "bg" 'background'
+		out.background = try colorOf(value)
+	end 'background' else if attribute == "style" 'style'
+		let isOn = not value.startsWith("no")
+		let name = value.clone() if isOn else value.sliceBytes(2, endPos: value.byteLength()).clone()
+		if name == "bold" 'bold'
+			out.isBold = isOn
+		end 'bold' else if name == "intense" 'intense'
+			out.isIntense = isOn
+		end 'intense' else if name == "underline" 'underline'
+			out.isUnderlined = isOn
+		end 'underline' else if name == "italic" 'italic'
+			out.isItalic = isOn
+		end 'italic' else 'unknown'
+			throw UsageError.wrong("error parsing flag --colors: unrecognized style attribute '{value}'. Choose from: nobold, bold, nointense, intense, nounderline, underline, noitalic, italic.")
+		end 'unknown'
+	end 'style' else 'other'
+		throw UsageError.wrong("error parsing flag --colors: unrecognized spec type '{attribute}'. Choose from: fg, bg, style, none.")
+	end 'other'
+	return out
+end 'changed'
+
+// colorOf is the colour's name, or its number or numbers as an escape spells them.
+function colorOf(value String) returns String throws UsageError
+	if colorNames.contains(value) then return value.clone()
+	let numbers = value.split(",")
+	var out = ""
+	for number in numbers 'numbers'
+		let isHex = number.startsWith("0x")
+		let digits = number.sliceBytes(2, endPos: number.byteLength()).clone() if isHex else number.clone()
+		let count = try Count.fromDigits(digits, base: 16 if isHex else 10) otherwise throw UsageError.wrong("error parsing flag --colors: unrecognized color name '{value}'. Choose from: black, blue, green, red, cyan, magenta, yellow, white")
+		if count > 255 or (numbers.count() != 1 and numbers.count() != 3) then throw UsageError.wrong("error parsing flag --colors: unrecognized 24-bit RGB color code '{value}', should be '[0-255],[0-255],[0-255]' (or a hex triple), e.g. '0x33,0x66,0xFF'")
+		out = "{count}" if out.isEmpty() else "{out};{count}"
+	end 'numbers'
+	return out
+end 'colorOf'

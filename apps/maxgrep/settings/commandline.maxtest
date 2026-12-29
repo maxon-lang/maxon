@@ -1,0 +1,54 @@
+// The command line, read as ripgrep reads it.
+
+function chosenBy(args StringArray, configured StringArray = StringArray.create(0)) returns Settings
+	let asked = try readCommand(args, configured: configured, output: Output.make(false, wantsColor: false, readsStdin: false, workers: 4)) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	return match asked 'asked'
+		run(chosen) gives chosen.clone()
+		help panic("the help")
+		version panic("the version")
+	end 'asked'
+end 'chosenBy'
+
+test 'short flags run together and take their value from the rest or from the next'
+	let chosen = chosenBy(["-inA3", "-m", "2", "ab", "src"])
+	Expect.isTrue(chosen.lineNumbers)
+	Expect.equal(chosen.after, expected: 3)
+	Expect.equal(chosen.paths.get(0), expected: "src")
+	Expect.isTrue(chosen.mostMatches.reached(2))
+	Expect.isFalse(chosen.mostMatches.reached(1))
+end 'short flags run together and take their value from the rest or from the next'
+
+test 'the last of two flags that differ holds, and the command line after the configuration'
+	Expect.isFalse(chosenBy(["-n", "-N", "ab"]).lineNumbers)
+	Expect.isTrue(chosenBy(["-N", "-n", "ab"]).lineNumbers)
+	Expect.isFalse(chosenBy(["-N", "ab"], configured: ["-n"]).lineNumbers)
+	Expect.equal(chosenBy(["-C1", "-A4", "ab"]).before, expected: 1)
+	Expect.equal(chosenBy(["-A4", "-C1", "ab"]).after, expected: 4)
+end 'the last of two flags that differ holds, and the command line after the configuration'
+
+test 'a flag that there is not is refused'
+	_ = try readCommand(["--no-such-flag", "ab"], configured: StringArray.create(0), output: Output.make(false, wantsColor: false, readsStdin: false, workers: 1)) otherwise (error) 'refused'
+		Expect.contains(error.text(), needle: "--no-such-flag")
+		return
+	end 'refused'
+	Expect.fail("the flag is taken")
+end 'a flag that there is not is refused'
+
+function formatProblem(format String) returns String
+	let taken = try linkFormatOf(format) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return "" if not taken.isEmpty() else "no links"
+end 'formatProblem'
+
+test 'the format of a link has a scheme and a path, and a column only beside a line'
+	Expect.isEmpty(formatProblem("x://\{path\}:\{line\}:\{column\}"))
+	Expect.isEmpty(formatProblem("vscode"))
+	Expect.contains(formatProblem("\{path\}"), needle: "must start with a valid URL scheme")
+	Expect.contains(formatProblem("x://\{line\}"), needle: "variable is required")
+	Expect.contains(formatProblem("x://\{path\}:\{column\}"), needle: "but no \{line\} variable")
+	Expect.contains(formatProblem("x://\{nope\}"), needle: "'nope'")
+	Expect.contains(formatProblem("nonsense"), needle: "valid alias")
+end 'the format of a link has a scheme and a path, and a column only beside a line'

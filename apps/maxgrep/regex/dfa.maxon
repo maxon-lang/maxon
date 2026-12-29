@@ -1,0 +1,393 @@
+// The lazy deterministic automaton of a program: each state is a list of the program's states in the order of their preference, made
+// when a search first reaches it and kept in a table with a row of transitions for each.
+
+// Move is a transition: the row of the state it leads to, with its flags in the high bits.
+typealias Move = int(0 to u32.max)
+
+typealias Moves = Array with Move
+
+typealias ClassCount = int(1 to 257)
+
+// rowMask is the part of a move that is the row. A move with no flag needs no look at anything but the next byte.
+let rowMask = 0x0FFFFFFF as Count
+
+// matchedFlag is on a move from a state where a match ends before the byte that is read.
+let matchedFlag = 0x10000000 as Count
+
+// deadFlag is on a move after which no match can come.
+let deadFlag = 0x20000000 as Count
+
+// quitFlag is on a move by a byte that the automaton cannot judge: a part of a character beyond ASCII beside a Unicode word boundary.
+let quitFlag = 0x40000000 as Count
+
+// unknownFlag is on a move not made yet.
+let unknownFlag = 0x80000000 as Count
+
+// mostMoves bounds the table, which is emptied and made anew when it is full.
+let mostMoves = 2097152 as Count
+
+// startPlaces is how many starts there are: two for each case of Beside.
+let startPlaces = 12 as Count
+
+// Beside is what lies on one side of a place, as far as an assertion asks.
+enum Beside
+	edge
+	lineFeed
+	carriageReturn
+	word
+	other
+	beyondAscii
+end 'Beside'
+
+function besideOf(byte Byte) returns Beside
+	if byte == 0x0A then return Beside.lineFeed
+	if byte == 0x0D then return Beside.carriageReturn
+	if byte >= 0x80 then return Beside.beyondAscii
+	return Beside.word if isAsciiWord(byte as Count) else Beside.other
+end 'besideOf'
+
+// Row is what a state of the table is made of.
+type Row
+	var states as Counts
+	var behind as Beside
+
+	static function make(consumes states Counts, behind Beside) returns Row
+		return Row{states: states, behind: behind}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+typealias RowIndex = Map with (String, Count)
+
+typealias ByteClasses = Array with ByteClass
+
+typealias ByteClass = int(0 to 256)
+
+// End is where a search came to: the end of a match, none, or a byte that the automaton cannot judge.
+export union End
+	matched(at Count)
+	none
+	unsure(at Count)
+end 'End'
+
+// Until is which end of the matches from one start a search looks for.
+enum Until
+	// earliest is the first place where any match ends.
+	earliest
+	// preferred is the end of the match that the pattern prefers.
+	preferred
+	// longest is the furthest end of any match.
+	longest
+end 'Until'
+
+type Dfa
+	var program as frozen with Program
+	var backwards as bool
+	// keepsAll is whether a state keeps the program's states that a found match is preferred to, which a search for the longest needs.
+	var keepsAll as bool
+	var classes as ByteClasses
+	// samples is a byte of each class.
+	var samples as ByteArray
+	var stride as Count
+	var moves = Moves.create(0)
+	var rows = Rows.create(0)
+	var index = RowIndex.create()
+	// starts is the row of each start, by what lies behind it and whether a match may start further on.
+	var starts = Moves.create(0)
+	// seen marks the states that a closure has reached, by the number of the closure.
+	var seen as Counts
+	var closure = 0 as Count
+	var stack = Counts.create(0)
+
+	static function make(consumes program frozen with Program, backwards bool, keepsAll bool) returns Dfa
+		var samples = ByteArray.create(0)
+		let classes = classesOf(program, samples: samples)
+		let width = samples.count() + 1
+		var stride = 1 as Count
+		while stride < width and stride < 512 'stride'
+			stride = stride * 2
+		end 'stride'
+		let count = program.states.count()
+		return Dfa{program: program, backwards: backwards, keepsAll: keepsAll, classes: classes, samples: samples, stride: stride, seen: Counts.create(count)}
+	end 'make'
+
+	function reset(mutates self)
+		moves.clear()
+		rows.clear()
+		index = RowIndex.create()
+		starts.clear()
+	end 'reset'
+
+	// rowOf is the row of the state, a new one where the table has none.
+	function rowOf(mutates self, consumes states Counts, behind Beside) returns Count
+		var key = "{behind.ordinal}"
+		for state in states 'states'
+			key = "{key} {state}"
+		end 'states'
+		if let row = try index.get(key) 'kept'
+			return row
+		end 'kept'
+		let row = moves.count()
+		for _ in 0 upto stride 'moves'
+			moves.push(unknownFlag as Move)
+		end 'moves'
+		rows.push(Row.make(states, behind: behind))
+		index.upsert(key, value: row)
+		return row
+	end 'rowOf'
+
+	// reached adds to out the states that the state stands for where what lies on each side of the place is known, in the order of
+	// their preference, and is whether a found match ends the list.
+	function reached(mutates self, mutates out Counts, from Count, behind Beside, ahead Beside, mutates isMatch bool) returns bool
+		stack.clear()
+		stack.push(from)
+		while not stack.isEmpty() 'states'
+			let state = stack.pop()
+			if (try seen.get(state) otherwise 0) == closure then continue 'states'
+			try seen.set(state, value: closure) otherwise panic("Dfa.reached: a state of the program")
+			match program.state(state) 'state'
+				arcs(_) then out.push(state)
+				split(targets) then pushBackwards(stack, targets: targets)
+				save(_, next) then stack.push(next)
+				look(look, _, next) then pushWhere(stack, next: next, holds: holds(look, behind: ahead if backwards else behind, ahead: behind if backwards else ahead))
+				special(_, _) then panic("Dfa.reached: a state that the automaton has")
+				found then isMatch = true
+			end 'state'
+			if isMatch and not keepsAll then return true
+		end 'states'
+		return false
+	end 'reached'
+
+	function rowAt(row Count) returns Row
+		let at = try row / stride otherwise panic("Dfa.rowAt: a stride of one or more")
+		return try rows.get(at).clone() otherwise panic("Dfa.rowAt: a row of the table")
+	end 'rowAt'
+
+	// made is the move from the row by the class, which it adds to the table.
+	function made(mutates self, row Count, class Count) returns Count
+		let from = self.rowAt(row)
+		let atEdge = class == samples.count()
+		let byte = try samples.get(class) otherwise 0
+		let ahead = Beside.edge if atEdge else besideOf(byte)
+		if program.asksUnicodeWords and (ahead == Beside.beyondAscii or from.behind == Beside.beyondAscii) then return self.kept(row, class: class, move: quitFlag)
+		closure = try closure + 1 otherwise panic("Dfa.made: a count of closures")
+		var here = Counts.create(0)
+		var isMatch = false
+		for state in from.states 'closure'
+			if self.reached(here, from: state, behind: from.behind, ahead: ahead, isMatch: isMatch) then break 'closure'
+		end 'closure'
+		let flags = matchedFlag if isMatch else 0 as Count
+		if atEdge then return self.kept(row, class: class, move: flags or deadFlag)
+		var next = Counts.create(0)
+		closure = try closure + 1 otherwise panic("Dfa.made: a count of closures")
+		for state in here 'step'
+			let target = arcTarget(program.state(state), byte: byte)
+			if target == noTarget then continue 'step'
+			if (try seen.get(target) otherwise 0) == closure then continue 'step'
+			try seen.set(target, value: closure) otherwise panic("Dfa.made: a state of the program")
+			next.push(target)
+		end 'step'
+		if next.isEmpty() then return self.kept(row, class: class, move: flags or deadFlag)
+		let behind = ahead if program.hasLooks else Beside.other
+		let into = self.rowOf(next, behind: behind)
+		return self.kept(row, class: class, move: flags or into)
+	end 'made'
+
+	function kept(mutates self, row Count, class Count, move Count) returns Count
+		let at = try row + class otherwise panic("Dfa.kept: a place in the table")
+		try moves.set(at, value: try move as Move otherwise panic("Dfa.kept: a move")) otherwise panic("Dfa.kept: a place in the table")
+		return move
+	end 'kept'
+
+	// startRow is the row where a search starts, with what lies behind it.
+	function startRow(mutates self, anywhere bool, behind Beside) returns Count
+		if moves.count() >= mostMoves then self.reset()
+		let beside = behind if program.hasLooks else Beside.other
+		let place = try (beside.ordinal as Count) * 2 + (1 if anywhere else 0) otherwise panic("Dfa.startRow: a start for each side")
+		if starts.isEmpty() then starts = Moves.filled(startPlaces, value: unknownFlag as Move)
+		let known = (try starts.get(place) otherwise panic("Dfa.startRow: a start for each side")) as Count
+		if known != unknownFlag then return known
+		let row = self.rowOf(Counts from [program.anywhere if anywhere else program.start], behind: beside)
+		try starts.set(place, value: try row as Move otherwise panic("Dfa.startRow: a row of the table")) otherwise panic("Dfa.startRow: a start for each side")
+		return row
+	end 'startRow'
+
+	// forward is the end of a match that starts at from, or at or after it where anywhere, in the bytes before to. The bytes beside the range
+	// are what the assertions see.
+	function forward(mutates self, bytes ByteArray, from Count, to Count, anywhere bool, until Until) returns End
+		let behind = besideOf(try bytes.get(from - 1) otherwise 0) if from > 0 else Beside.edge
+		var row = self.startRow(anywhere, behind: behind)
+		var last = End.none
+		var at = from
+		while at < to and at < bytes.count() 'bytes'
+			let class = (try classes.get(bytes.get(at) as Count) otherwise panic("Dfa.forward: a class for each byte")) as Count
+			var move = (try moves.get(try row + class otherwise 0) otherwise panic("Dfa.forward: a move of the table")) as Count
+			if move > rowMask 'flagged'
+				if move == unknownFlag 'new'
+					if moves.count() >= mostMoves then row = self.moved(row)
+					move = self.made(row, class: class)
+				end 'new'
+				if move == quitFlag then return End.unsure(at)
+				if (move and matchedFlag) != 0 'matched'
+					if until == Until.earliest then return End.matched(at)
+					last = End.matched(at)
+				end 'matched'
+				if (move and deadFlag) != 0 then return last
+			end 'flagged'
+			row = move and rowMask
+			at = at + 1
+		end 'bytes'
+		let ahead = Beside.edge if to >= bytes.count() else besideOf(bytes.get(to))
+		return self.finished(row, ahead: ahead, at: to, last: last)
+	end 'forward'
+
+	// backward is the furthest start of a match that ends at to, no further back than from.
+	function backward(mutates self, bytes ByteArray, from Count, to Count) returns End
+		let behind = Beside.edge if to >= bytes.count() else besideOf(bytes.get(to))
+		var row = self.startRow(false, behind: behind)
+		var last = End.none
+		var at = to
+		while at > from 'bytes'
+			let byte = try bytes.get(at - 1) otherwise panic("Dfa.backward: a byte of the range")
+			let class = (try classes.get(byte as Count) otherwise panic("Dfa.backward: a class for each byte")) as Count
+			var move = (try moves.get(try row + class otherwise 0) otherwise panic("Dfa.backward: a move of the table")) as Count
+			if move > rowMask 'flagged'
+				if move == unknownFlag 'new'
+					if moves.count() >= mostMoves then row = self.moved(row)
+					move = self.made(row, class: class)
+				end 'new'
+				if move == quitFlag then return End.unsure(at)
+				if (move and matchedFlag) != 0 then last = End.matched(at)
+				if (move and deadFlag) != 0 then return last
+			end 'flagged'
+			row = move and rowMask
+			at = at - 1
+		end 'bytes'
+		let ahead = Beside.edge if from == 0 else besideOf(try bytes.get(from - 1) otherwise 0)
+		return self.finished(row, ahead: ahead, at: from, last: last)
+	end 'backward'
+
+	// moved is the row's place in a table made anew, which holds it alone.
+	function moved(mutates self, row Count) returns Count
+		let from = self.rowAt(row)
+		self.reset()
+		return self.rowOf(from.states, behind: from.behind)
+	end 'moved'
+
+	// finished is the end of a search that read its last byte: a match that ends there, or the last before it.
+	function finished(mutates self, row Count, ahead Beside, at Count, consumes last End) returns End
+		let class = self.classBeside(ahead)
+		var move = (try moves.get(try row + class otherwise 0) otherwise panic("Dfa.finished: a move of the table")) as Count
+		if move == unknownFlag then move = self.made(row, class: class)
+		if move == quitFlag then return End.unsure(at)
+		return End.matched(at) if (move and matchedFlag) != 0 else last
+	end 'finished'
+
+	// classBeside is a class of bytes that an assertion takes for what lies there.
+	function classBeside(beside Beside) returns Count
+		return match beside 'beside'
+			edge gives samples.count()
+			lineFeed gives classOfByte(0x0A)
+			carriageReturn gives classOfByte(0x0D)
+			word gives classOfByte(0x61)
+			other gives classOfByte(0x20)
+			beyondAscii gives classOfByte(0x80)
+		end 'beside'
+	end 'classBeside'
+
+	function classOfByte(byte Count) returns Count
+		return try classes.get(byte) as Count otherwise panic("Dfa.classOfByte: a class for each byte")
+	end 'classOfByte'
+end 'Dfa'
+
+// noTarget is where a state's arcs lead by a byte that none has.
+let noTarget = u64.max as Count
+
+function arcTarget(state State, byte Byte) returns Count
+	match state 'state'
+		arcs(arcs) then return targetIn(arcs, byte: byte)
+		default panic("arcTarget: a state of arcs")
+	end 'state'
+	return noTarget
+end 'arcTarget'
+
+function targetIn(arcs Arcs, byte Byte) returns Count
+	for arc in arcs 'arcs'
+		if byte < arc.low then break 'arcs'
+		if byte <= arc.high then return arc.next
+	end 'arcs'
+	return noTarget
+end 'targetIn'
+
+function pushBackwards(mutates stack Counts, targets Counts)
+	var i = targets.count()
+	while i > 0 'targets'
+		i = i - 1
+		stack.push(try targets.get(i) otherwise panic("pushBackwards: a target"))
+	end 'targets'
+end 'pushBackwards'
+
+function pushWhere(mutates stack Counts, next Count, holds bool)
+	if holds then stack.push(next)
+end 'pushWhere'
+
+// holds is whether an assertion holds between what lies on the two sides of a place, words being those of ASCII.
+function holds(look Look, behind Beside, ahead Beside) returns bool
+	let before = behind == Beside.word
+	let after = ahead == Beside.word
+	return match look 'look'
+		textStart gives behind == Beside.edge
+		textEnd gives ahead == Beside.edge
+		textEndOrLine gives ahead == Beside.edge
+		lineStart gives behind == Beside.edge or behind == Beside.lineFeed
+		lineEnd gives ahead == Beside.edge or ahead == Beside.lineFeed
+		lineStartCrlf gives behind == Beside.edge or behind == Beside.lineFeed or (behind == Beside.carriageReturn and ahead != Beside.lineFeed)
+		lineEndCrlf gives ahead == Beside.edge or ahead == Beside.carriageReturn or (ahead == Beside.lineFeed and behind != Beside.carriageReturn)
+		wordBoundary gives before != after
+		notWordBoundary gives before == after
+		wordStart gives not before and after
+		wordEnd gives before and not after
+		wordStartHalf gives not before
+		wordEndHalf gives not after
+	end 'look'
+end 'holds'
+
+// classesOf is the class of each byte, those that no state of the program tells apart in one, with a byte of each class in samples.
+function classesOf(program Program, mutates samples ByteArray) returns ByteClasses
+	var starts = Flags256.create(257)
+	for state in program.states 'states'
+		match state 'state'
+			arcs(arcs) then markArcs(starts, arcs: arcs)
+			split(_) then continue 'states'
+			look(_, _, _) then continue 'states'
+			save(_, _) then continue 'states'
+			special(_, _) then continue 'states'
+			found then continue 'states'
+		end 'state'
+	end 'states'
+	if program.hasLooks 'looks'
+		for edge in [0x0A as Count, 0x0B, 0x0D, 0x0E, 0x30, 0x3A, 0x41, 0x5B, 0x5F, 0x60, 0x61, 0x7B, 0x80] 'edges'
+			mark(starts, at: edge)
+		end 'edges'
+	end 'looks'
+	var out = ByteClasses.create(0)
+	for byte in 0 upto 256 'bytes'
+		if byte == 0 or (try starts.get(byte) otherwise false) then samples.push(byteOf(byte as Count))
+		out.push(try (samples.count() - 1) as ByteClass otherwise panic("classesOf: a class"))
+	end 'bytes'
+	return out
+end 'classesOf'
+
+typealias Flags256 = Array with bool
+
+function markArcs(mutates starts Flags256, arcs Arcs)
+	for arc in arcs 'arcs'
+		mark(starts, at: arc.low as Count)
+		mark(starts, at: arc.high as Count + 1)
+	end 'arcs'
+end 'markArcs'
+
+function mark(mutates starts Flags256, at Count)
+	try starts.set(at, value: true) otherwise panic("mark: a byte, or the one past the last")
+end 'mark'

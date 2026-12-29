@@ -1,0 +1,107 @@
+// The bit streams of a Zstandard block (RFC 8878), one read from its start and one from its end.
+
+// padding is how many bytes follow a block's own in the array that holds it, so that a whole word is read at any of its bytes.
+let padding = 8 as Count
+
+// malformed is the error of a file that breaks the format.
+function malformed(reason String) returns StreamError
+	return StreamError.compressed(CompressionError.malformed("zstd: {reason}"))
+end 'malformed'
+
+typealias BitCount = int(0 to 56)
+
+// lowBits is the lowest bits of a word.
+function lowBits(word Word64, count BitCount) returns Word64
+	return word and ((1 as Word64) shl count) - 1
+end 'lowBits'
+
+function wordAt(bytes ByteArray, at Count) returns Word64
+	return try bytes.readWord64(at) otherwise 0
+end 'wordAt'
+
+// ForwardBits reads the description of a table, the lowest bit of a byte first.
+type ForwardBits
+	// place counts bits from the array's start.
+	var place as Count
+
+	static function at(byte Count) returns ForwardBits
+		return ForwardBits{place: try byte * 8 otherwise panic("ForwardBits.at: a byte of a block")}
+	end 'at'
+
+	function peek(bytes ByteArray, count BitCount) returns Count
+		return lowBits(wordAt(bytes, at: place / 8) shr ((place mod 8) as BitCount), count: count) as Count
+	end 'peek'
+
+	function pass(mutates self, count BitCount)
+		place = plus(place, other: count as Count)
+	end 'pass'
+
+	// byte is the first whole byte that was not read from.
+	function byte() returns Count
+		return plus(place, other: 7) / 8
+	end 'byte'
+end 'ForwardBits'
+
+// BitPlace is a place in a stream that is read backwards. One before the stream's start reads as zeros.
+typealias BitPlace = int(-65536 to 4194304)
+
+let firstPlace = -65536 as BitPlace
+
+// BackwardBits reads a stream from its last bit to its first.
+type BackwardBits
+	var first as Count
+	var place as BitPlace
+
+	// over is the stream of the bytes from first up to last, whose last byte ends in a bit that marks its end.
+	static function over(bytes ByteArray, first Count, last Count) returns BackwardBits throws StreamError
+		if last <= first then throw malformed("an empty stream of bits")
+		let mark = try bytes.get(last - 1) otherwise 0
+		if mark == 0 then throw malformed("a stream of bits with no end")
+		let place = try ((last - 1 - first) * 8 + highBit(mark as Count)) as BitPlace otherwise throw malformed("a stream of bits past the length of a block")
+		return BackwardBits{first: first, place: place}
+	end 'over'
+
+	function read(mutates self, bytes ByteArray, count BitCount) returns Count
+		place = try (place - count as BitPlace) as BitPlace otherwise firstPlace
+		return self.at(bytes, count: count)
+	end 'read'
+
+	// peek is the bits that a read would give.
+	function peek(bytes ByteArray, count BitCount) returns Count
+		var ahead = self.clone()
+		return ahead.read(bytes, count: count)
+	end 'peek'
+
+	function at(bytes ByteArray, count BitCount) returns Count
+		if place >= 0 'inside'
+			let from = place as Count
+			return lowBits(wordAt(bytes, at: plus(first, other: from / 8)) shr ((from mod 8) as BitCount), count: count) as Count
+		end 'inside'
+		let missing = 0 - place
+		if missing > 56 then return 0
+		let shift = missing as BitCount
+		if shift >= count then return 0
+		let held = (count - shift) as BitCount
+		return (lowBits(wordAt(bytes, at: first), count: held) shl shift) as Count
+	end 'at'
+end 'BackwardBits'
+
+// highBit is the place of the highest bit that is set, 0 for none.
+function highBit(value Count) returns Count
+	var bit = 0 as Count
+	var rest = value shr 1
+	while rest > 0 'bits'
+		bit = plus(bit, other: 1)
+		rest = rest shr 1
+	end 'bits'
+	return bit
+end 'highBit'
+
+// power is two to a power.
+function power(exponent Count) returns Count
+	return try (1 as Count) shl exponent otherwise panic("power: a number of a block or of a frame")
+end 'power'
+
+function plus(count Count, other Count) returns Count
+	return try count + other otherwise panic("plus: a count of bytes or of bits")
+end 'plus'

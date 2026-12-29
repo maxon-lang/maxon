@@ -1,0 +1,236 @@
+// A compressed block of a Zstandard frame: its literals, and the sequences that put them and what came before together.
+
+// The tables that a block takes when it brings none, and what the codes of lengths stand for: a base and how many bits are added to it.
+let literalShares = [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1] as Probabilities
+
+let matchShares = [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1] as Probabilities
+
+let offsetShares = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1] as Probabilities
+
+let literalBases = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536] as Counts
+
+let literalBits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as Counts
+
+let matchBases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539] as Counts
+
+let matchBits = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] as Counts
+
+// mostOffsetCode is the largest code of an offset, which has as many bits.
+let mostOffsetCode = 31 as Count
+
+type BlockDecoder
+	var codes as CodeTable
+	var literalStates as StateTable
+	var matchStates as StateTable
+	var offsetStates as StateTable
+	// The offsets of the last three matches that differ, the last first.
+	var last = 1 as Count
+	var second = 4 as Count
+	var third = 8 as Count
+	var literals as ByteArray
+
+	static function make() returns BlockDecoder
+		return BlockDecoder{codes: CodeTable.empty(), literalStates: StateTable.empty(), matchStates: StateTable.empty(), offsetStates: StateTable.empty(), literals: ByteArray.create(0)}
+	end 'make'
+
+	// begin forgets the frame before.
+	function begin(mutates self)
+		codes = CodeTable.empty()
+		literalStates = StateTable.empty()
+		matchStates = StateTable.empty()
+		offsetStates = StateTable.empty()
+		last = 1
+		second = 4
+		third = 8
+	end 'begin'
+
+	// decode writes the content of the block to the window from a place on, which has room for the longest, and gives where it ends.
+	function decode(mutates self, bytes ByteArray, size Count, mutates window ByteArray, from Count, reach Count) returns Count throws StreamError
+		let at = try self.readLiterals(bytes, size: size)
+		return try self.runSequences(bytes, at: at, size: size, window: window, from: from, reach: reach)
+	end 'decode'
+
+	// readLiterals reads the block's literals, and gives the byte after them.
+	function readLiterals(mutates self, bytes ByteArray, size Count) returns Count throws StreamError
+		literals.clear()
+		if size == 0 then throw malformed("an empty block")
+		let head = wordAt(bytes, at: 0) as Count
+		let kind = head and 3
+		let form = (head shr 2) and 3
+		if kind < 2 'plain'
+			let headBytes = 2 as Count if form == 1 else 3 as Count if form == 3 else 1 as Count
+			let count = (head shr 4) and 0xFFF if form == 1 else (head shr 4) and 0xFFFFF if form == 3 else (head shr 3) and 31
+			if count > mostBlock then throw malformed("literals past a block's length")
+			let stop = plus(headBytes, other: 1 if kind == 1 else count)
+			if stop > size then throw malformed("literals past their block")
+			if kind == 1 'repeated'
+				literals = ByteArray.filled(count, value: try bytes.get(headBytes) otherwise 0)
+			end 'repeated' else 'raw'
+				appendPart(literals, bytes: bytes, first: headBytes, last: stop)
+			end 'raw'
+			return stop
+		end 'plain'
+		let width = 14 as Count if form == 2 else 18 as Count if form == 3 else 10 as Count
+		let mask = ((1 as Count) shl width) - 1
+		let count = (head shr 4) and mask
+		let packed = (head shr plus(4, other: width)) and mask
+		let headBytes = 4 as Count if form == 2 else 5 as Count if form == 3 else 3 as Count
+		let stop = plus(headBytes, other: packed)
+		if stop > size or count > mostBlock then throw malformed("literals past their block")
+		var at = headBytes
+		if kind == 2 'described'
+			let (table, after) = try describedCodes(bytes, at: at, last: stop)
+			codes = table.clone()
+			at = after
+		end 'described'
+		if codes.entries.isEmpty() then throw malformed("literals with no table")
+		if form == 0 'one'
+			try self.readStream(bytes, first: at, stop: stop, count: count)
+			return stop
+		end 'one'
+		let first = plus(at, other: 6)
+		if first > stop then throw malformed("literals past their block")
+		let sizes = wordAt(bytes, at: at) as Count
+		let share = plus(count, other: 3) / 4
+		var from = first
+		for i in 0 upto 3 'streams'
+			let next = plus(from, other: (sizes shr ((i * 16) as BitCount)) and 0xFFFF)
+			if next > stop then throw malformed("literals past their block")
+			try self.readStream(bytes, first: from, stop: next, count: share)
+			from = next
+		end 'streams'
+		try self.readStream(bytes, first: from, stop: stop, count: try count - share * 3 otherwise throw malformed("too few literals for four streams"))
+		return stop
+	end 'readLiterals'
+
+	// readStream adds so many literals from one stream of codes, which they use up.
+	function readStream(mutates self, bytes ByteArray, first Count, stop Count, count Count) throws StreamError
+		var bits = try BackwardBits.over(bytes, first: first, last: stop)
+		let width = codes.width
+		for _ in 0 upto count 'codes'
+			let entry = try codes.entries.get(bits.peek(bytes, count: width)) otherwise throw malformed("a code past its table")
+			literals.push((entry and symbolMask) as Byte)
+			bits.place = try (bits.place - ((entry shr bitsShift) and 31) as BitPlace) as BitPlace otherwise throw malformed("literals past their stream")
+		end 'codes'
+		if bits.place != 0 then throw malformed("literals that do not use up their stream")
+	end 'readStream'
+
+	function runSequences(mutates self, bytes ByteArray, at Count, size Count, mutates window ByteArray, from Count, reach Count) returns Count throws StreamError
+		if at >= size then throw malformed("a block with no sequences")
+		let head = wordAt(bytes, at: at) as Count
+		let first = head and 0xFF
+		let count = first if first < 128 else ((first - 128) shl 8) + ((head shr 8) and 0xFF) if first < 255 else ((head shr 8) and 0xFFFF) + 0x7F00
+		var next = plus(at, other: 1 if first < 128 else 2 if first < 255 else 3)
+		literals.appendWord64(0)
+		let held = try literals.count() - 8 otherwise 0
+		if count == 0 'none'
+			if next != size then throw malformed("bytes after a block's end")
+			copyBytes(window, to: from, bytes: literals, first: 0, count: held)
+			return plus(from, other: held)
+		end 'none'
+		let modes = (try bytes.get(next) otherwise 0) as Count
+		if next >= size or (modes and 3) != 0 then throw malformed("the modes of a block's tables")
+		next = plus(next, other: 1)
+		next = try setStates(literalStates, mode: modes shr 6, shares: literalShares, accuracy: 6, most: 9, bytes: bytes, at: next)
+		next = try setStates(offsetStates, mode: (modes shr 4) and 3, shares: offsetShares, accuracy: 5, most: 8, bytes: bytes, at: next)
+		next = try setStates(matchStates, mode: (modes shr 2) and 3, shares: matchShares, accuracy: 6, most: 9, bytes: bytes, at: next)
+		var bits = try BackwardBits.over(bytes, first: next, last: size)
+		var literalState = bits.read(bytes, count: literalStates.accuracy)
+		var offsetState = bits.read(bytes, count: offsetStates.accuracy)
+		var matchState = bits.read(bytes, count: matchStates.accuracy)
+		let limit = plus(from, other: mostBlock)
+		var out = from
+		var used = 0 as Count
+		for i in 0 upto count 'sequences'
+			let literalEntry = try literalStates.entry(literalState)
+			let matchEntry = try matchStates.entry(matchState)
+			let offsetEntry = try offsetStates.entry(offsetState)
+			let offsetCode = offsetEntry and symbolMask
+			if offsetCode > mostOffsetCode then throw malformed("the code of an offset")
+			let coded = plus((1 as Count) shl offsetCode, other: bits.read(bytes, count: offsetCode as BitCount))
+			let matched = try lengthOf(matchEntry, bases: matchBases, widths: matchBits, bits: bits, bytes: bytes)
+			let plain = try lengthOf(literalEntry, bases: literalBases, widths: literalBits, bits: bits, bytes: bytes)
+			let offset = try self.offsetOf(coded, plain: plain)
+			if plus(used, other: plain) > held or plus(out, other: plus(plain, other: matched)) > limit then throw malformed("a sequence past its block")
+			copyBytes(window, to: out, bytes: literals, first: used, count: plain)
+			used = plus(used, other: plain)
+			out = plus(out, other: plain)
+			if offset > out or offset > plus(reach, other: mostBlock) then throw malformed("a match before its window")
+			copyMatch(window, to: out, offset: offset, count: matched)
+			out = plus(out, other: matched)
+			if i + 1 == count then break 'sequences'
+			literalState = nextState(literalEntry, bits: bits, bytes: bytes)
+			matchState = nextState(matchEntry, bits: bits, bytes: bytes)
+			offsetState = nextState(offsetEntry, bits: bits, bytes: bytes)
+		end 'sequences'
+		if bits.place != 0 then throw malformed("sequences that do not use up their stream")
+		let rest = try held - used otherwise 0
+		if plus(out, other: rest) > limit then throw malformed("a block past its length")
+		copyBytes(window, to: out, bytes: literals, first: used, count: rest)
+		return plus(out, other: rest)
+	end 'runSequences'
+
+	// offsetOf is how far back a match lies: the code's own offset, or for a small one that of a match before.
+	function offsetOf(mutates self, coded Count, plain Count) returns Count throws StreamError
+		if coded > 3 'own'
+			third = second
+			second = last
+			last = coded - 3
+			return last
+		end 'own'
+		let which = plus(coded, other: 1) if plain == 0 else coded
+		if which == 1 then return last
+		let offset = second if which == 2 else third if which == 3 else try last - 1 otherwise 0
+		if offset == 0 then throw malformed("an offset of nothing")
+		if which != 2 then third = second
+		second = last
+		last = offset
+		return offset
+	end 'offsetOf'
+end 'BlockDecoder'
+
+// setStates makes a table of states what the block says of it, and gives the byte after that.
+function setStates(mutates table StateTable, mode Count, shares Probabilities, accuracy Count, most Count, bytes ByteArray, at Count) returns Count throws StreamError
+	if mode == 0 'known'
+		table = try StateTable.of(shares, accuracy: accuracy)
+		return at
+	end 'known'
+	if mode == 1 'single'
+		table = StateTable.single(try bytes.get(at) otherwise 0)
+		return plus(at, other: 1)
+	end 'single'
+	if mode == 2 'described'
+		let (described, next) = try describedStates(bytes, at: at, symbols: shares.count() if accuracy == 6 else mostOffsetCode + 1, limit: most)
+		table = described.clone()
+		return next
+	end 'described'
+	if table.entries.isEmpty() then throw malformed("a table of the block before, where there is none")
+	return at
+end 'setStates'
+
+function nextState(entry Count, mutates bits BackwardBits, bytes ByteArray) returns Count
+	return plus(entry shr baseShift, other: bits.read(bytes, count: ((entry shr bitsShift) and 31) as BitCount))
+end 'nextState'
+
+function lengthOf(entry Count, bases Counts, widths Counts, mutates bits BackwardBits, bytes ByteArray) returns Count throws StreamError
+	let code = entry and symbolMask
+	let base = try bases.get(code) otherwise throw malformed("the code of a length")
+	let width = (try widths.get(code) otherwise 0) and 31
+	return plus(base, other: bits.read(bytes, count: width as BitCount))
+end 'lengthOf'
+
+// copyMatch copies bytes from before a place to it, where the two may overlap.
+function copyMatch(mutates window ByteArray, to Count, offset Count, count Count)
+	let from = try to - offset otherwise panic("copyMatch: a match within the window")
+	var done = 0 as Count
+	while done < count 'bytes'
+		if offset >= 8 'word'
+			try window.writeWord64(plus(to, other: done), value: wordAt(window, at: plus(from, other: done))) otherwise panic("copyMatch: the window has room")
+			done = plus(done, other: 8)
+			continue 'bytes'
+		end 'word'
+		let byte = try window.get(plus(from, other: done)) otherwise panic("copyMatch: a byte of the window")
+		try window.set(plus(to, other: done), value: byte) otherwise panic("copyMatch: the window has room")
+		done = plus(done, other: 1)
+	end 'bytes'
+end 'copyMatch'

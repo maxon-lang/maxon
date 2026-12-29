@@ -1,0 +1,63 @@
+// The formats of --hyperlink-format: an address with variables, or the name of a program whose addresses are known.
+
+let variables = ["path", "line", "column", "host", "wslprefix"] as StringArray
+
+let aliasNames = "default, none, cursor, file, grep+, kitty, macvim, textmate, vscode, vscode-insiders, vscodium, zed"
+
+// linkFormatOf is the format that is asked for, empty for no links.
+function linkFormatOf(spelled String) returns String throws UsageError
+	let format = aliasOf(spelled)
+	if format.isEmpty() then return format
+	var used = StringArray.create(0)
+	for (i, part) in format.split("\{").enumerated() 'parts'
+		if i == 0 then continue 'parts'
+		let close = try ByteSearch.findByte(0x7D, within: part.toByteArray()) as Count otherwise throw wrongFormat("unclosed hyperlink format variable")
+		let name = part.sliceBytes(0, endPos: close).clone()
+		if not variables.contains(name) then throw wrongFormat("invalid hyperlink format variable: '{name}', choose from: path, line, column, host, wslprefix")
+		used.push(name)
+	end 'parts'
+	if used.isEmpty() then throw wrongFormat("at least a \{path\} variable is required in a hyperlink format, or otherwise use a valid alias: {aliasNames}")
+	if not used.contains("path") then throw wrongFormat("the \{path\} variable is required in a hyperlink format")
+	if used.contains("column") and not used.contains("line") then throw wrongFormat("the hyperlink format contains a \{column\} variable, but no \{line\} variable is present")
+	if not hasScheme(format) then throw wrongFormat("the hyperlink format must start with a valid URL scheme, i.e., [0-9A-Za-z+-.]+:")
+	return format
+end 'linkFormatOf'
+
+function wrongFormat(what String) returns UsageError
+	return UsageError.wrong("error parsing flag --hyperlink-format: invalid hyperlink format: {what}")
+end 'wrongFormat'
+
+function aliasOf(spelled String) returns String
+	return match spelled 'alias'
+		"none" gives ""
+		"default" gives "file://\{path\}" if FilePath.separator() == "\\" else "file://\{host\}\{path\}"
+		"file" gives "file://\{host\}\{path\}"
+		"grep+" gives "grep+://\{path\}:\{line\}"
+		"kitty" gives "file://\{host\}\{path\}#\{line\}"
+		"macvim" gives "mvim://open?url=file://\{path\}&line=\{line\}&column=\{column\}"
+		"textmate" gives "txmt://open?url=file://\{path\}&line=\{line\}&column=\{column\}"
+		"cursor" or
+		"vscode" or
+		"vscode-insiders" or
+		"vscodium" or
+		"zed" gives "{spelled}://file\{path\}:\{line\}:\{column\}"
+		default gives spelled.clone()
+	end 'alias'
+end 'aliasOf'
+
+function hasScheme(format String) returns bool
+	for (i, byte) in format.toByteArray().enumerated() 'bytes'
+		if byte == 0x3A then return i > 0
+		let isTaken = match byte 'byte'
+			0x30 to 0x39 or
+			0x41 to 0x5A or
+			0x61 to 0x7A or
+			0x2B or
+			0x2D or
+			0x2E gives true
+			default gives false
+		end 'byte'
+		if not isTaken then return false
+	end 'bytes'
+	return false
+end 'hasScheme'

@@ -516,6 +516,9 @@ let infoNotReportedFlag = 4
 
 	let findDataNameOffset = 44
 
+	// findDataTagOffset is where WIN32_FIND_DATAW holds a reparse point's tag, dwReserved0.
+	let findDataTagOffset = 36
+
 	// findDataNameUnits is the room of WIN32_FIND_DATAW's name, in UTF-16 units, its terminator among them (MAX_PATH).
 	let findDataNameUnits = 260
 
@@ -940,6 +943,47 @@ function pushEntryPath(entries Count, path String, name Count, nameLength Count)
 end 'pushEntryPath'
 
 #if os(Windows) or os(Linux) or os(macOS)
+	// osList is the path joined to the name of each entry of a directory whose name ends in suffix, `.` and `..` left out, in the
+	// order the system gives.
+	function osList(path String, suffix String, errorAddress Count) returns Count
+		return listing(path, suffix: suffix, kinds: false, errorAddress: errorAddress)
+	end 'osList'
+
+	// osListKinds is the name of each entry of a directory, `.` and `..` left out, after a byte that says its kind
+	// (pushEntryKind), in the order the system gives.
+	function osListKinds(path String, errorAddress Count) returns Count
+		return listing(path, suffix: "", kinds: true, errorAddress: errorAddress)
+	end 'osListKinds'
+
+	// entryKindUnknown is the byte of an entry whose kind its directory does not tell.
+	let entryKindUnknown = 0x3F as Byte
+
+	// entryKindZero is the byte of modeKindRegular, which those of the other kinds follow in their order.
+	let entryKindZero = 0x30 as Count
+
+	function entryKindByte(kind ModeKind) returns Byte
+		return (entryKindZero + (kind as Count)) as Byte
+	end 'entryKindByte'
+
+	// pushListed puts an entry at the end of a listing's entries: with kinds its name after the byte of its kind, else its name joined
+	// to the path, unless the name does not end in suffix (listsEntry).
+	function pushListed(entries Count, path String, name Count, nameLength Count, suffix String, kinds bool, kind Byte)
+		if kinds 'kinds'
+			pushEntryKind(entries, kind: kind, name: name, nameLength: nameLength)
+			return
+		end 'kinds'
+		if listsEntry(name, nameLength: nameLength, suffix: suffix) then pushEntryPath(entries, path: path, name: name, nameLength: nameLength)
+	end 'pushListed'
+
+	// pushEntryKind puts a new string of the byte of a kind and the UTF-8 name of an entry at the end of an array of strings.
+	function pushEntryKind(entries Count, kind Byte, name Count, nameLength Count)
+		let length = __Raw.wrappingAdd(nameLength, right: 1)
+		let bytes = __Raw.stringRoom(length)
+		let at = storeNextByte(bytes, offset: 0, value: kind)
+		copyBytes(name, target: __Raw.wrappingAdd(bytes, right: at), count: nameLength)
+		stringArrayPush(entries, room: bytes, textLength: length)
+	end 'pushEntryKind'
+
 	// dropListing drops what a listing that fails had read. Go's os.File.readdir returns it with the error and leaves it to
 	// the collector; an entry here that fails gives its caller nothing to drop. The array was made empty, so its buffer is no room
 	// of its box.
@@ -2783,9 +2827,25 @@ end 'osPathFrom'
 		return units == 2 and unitAt(name, index: 0) == dotByte and unitAt(name, index: 1) == dotByte
 	end 'isDotEntry'
 
-	// osList is the path joined to the name of each entry of a directory whose name ends in suffix, `.` and `..` left out, in the
-	// order Windows gives. Each name is made UTF-8 in scratch of the listing's own, where listsEntry tests it.
-	function osList(path String, suffix String, errorAddress Count) returns Count
+	// listedKind is the byte of the kind of the entry that a WIN32_FIND_DATAW holds. Of a mount point it cannot tell a junction from
+	// a mounted volume (statRecordVolumeRootOffset).
+	function listedKind(findData Count) returns Byte
+		let record = __Raw.frameBuffer(statRecordBytes)
+		fillWords(record, bytes: statRecordBytes, word: 0)
+		let attributes = __Raw.loadWord32(findData, offset: fileRecordAttributesOffset)
+		__Raw.storeWord(record, offset: statRecordAttributesOffset, value: attributes)
+		__Raw.storeWord(record, offset: statRecordTypeOffset, value: fileTypeUnknown)
+		if (attributes and fileAttributeReparsePoint) != 0 'tagged'
+			let tag = __Raw.loadWord32(findData, offset: findDataTagOffset)
+			if tag == ioReparseTagMountPoint then return entryKindUnknown
+			__Raw.storeWord(record, offset: statRecordTagOffset, value: tag)
+		end 'tagged'
+		return entryKindByte(recordKind(record))
+	end 'listedKind'
+
+	// listing is osList, or with kinds osListKinds. Each name is made UTF-8 in scratch of the listing's own, where listsEntry tests
+	// it.
+	function listing(path String, suffix String, kinds bool, errorAddress Count) returns Count
 		let pattern = allocUncounted(__Raw.wrappingAdd(__Raw.stringLength(path), right: __Raw.stringLength(listPatternSuffix)))
 		let patternLength = storeNextText(pattern, offset: storeNextText(pattern, offset: 0, text: path), text: listPatternSuffix)
 		let widePattern = widePathOfBytes(pattern, length: patternLength)
@@ -2814,7 +2874,7 @@ end 'osPathFrom'
 			let units = wideLength(name)
 			if not isDotEntry(name, units: units) 'named'
 				let nameLength = utf8FromUtf16(name, units: units, dst: utf8Name)
-				if listsEntry(utf8Name, nameLength: nameLength, suffix: suffix) then pushEntryPath(entries, path: path, name: utf8Name, nameLength: nameLength)
+				pushListed(entries, path: path, name: utf8Name, nameLength: nameLength, suffix: suffix, kinds: kinds, kind: listedKind(findData))
 			end 'named'
 			enterBlocking()
 			win32 = win32ErrorUnless(__Raw.callImport2("FindNextFileW", arg1: search, arg2: findData))
@@ -2832,5 +2892,5 @@ end 'osPathFrom'
 		end 'failedList'
 		succeed(errorAddress)
 		return entries
-	end 'osList'
+	end 'listing'
 #endif

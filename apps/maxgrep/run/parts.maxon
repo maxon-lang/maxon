@@ -1,0 +1,213 @@
+// The search of one large file on several threads, a part of it on each. A part is whole lines, and what is found in the parts is
+// written in their order, so that the output is that of a search from the start.
+
+// partLeast is the fewest bytes of a part, and splitLeast those of a file that it is worth to split.
+let partLeast = 1048576 as Count
+
+let partMost = 16777216 as Count
+
+let splitLeast = 4194304 as Count
+
+// partsOfWorker is how many parts of a file there are for each worker, so that a worker that is slowed holds none of the others up.
+let partsOfWorker = 4 as Count
+
+// lineProbe is how many bytes are read at a time where the end of a line is looked for.
+let lineProbe = 4096 as Count
+
+// Part is the bytes of a file from first up to last, which start and end between two lines.
+type Part
+	var first as Count
+	var last as Count
+	// number is that of its first line.
+	var number = 1 as Count
+
+	static function make(first Count, last Count) returns Part
+		return Part{first: first, last: last}
+	end 'make'
+end 'Part'
+
+typealias Parts = Array with Part
+
+// PartFeed gives the bytes of a part of a file.
+type PartFeed implements search.Feed
+	var reader as FileStreamReader
+	var at as Count
+	let last as Count
+
+	static function open(path FilePath, part Part) returns PartFeed throws FileAccessError
+		return PartFeed{reader: try File.openRead(path), at: part.first, last: part.last}
+	end 'open'
+
+	export function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
+		let left = try last - at otherwise 0
+		if left == 0 then return 0
+		let read = (try reader.source.readIntoAt(at, buffer: buffer, most: left)) as Count
+		at = search.plus(at, other: read)
+		return read
+	end 'feed'
+
+	function close(destructs self)
+		closeReader(reader)
+	end 'close'
+end 'PartFeed'
+
+function closeReader(consumes reader FileStreamReader)
+	try reader.source.close() otherwise return
+end 'closeReader'
+
+// Partial is what came of one part.
+type Partial
+	var output = ByteArray.create(0)
+	var tally = search.Tally.empty()
+	var trouble as Option with String
+
+	static function empty() returns Partial
+		return Partial{trouble: Option.none}
+	end 'empty'
+end 'Partial'
+
+service PartWorker has stopPolicy Drain
+	var searcher as search.Searcher
+	let path as FilePath
+	let shown as String
+	let terminator as Byte
+	// room is what the lines of a part are counted in.
+	var room as ByteArray
+
+	static function create(consumes searcher search.Searcher, path FilePath, shown String, terminator Byte) returns Self
+		return Self{searcher: searcher, path: path.clone(), shown: shown.clone(), terminator: terminator, room: ByteArray.create(0)}
+	end 'create'
+
+	export function count(mutates self, part Part) returns Count
+		var lines = 0 as Count
+		var feed = try PartFeed.open(path, part: part) otherwise return 0
+		if room.isEmpty() then room.reserve(262144)
+		while true 'reads'
+			room.clear()
+			let read = try feed.feed(room) otherwise break 'reads'
+			if read == 0 then break 'reads'
+			lines = search.plus(lines, other: ByteSearch.countByte(terminator, within: room))
+		end 'reads'
+		feed.close()
+		return lines
+	end 'count'
+
+	export function search(mutates self, part Part) returns Partial
+		var found = Partial.empty()
+		var feed = try PartFeed.open(path, part: part) otherwise (error) 'unopened'
+			found.trouble = Option.some(error.name)
+			return found
+		end 'unopened'
+		found.tally = searcher.searchPart(feed, shown: shown, offset: part.first, firstNumber: part.number)
+		feed.close()
+		found.output = exchange(searcher.printer.out, value: ByteArray.create(0))
+		found.trouble = exchange(searcher.trouble, value: Option.none)
+		return found
+	end 'search'
+end 'PartWorker'
+
+typealias PartWorkers = Array with PartWorker.owner
+
+typealias Counted = Array with Promise with Count
+
+typealias Partials = Array with Promise with Partial
+
+// isSplit is whether what is asked of a file comes of its parts, each searched without the others.
+function isSplit(chosen settings.Settings) returns bool
+	if chosen.workers < 2 or chosen.multiline or chosen.decompress or chosen.isJson or chosen.passthru or chosen.stopOnNonmatch then return false
+	if chosen.hasContext() or not chosen.mostMatches.allows(u64.max as Count) or (chosen.heading and chosen.fileNames) then return false
+	if chosen.encoding != settings.Encoding.auto and chosen.encoding != settings.Encoding.none then return false
+	return chosen.report == settings.Report.lines or chosen.report == settings.Report.count or chosen.report == settings.Report.countMatches
+end 'isSplit'
+
+// partsOf is the parts of a file, none where it is too small, or is not plain text that is searched as it lies.
+function partsOf(path FilePath, chosen settings.Settings) returns Parts
+	var reader = try File.openRead(path) otherwise return Parts.create(0)
+	let parts = partsWithin(reader, chosen: chosen)
+	closeReader(reader)
+	return parts
+end 'partsOf'
+
+function partsWithin(mutates reader FileStreamReader, chosen settings.Settings) returns Parts
+	var parts = Parts.create(0)
+	let size = (try reader.source.size() otherwise return parts) as Count
+	if size < splitLeast then return parts
+	var start = ByteArray.create(search.sniffedBytes, zeroed: false)
+	_ = try reader.source.readIntoAt(0, buffer: start, most: search.sniffedBytes) otherwise return parts
+	if not search.isPlain(start, isText: chosen.binary == settings.BinaryMode.text or chosen.nullData) then return parts
+	let room = max(partLeast, min(partMost, try size / (chosen.workers * partsOfWorker) otherwise size))
+	var first = 0 as Count
+	while first < size 'parts'
+		let last = lineEndFrom(reader, place: search.plus(first, other: room), size: size, terminator: chosen.terminator())
+		parts.push(Part.make(first, last: last))
+		first = last
+	end 'parts'
+	return parts
+end 'partsWithin'
+
+// lineEndFrom is the place after the first line that ends at a place or after it.
+function lineEndFrom(mutates reader FileStreamReader, place Count, size Count, terminator Byte) returns Count
+	var at = place
+	var probe = ByteArray.create(lineProbe, zeroed: false)
+	while at < size 'reads'
+		probe.clear()
+		let read = (try reader.source.readIntoAt(at, buffer: probe, most: lineProbe) otherwise return size) as Count
+		if read == 0 then return size
+		let found = try ByteSearch.findByte(terminator, within: probe) as Count otherwise 'further'
+			at = search.plus(at, other: read)
+			continue 'reads'
+		end 'further'
+		return search.plus(at, other: search.plus(found, other: 1))
+	end 'reads'
+	return size
+end 'lineEndFrom'
+
+// searchParts searches the parts of a file and writes what is found, and gives the tally of the whole.
+function searchParts(mutates searcher search.Searcher, path FilePath, shown String, mutates parts Parts, chosen settings.Settings, mutates problems Problems) returns search.Tally
+	var workers = PartWorkers.create(0)
+	for _ in 0 upto min(chosen.workers, parts.count()) 'workers'
+		workers.push(spawn PartWorker.create(searcher.clone(), path: path.clone(), shown: shown.clone(), terminator: chosen.terminator()))
+	end 'workers'
+	if chosen.lineNumbers and chosen.report == settings.Report.lines then number(parts, workers: workers)
+	var writer = search.Writer.make(freeze(chosen.clone()))
+	writer.begin()
+	var tally = search.Tally.empty()
+	var replies = Partials.create(0)
+	for (i, part) in parts.enumerated() 'sent'
+		replies.push(try workerAt(workers, place: i as Count).search(part.clone()) otherwise panic("searchParts: a worker runs until the last part is back"))
+	end 'sent'
+	for reply in replies.drain() 'replies'
+		let found = await reply
+		writer.write(found.output)
+		tally.add(found.tally)
+		if found.trouble.isSome() then problems.tell("{shown}: {found.trouble.clone().unwrap()}")
+	end 'replies'
+	for worker in workers.drain() 'stopped'
+		worker.stop()
+	end 'stopped'
+	return searcher.closeParts(tally, shown: shown)
+end 'searchParts'
+
+// number gives each part the number of its first line.
+function number(mutates parts Parts, workers PartWorkers)
+	var counted = Counted.create(0)
+	for (i, part) in parts.enumerated() 'sent'
+		counted.push(try workerAt(workers, place: i as Count).count(part.clone()) otherwise panic("number: a worker runs until the last part is back"))
+	end 'sent'
+	var next = 1 as Count
+	var at = 0 as Count
+	for reply in counted.drain() 'counts'
+		let part = try parts.get(at) otherwise panic("number: a part for each count")
+		var numbered = part.clone()
+		numbered.number = next
+		try parts.set(at, value: numbered) otherwise panic("number: a part for each count")
+		next = search.plus(next, other: await reply)
+		at = search.plus(at, other: 1)
+	end 'counts'
+end 'number'
+
+// workerAt is the worker of a part, one after another.
+function workerAt(workers PartWorkers, place Count) returns borrowed PartWorker.owner
+	let turn = try place mod workers.count() otherwise panic("workerAt: a file has a worker")
+	return try workers.get(turn) otherwise panic("workerAt: a worker of the file")
+end 'workerAt'

@@ -1,0 +1,163 @@
+// The searches of a pattern: the matches that Rust's regex crate gives, and the refusals that it prints.
+
+function optionsOf(dialect Dialect) returns Options
+	var options = Options.make(Option.some(0x0A))
+	options.dialect = dialect
+	options.flags.multiLine = true
+	return options
+end 'optionsOf'
+
+// matchesOf is each match of the pattern in the text, as its places and its text, by the automata, held to be the simulation's too.
+function matchesOf(pattern String, text String, options Options) returns String throws TestFailure
+	var regex = try Regex.compile(StringArray from [pattern.clone()], options: options) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	let bytes = text.toByteArray()
+	var out = ""
+	var from = 0 as Count
+	while from <= bytes.count() 'matches'
+		let found = regex.find(bytes, from: from, to: bytes.count())
+		let slow = regex.slowly(bytes, from: from, to: bytes.count())
+		try Expect.equal(spelled(found, text: text), expected: spelled(slow, text: text), message: "the automata and the simulation, {pattern}")
+		if not found.isSome() then break 'matches'
+		out = "{out}[{spelled(found, text: text)}]"
+		let at = found.unwrap()
+		from = at.stop if at.stop > at.start else past(at.stop, by: 1)
+	end 'matches'
+	return out
+end 'matchesOf'
+
+function spelled(found Option with Match, text String) returns String
+	return match found 'found'
+		some(m) gives "{m.start}:{text.sliceBytes(m.start, endPos: m.stop)}"
+		none gives "none"
+	end 'found'
+end 'spelled'
+
+function expectMatches(pattern String, text String, expected String) throws TestFailure
+	try Expect.equal(try matchesOf(pattern, text: text, options: optionsOf(Dialect.standard)), expected: expected, message: pattern)
+end 'expectMatches'
+
+test 'a match is the leftmost, and of those the one the pattern prefers'
+	expectMatches("a|ab", text: "xabx", expected: "[1:a]")
+	expectMatches("ab|a", text: "xabx", expected: "[1:ab]")
+	expectMatches("a+", text: "baaac a", expected: "[1:aaa][6:a]")
+	expectMatches("a+?", text: "aa", expected: "[0:a][1:a]")
+	expectMatches("a\{2,3\}", text: "aaaaa", expected: "[0:aaa][3:aa]")
+	expectMatches("(?:ab|a)(?:c|bcd)", text: "abcd", expected: "[0:abc]")
+	expectMatches("x*", text: "axb", expected: "[0:][1:x][2:][3:]")
+	expectMatches("(a*)*b", text: "aaab", expected: "[0:aaab]")
+	expectMatches("id=[0-9a-f]+ cache", text: "id=9f cache id=zz cache id=0 cache", expected: "[0:id=9f cache][24:id=0 cache]")
+end 'a match is the leftmost, and of those the one the pattern prefers'
+
+test 'assertions hold at lines and at words'
+	expectMatches("^a", text: "a\nab\nba", expected: "[0:a][2:a]")
+	expectMatches("a$", text: "a\nab\nba", expected: "[0:a][6:a]")
+	expectMatches("^$", text: "a\n\nb", expected: "[2:]")
+	expectMatches("\\bfoo\\b", text: "foo food foo", expected: "[0:foo][9:foo]")
+	expectMatches("\\Boo", text: "foo oo", expected: "[1:oo]")
+	expectMatches("\\b\{start\}.", text: "ab cd", expected: "[0:a][3:c]")
+	expectMatches("\\bé+\\b", text: "éé aé é", expected: "[0:éé][9:é]")
+	expectMatches("\\bfoo\\b", text: "éfoo foo", expected: "[6:foo]")
+	expectMatches("\\Aa|b\\z", text: "aab", expected: "[0:a][2:b]")
+end 'assertions hold at lines and at words'
+
+test 'classes are of Unicode, and no match spans lines'
+	expectMatches("[^a]+", text: "xa\ny", expected: "[0:x][3:y]")
+	expectMatches("\\w+", text: "naïve_1 Ω-x", expected: "[0:naïve_1][9:Ω][12:x]")
+	expectMatches("\\p\{Greek\}+", text: "abγδε", expected: "[2:γδε]")
+	expectMatches("\\pL+", text: "1éa2", expected: "[1:éa]")
+	expectMatches("\\P\{L\}", text: "a1", expected: "[1:1]")
+	expectMatches("[[:upper:]&&[^B]]+", text: "ABCD", expected: "[0:A][2:CD]")
+	expectMatches("[a-z--[aeiou]]+", text: "hello", expected: "[0:h][2:ll]")
+	expectMatches("(?-u)\\w+", text: "aéb", expected: "[0:a][3:b]")
+	expectMatches("\\s+", text: "a \t\nb", expected: "[1: \t]")
+	expectMatches(".", text: "é\n漢", expected: "[0:é][3:漢]")
+	expectMatches("[\\]a-]+", text: "x]a-", expected: "[1:]a-]")
+end 'classes are of Unicode, and no match spans lines'
+
+test 'letters fold by their simple case folding'
+	expectMatches("(?i)straSSe", text: "STRASSE strasse", expected: "[0:STRASSE][8:strasse]")
+	expectMatches("(?i)k", text: "K\u212Ak", expected: "[0:K][1:\u212A][4:k]")
+	expectMatches("(?i)σ", text: "Σςσ", expected: "[0:Σ][2:ς][4:σ]")
+	expectMatches("a(?i:b)c", text: "aBc aBC", expected: "[0:aBc]")
+	expectMatches("(?i)[^x]", text: "Xxa", expected: "[2:a]")
+end 'letters fold by their simple case folding'
+
+test 'a word or a line holds the whole match'
+	var options = optionsOf(Dialect.standard)
+	options.whole = Whole.word
+	Expect.equal(matchesOf("foo|foobar", text: "foobar foo", options: options), expected: "[0:foobar][7:foo]")
+	options.whole = Whole.line
+	Expect.equal(matchesOf("a|b", text: "a\nab\nb", options: options), expected: "[0:a][5:b]")
+	options.isLiteral = true
+	options.whole = Whole.any
+	Expect.equal(matchesOf("a.(b", text: "axb a.(b", options: options), expected: "[4:a.(b]")
+end 'a word or a line holds the whole match'
+
+test 'the groups have their places'
+	var regex = Regex.compile(StringArray from ["(?P<year>\\d+)-(\\d+)(x)?"], options: optionsOf(Dialect.standard))
+	let slots = regex.captures("in 2026-12".toByteArray(), hit: Match.make(3, stop: 10), to: 10).unwrap()
+	Expect.equal(slots.get(2), expected: 3)
+	Expect.equal(slots.get(3), expected: 7)
+	Expect.equal(slots.get(4), expected: 8)
+	Expect.equal(slots.get(5), expected: 10)
+	Expect.equal(slots.get(6), expected: unset)
+	Expect.equal(regex.names.get(0).name, expected: "year")
+end 'the groups have their places'
+
+// needlesOf is the strings one of which each match of the pattern has.
+function needlesOf(pattern String) returns String throws TestFailure
+	let regex = try Regex.compile(StringArray from [pattern.clone()], options: optionsOf(Dialect.standard)) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	var out = ""
+	for needle in regex.needles 'needles'
+		out = "{out}[{Hex.encode(needle) if (try needle.get(0) otherwise 0) > 0x7F else String.from(needle)}]"
+	end 'needles'
+	return out
+end 'needlesOf'
+
+test 'the strings that a search looks for first are the rarest that every match has'
+	Expect.equal(needlesOf("function \\w+Of\\("), expected: "[function ]")
+	Expect.equal(needlesOf("a+b?warn|error"), expected: "[warn][error]")
+	Expect.equal(needlesOf("x*"), expected: "")
+	Expect.equal(needlesOf("(?i)to be"), expected: "[TO BE][TO Be][TO bE][TO be][To BE][To Be][To bE][To be][tO BE][tO Be][tO bE][tO be][to BE][to Be][to bE][to be]")
+	Expect.equal(needlesOf("[α-ω]"), expected: "[ce][cf]")
+end 'the strings that a search looks for first are the rarest that every match has'
+
+test 'a pattern of PCRE2 looks around and back'
+	let pcre = optionsOf(Dialect.pcre)
+	Expect.equal(matchesInPcre("(?<=id=)\\d+(?!\\d*x)", text: "id=12 id=34x id=5", options: pcre), expected: "[3:12][16:5]")
+	Expect.equal(matchesInPcre("(\\w)\\1", text: "aabccd", options: pcre), expected: "[0:aa][3:cc]")
+	Expect.equal(matchesInPcre("(?>a+)ab|c", text: "aaab c", options: pcre), expected: "[5:c]")
+	Expect.equal(matchesInPcre("foo\\Kbar", text: "foobar", options: pcre), expected: "[3:bar]")
+end 'a pattern of PCRE2 looks around and back'
+
+// matchesInPcre is each match of a pattern that only the backtracking search takes.
+function matchesInPcre(pattern String, text String, options Options) returns String throws TestFailure
+	var regex = try Regex.compile(StringArray from [pattern.clone()], options: options) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	let bytes = text.toByteArray()
+	var out = ""
+	var from = 0 as Count
+	while from <= bytes.count() 'matches'
+		let found = regex.find(bytes, from: from, to: bytes.count())
+		if not found.isSome() then break 'matches'
+		out = "{out}[{spelled(found, text: text)}]"
+		let at = found.unwrap()
+		from = at.stop if at.stop > at.start else past(at.stop, by: 1)
+	end 'matches'
+	return out
+end 'matchesInPcre'
+
+test 'a pattern is refused as Rust\'s regex crate refuses it'
+	expectMatches("a(b", text: "", expected: "regex parse error:\n    a(b\n     ^\nerror: unclosed group")
+	expectMatches("a)b", text: "", expected: "regex parse error:\n    a)b\n     ^\nerror: unopened group")
+	expectMatches("[a", text: "", expected: "regex parse error:\n    [a\n    ^\nerror: unclosed character class")
+	expectMatches("*a", text: "", expected: "regex parse error:\n    *a\n    ^\nerror: repetition operator missing expression")
+	expectMatches("(?=a)", text: "", expected: "regex parse error:\n    (?=a)\n    ^^^\nerror: look-around, including look-ahead and look-behind, is not supported")
+	expectMatches("(a)\\1", text: "", expected: "regex parse error:\n    (a)\\1\n       ^^\nerror: backreferences are not supported")
+	expectMatches("a\\nb", text: "", expected: "the literal \"\\n\" is not allowed in a regex\n\nConsider enabling multiline mode with the --multiline flag (or -U for short).\nWhen multiline mode is enabled, new line characters can be matched.")
+end 'a pattern is refused as Rust\'s regex crate refuses it'

@@ -1,0 +1,293 @@
+// A run: the patterns compiled, the files found and each searched.
+
+// compiledFrom is the regex that the settings ask for.
+function compiledFrom(settings settings.Settings) returns regex.Regex throws regex.RegexError
+	var options = regex.Options.make(Option.none if settings.multiline else Option.some(settings.terminator()))
+	options.flags.multiLine = true
+	options.flags.dotAll = settings.multiline and settings.dotAll
+	options.flags.unicode = settings.unicode
+	options.flags.crlf = settings.crlf
+	options.flags.ignoreCase = settings.caseMode == settings.CaseMode.insensitive or (settings.caseMode == settings.CaseMode.smart and not hasUpperCase(settings.patterns, isLiteral: settings.isLiteral))
+	options.isLiteral = settings.isLiteral
+	if settings.word then options.whole = regex.Whole.word
+	if settings.line then options.whole = regex.Whole.line
+	if settings.engine == settings.Engine.pcre then options.dialect = regex.Dialect.pcre
+	if settings.engine != settings.Engine.auto then return try regex.Regex.compile(settings.patterns, options: options)
+	return try regex.Regex.compile(settings.patterns, options: options) otherwise 'standard'
+		options.dialect = regex.Dialect.pcre
+		return try regex.Regex.compile(settings.patterns, options: options)
+	end 'standard'
+end 'compiledFrom'
+
+// patternOf is the regex to search with: with `-U` one that ends at each line where no match can span two.
+function patternOf(chosen settings.Settings) returns regex.Regex throws regex.RegexError
+	let pattern = try compiledFrom(chosen)
+	if not chosen.multiline or pattern.takes(chosen.terminator()) then return pattern
+	var single = chosen.clone()
+	single.multiline = false
+	return try compiledFrom(single)
+end 'patternOf'
+
+// askedOf is the settings of the search, which goes line by line where no match can span two, and counts matches where one can.
+function askedOf(chosen settings.Settings, pattern regex.Regex) returns settings.Settings
+	var asked = chosen.clone()
+	asked.multiline = chosen.multiline and pattern.takes(chosen.terminator())
+	if asked.multiline and asked.report == settings.Report.count and not asked.invert then asked.report = settings.Report.countMatches
+	return asked
+end 'askedOf'
+
+// asksPlaces is whether what is written tells where in a line the matches are.
+function asksPlaces(asked settings.Settings) returns bool
+	return asked.colored or asked.onlyMatching or asked.replacement.isSome() or asked.columns or asked.isJson or asked.stats or asked.multiline or asked.report == settings.Report.countMatches
+end 'asksPlaces'
+
+// hasUpperCase is whether a pattern has a letter in upper case that stands for itself.
+function hasUpperCase(patterns StringArray, isLiteral bool) returns bool
+	for pattern in patterns 'patterns'
+		var isEscaped = false
+		for scalar in pattern.codepoints() 'characters'
+			if isEscaped and not isLiteral 'escaped'
+				isEscaped = false
+				continue 'characters'
+			end 'escaped'
+			isEscaped = scalar == 0x5C
+			if regex.isUpperCase(scalar) then return true
+		end 'characters'
+	end 'patterns'
+	return false
+end 'hasUpperCase'
+
+// Problems is whether something went wrong, each problem told as it is met.
+type Problems
+	export var any = false
+	let isTold as bool
+	// kept is what was not told, for the caller to take.
+	var kept = StringArray.create(0)
+
+	export static function make(isTold bool) returns Problems
+		return Problems{isTold: isTold}
+	end 'make'
+
+	export function tell(mutates self, text String)
+		any = true
+		if isTold 'told'
+			printError("maxgrep: {text}\n")
+		end 'told' else 'kept'
+			kept.push(text.clone())
+		end 'kept'
+	end 'tell'
+
+	// note tells of something that leaves the exit code as it is.
+	export function note(text String)
+		if isTold then printError("maxgrep: {text}\n")
+	end 'note'
+
+	export function taken(mutates self) returns StringArray
+		return exchange(kept, value: StringArray.create(0))
+	end 'taken'
+end 'Problems'
+
+export function runWith(chosen settings.Settings) returns ExitCode
+	var problems = Problems.make(chosen.messages)
+	let namesTypes = chosen.task == settings.Task.listTypes or chosen.typeChanges.count() > 0 or chosen.types.count() > 0
+	var types = walk.Types.standard() if namesTypes else walk.Types.none()
+	try askTypes(types, chosen: chosen) otherwise (error) 'types'
+		printError("maxgrep: {error.text()}\n")
+		return 2
+	end 'types'
+	if chosen.task == settings.Task.listTypes 'types'
+		print(types.listed())
+		return 0
+	end 'types'
+	let shared = freeze(chosen.clone())
+	var surveyor = try walk.Surveyor.make(shared, types: freeze(types)) otherwise (error) 'globs'
+		printError("maxgrep: {error.text()}\n")
+		return 2
+	end 'globs'
+	if chosen.task == settings.Task.listFiles then return listFiles(surveyor, chosen: shared, problems: problems)
+	var pattern = try patternOf(chosen) otherwise (error) 'refused'
+		printError("maxgrep: {error.text()}\n")
+		return 2
+	end 'refused'
+	let asked = freeze(askedOf(chosen, pattern: pattern))
+	if asksPlaces(asked) then pattern.prepare(chosen.replacement.isSome())
+	let index = indexFor(chosen, pattern: pattern)
+	var searcher = search.Searcher.make(asked, pattern: pattern)
+	let startedAt = Clock.nowNanos()
+	var all = search.Tally.empty()
+	if chosen.workers > 1 and not isOneFile(chosen) 'parallel'
+		var crew = Crew.make(asked, searcher: Option.some(searcher), surveyor: surveyor, index: index)
+		walkWith(crew, surveyor: surveyor, chosen: chosen, problems: problems)
+		let (found, fresh) = crew.finish(problems)
+		saveIndex(index, fresh: fresh, problems: problems)
+		all = found.clone()
+		return finished(all, chosen: chosen, problems: problems, elapsed: Clock.elapsedNanos(startedAt) as Count)
+	end 'parallel'
+	var keeper = cache.Keeper.make(index)
+	var walker = walk.Walker.make(surveyor)
+	searcher.writer = Option.some(search.Writer.make(asked))
+	while true 'files'
+		let next = walker.next()
+		tellAll(walker.surveyor, problems: problems)
+		if not next.isSome() then break 'files'
+		let found = searchWhole(searcher, file: next.unwrap(), chosen: chosen, problems: problems, keeper: keeper)
+		all.add(found)
+		if isEnough(all, chosen: chosen) then return 0
+	end 'files'
+	saveIndex(index, fresh: keeper.taken(), problems: problems)
+	return finished(all, chosen: chosen, problems: problems, elapsed: Clock.elapsedNanos(startedAt) as Count)
+end 'runWith'
+
+// walkWith gives a crew all that the run walks, in the order that was asked for.
+function walkWith(mutates crew Crew, mutates surveyor walk.Surveyor, chosen settings.Settings, mutates problems Problems)
+	if not chosen.order.isOrdered() 'any'
+		let steps = surveyor.roots()
+		tellAll(surveyor, problems: problems)
+		crew.roam(steps, problems: problems)
+		return
+	end 'any'
+	var walker = walk.Walker.make(surveyor.clone())
+	while true 'files'
+		let next = walker.next()
+		tellAll(walker.surveyor, problems: problems)
+		if not next.isSome() then return
+		crew.take(next.unwrap(), problems: problems)
+		if isEnough(crew.tally, chosen: chosen) then return
+	end 'files'
+end 'walkWith'
+
+// indexFor is the index that the run may pass over files by: none where it was not asked for, or where a file that does not match has
+// something to tell too.
+function indexFor(chosen settings.Settings, pattern regex.Regex) returns Option with frozen with cache.Index
+	let isTold = chosen.report == settings.Report.filesWithoutMatch or chosen.report == settings.Report.json or chosen.includeZero
+	if isTold or chosen.invert or chosen.passthru or chosen.stats or chosen.decompress then return Option.none
+	if chosen.encoding != settings.Encoding.auto and chosen.encoding != settings.Encoding.none then return Option.none
+	if chosen.paths.count() != 1 or isOneFile(chosen) then return Option.none
+	if not chosen.cacheFolder.isSome() then return Option.none
+	return match consumes cache.Index.open(chosen.cacheFolder.clone().unwrap(), root: chosen.paths.get(0), needles: pattern.needles) 'index'
+		some(index) gives Option.some(freeze(index))
+		none gives Option.none
+	end 'index'
+end 'indexFor'
+
+function saveIndex(index Option with frozen with cache.Index, fresh cache.Records, mutates problems Problems)
+	if not index.isSome() then return
+	try index.clone().unwrap().save(fresh) otherwise (error) 'unsaved'
+		problems.note(error.displayReason())
+	end 'unsaved'
+end 'saveIndex'
+
+function isOneFile(chosen settings.Settings) returns bool
+	return chosen.paths.count() == 1 and not Directory.exists(try FilePath.from(chosen.paths.get(0)) otherwise return true)
+end 'isOneFile'
+
+// finished is the exit code of a run, after what it writes at its end.
+function finished(all search.Tally, chosen settings.Settings, mutates problems Problems, elapsed Count) returns ExitCode
+	if all.files == 0 and chosen.isDefaultPath and not problems.any then problems.tell("no files were searched, since what was asked for leaves out every one; see --files")
+	if chosen.isJson 'json'
+		print(search.summaryOf(all, elapsed: elapsed))
+	end 'json' else if chosen.stats 'stats'
+		print(statsOf(all, elapsed: elapsed))
+	end 'stats'
+	if all.found > 0 and (not problems.any or chosen.report == settings.Report.quiet) then return 0
+	return 2 if problems.any else 1
+end 'finished'
+
+// askTypes makes the changes to the types that were asked for, and then asks for those that were named.
+function askTypes(mutates types walk.Types, chosen settings.Settings) throws walk.TypeError
+	for change in chosen.typeChanges 'changes'
+		try types.change(change)
+	end 'changes'
+	for choice in chosen.types 'asked'
+		try types.ask(choice.name, isWanted: choice.isWanted)
+	end 'asked'
+end 'askTypes'
+
+function tellAll(mutates surveyor walk.Surveyor, mutates problems Problems)
+	for note in surveyor.notes 'notes'
+		problems.note(note)
+	end 'notes'
+	surveyor.notes.clear()
+	for problem in surveyor.problems 'problems'
+		problems.tell(problem)
+	end 'problems'
+	surveyor.problems.clear()
+end 'tellAll'
+
+// shownPath is a file's name as it is written, with the separator that was asked for.
+function shownPath(shown String, chosen settings.Settings) returns String
+	if chosen.pathSeparator.isEmpty() then return shown.clone()
+	return shown.replace(FilePath.separator(), with: chosen.pathSeparator)
+end 'shownPath'
+
+// listedRoom is how many bytes of names are written at once.
+let listedRoom = 32768 as Count
+
+function listFiles(mutates surveyor walk.Surveyor, chosen frozen with settings.Settings, mutates problems Problems) returns ExitCode
+	if chosen.workers > 1 and not chosen.order.isOrdered() and not chosen.isQuiet 'parallel'
+		var crew = Crew.make(chosen, searcher: Option.none, surveyor: surveyor, index: Option.none)
+		walkWith(crew, surveyor: surveyor, chosen: chosen, problems: problems)
+		let (found, _) = crew.finish(problems)
+		return 2 if problems.any else 0 if found.files > 0 else 1
+	end 'parallel'
+	var walker = walk.Walker.make(surveyor.clone())
+	var isAny = false
+	var listed = ByteArray.create(listedRoom, zeroed: false)
+	var links = search.Links.make(chosen)
+	while true 'files'
+		let next = walker.next()
+		tellAll(walker.surveyor, problems: problems)
+		if not next.isSome() then break 'files'
+		isAny = true
+		if chosen.isQuiet then return 0
+		listed.append(listedName(next.unwrap(), chosen: chosen, links: links).toByteArray())
+		if listed.count() < listedRoom then continue 'files'
+		print(String.from(listed))
+		listed.clear()
+	end 'files'
+	print(String.from(listed))
+	return 2 if problems.any else 0 if isAny else 1
+end 'listFiles'
+
+// listedName is what a listing writes of a file.
+function listedName(file walk.Found, chosen settings.Settings, mutates links search.Links) returns String
+	let ending = "\0" if chosen.nullAfterPath else "\n"
+	let shown = shownPath(file.shown, chosen: chosen)
+	if not chosen.colored then return "{shown}{ending}"
+	links.begin(shown)
+	return "{links.around("{chosen.colors.path}{shown}{chosen.colors.ended}")}{ending}"
+end 'listedName'
+
+// searchWhole searches a file on as many threads as it is worth.
+function searchWhole(mutates searcher search.Searcher, file walk.Found, chosen settings.Settings, mutates problems Problems, mutates keeper cache.Keeper) returns search.Tally
+	if isSplit(chosen) and file.isNamed and file.shown != "-" 'large'
+		var parts = partsOf(file.path, chosen: chosen)
+		if parts.count() > 1 then return searchParts(searcher, path: file.path, shown: shownPath(file.shown, chosen: chosen), parts: parts, chosen: chosen, problems: problems)
+	end 'large'
+	return searchFile(searcher, file: file, chosen: chosen, problems: problems, keeper: keeper)
+end 'searchWhole'
+
+function searchFile(mutates searcher search.Searcher, file walk.Found, chosen settings.Settings, mutates problems Problems, mutates keeper cache.Keeper) returns search.Tally
+	let path = file.shown.clone()
+	let isInput = path == "-"
+	let shown = "<stdin>" if isInput else path.clone() if chosen.isJson else shownPath(path, chosen: chosen)
+	let found = searchInput(searcher, shown: shown, chosen: chosen) if isInput else search.searchPacked(searcher, path: file.path, shown: shown, named: file.isNamed, isWhole: chosen.multiline) if chosen.decompress else keeper.search(searcher, path: file.path, shown: shown, named: file.isNamed)
+	if searcher.trouble.isSome() 'trouble'
+		problems.tell("{path}: {searcher.trouble.clone().unwrap()}")
+		searcher.trouble = Option.none
+	end 'trouble'
+	if found.gaveUp > 0 then problems.tell("{path}: the pattern exceeded the limit of its steps")
+	return found
+end 'searchFile'
+
+function searchInput(mutates searcher search.Searcher, shown String, chosen settings.Settings) returns search.Tally
+	if chosen.decompress then return search.searchPackedInput(searcher, shown: shown, isWhole: chosen.multiline)
+	var input = search.StdinFeed.open()
+	return searcher.search(input, shown: shown, named: true)
+end 'searchInput'
+
+function statsOf(all search.Tally, elapsed Count) returns String
+	let seconds = search.secondsOf(elapsed)
+	let searching = search.secondsOf(all.elapsed)
+	return "\n{all.matches} matches\n{all.lines} matched lines\n{all.filesMatched} files contained matches\n{all.files} files searched\n{all.printed} bytes printed\n{all.searched} bytes searched\n{searching} seconds spent searching\n{seconds} seconds total\n"
+end 'statsOf'

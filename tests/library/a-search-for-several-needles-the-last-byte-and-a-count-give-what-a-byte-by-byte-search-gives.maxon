@@ -1,0 +1,105 @@
+// ByteNeedles, ByteSearch.findLastByte and ByteSearch.countByte give what a look at one byte after another gives: for each length
+// up to past the widest vectors' trip, needles of one byte and of more, many of one bucket, bytes that make most places a
+// candidate, a count past the vectors that one sum of bytes holds, and a match over two pieces of a long search.
+//> 0 differences
+//> 300000 of 300000
+//> across pieces 1048570
+//> first of a long search none
+
+typealias TextPlace = int(0 to 2000000)
+
+typealias Tally = int(0 to u32.max)
+
+typealias NoiseState = int(0 to 65535)
+
+typealias Letters = int(1 to 26)
+
+let longest = 150 as TextPlace
+
+// plainFind is the first place at or after from where one of the needles lies, plus 1, or 0.
+function plainFind(needles ByteNeedleList, bytes ByteArray, from TextPlace) returns Count
+	for at in from as Count upto bytes.count() 'places'
+		for needle in needles 'needles'
+			let here = try bytes.slice(at, endIndex: at + needle.count()) otherwise continue 'needles'
+			if here.equals(needle.slice(0, endIndex: needle.count())) then return at + 1
+		end 'needles'
+	end 'places'
+	return 0
+end 'plainFind'
+
+function searched(needles ByteNeedles, bytes ByteArray, from TextPlace) returns Count
+	return try (try needles.find(bytes, from: from as Count) otherwise return 0) + 1 otherwise panic("a place")
+end 'searched'
+
+function plainLast(byte Byte, bytes ByteArray, before TextPlace) returns Count
+	var place = 0 as Count
+	for (at, here) in bytes.enumerated() 'bytes'
+		if here == byte and (at as Count) < (before as Count) then place = try at + 1 otherwise panic("a place")
+	end 'bytes'
+	return place
+end 'plainLast'
+
+function searchedLast(byte Byte, bytes ByteArray, before TextPlace) returns Count
+	return try (try ByteSearch.findLastByte(byte, within: bytes, before: before as Count) otherwise return 0) + 1 otherwise panic("a place")
+end 'searchedLast'
+
+function plainCount(byte Byte, bytes ByteArray) returns Count
+	var total = 0 as Count
+	for here in bytes 'bytes'
+		if here == byte then total = try total + 1 otherwise panic("a count")
+	end 'bytes'
+	return total
+end 'plainCount'
+
+// textOf is size bytes of a small alphabet, so that a byte's places are many.
+function textOf(size TextPlace, seed TextPlace, letters Letters) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var state = (seed mod 65536) as NoiseState
+	for _ in 0 upto size 'each'
+		state = ((state * 1103 + 12345) mod 65536) as NoiseState
+		bytes.push((97 + (state / 64) mod letters) as Byte)
+	end 'each'
+	return bytes
+end 'textOf'
+
+function needlesOf(texts StringArray) returns ByteNeedleList
+	var needles = ByteNeedleList.create(0)
+	for text in texts 'texts'
+		needles.push(text.toByteArray())
+	end 'texts'
+	return needles
+end 'needlesOf'
+
+function main() returns ExitCode
+	let lists = [["b"], ["ab", "ca"], ["abc", "cab", "bbbb"], ["zq", "ccacb"], ["AB", "ab", "Ab", "aB"], ["aaaaaa", "bacbac", "cab", "bca", "aac", "cca", "ccc", "bab", "abb", "baa"]]
+	var differences = 0 as Tally
+	for texts in lists 'lists'
+		let needles = needlesOf(texts)
+		let ready = ByteNeedles.of(needles)
+		for size in 0 to longest 'sizes'
+			let bytes = textOf(size, seed: size * 7 + 3, letters: 3 if size mod 2 == 0 else 26)
+			for from in 0 to 2 'places'
+				if searched(ready, bytes: bytes, from: from) != plainFind(needles, bytes: bytes, from: from) then differences = try differences + 1 otherwise panic("differences")
+			end 'places'
+		end 'sizes'
+	end 'lists'
+	for size in 0 to longest 'sizes'
+		let bytes = textOf(size, seed: size + 11, letters: 26)
+		for byte in "aq".toByteArray() 'sought'
+			if ByteSearch.countByte(byte, within: bytes) != plainCount(byte, bytes: bytes) then differences = try differences + 1 otherwise panic("differences")
+			for before in 0 to size 'ends'
+				if searchedLast(byte, bytes: bytes, before: before) != plainLast(byte, bytes: bytes, before: before) then differences = try differences + 1 otherwise panic("differences")
+			end 'ends'
+		end 'sought'
+	end 'sizes'
+	print("{differences} differences\n")
+	print("{ByteSearch.countByte(0x61, within: ByteArray.filled(300000, value: 0x61))} of 300000\n")
+	var pieces = ByteArray.filled(1100000, value: 0x2E)
+	for (i, b) in "needle-over-a-piece".toByteArray().enumerated() 'write'
+		try pieces.set(try 1048570 + i otherwise panic("a place"), value: b) otherwise panic("a place")
+	end 'write'
+	let far = ByteNeedles.of(needlesOf(["absent", "needle-over-a-piece"]))
+	print("across pieces {try far.find(pieces) otherwise panic("a match")}\n")
+	print("first of a long search {"none" if searchedLast(0x6E, bytes: pieces, before: 1048570) == 0 else "one"}\n")
+	return 0
+end 'main'

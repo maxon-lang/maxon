@@ -1,0 +1,243 @@
+// The walk and the search on several threads. In no order, a worker is given directories to read and files to search: it searches
+// the first files of what it read itself, and gives back the directories below and the files that are left. In an order, the walk is
+// the caller's, the files go out in batches, and what a batch gave is written in the order that the batches went out.
+
+// filesOfTask is the most files of a task, and placesOfTask the most directories.
+let filesOfTask = 32 as Count
+
+let placesOfTask = 16 as Count
+
+// tasksHeld is how many tasks a worker holds, so that it never waits for the next.
+let tasksHeld = 2 as Count
+
+// Task is what a worker is given at once.
+type Task
+	var files = walk.FoundList.create(0)
+	var places = walk.PlaceList.create(0)
+
+	static function empty() returns Task
+		return Task{}
+	end 'empty'
+end 'Task'
+
+// Batch is what came of a task.
+type Batch
+	var worker as Count
+	// outputs is what is written of each file that has something to write.
+	var outputs = Outputs.create(0)
+	var tally = search.Tally.empty()
+	var problems = StringArray.create(0)
+	var notes = StringArray.create(0)
+	var fresh = cache.Records.create(0)
+	// left is what the task found and did not do.
+	var left = Task.empty()
+
+	static function of(worker Count) returns Batch
+		return Batch{worker: worker}
+	end 'of'
+end 'Batch'
+
+typealias Outputs = Array with ByteArray
+
+service Worker has stopPolicy Drain
+	var place as Count
+	// searcher is none where the files are only listed.
+	var searcher as Option with search.Searcher
+	var surveyor as walk.Surveyor
+	let chosen as frozen with settings.Settings
+	var keeper as cache.Keeper
+
+	static function create(place Count, chosen frozen with settings.Settings, consumes searcher Option with search.Searcher, consumes surveyor walk.Surveyor, consumes keeper cache.Keeper) returns Self
+		return Self{place: place, searcher: searcher, surveyor: surveyor, chosen: chosen.clone(), keeper: keeper}
+	end 'create'
+
+	export function work(mutates self, task Task) returns Batch
+		var batch = Batch.of(place)
+		var files = task.files.clone()
+		for directory in task.places 'places'
+			var steps = surveyor.read(directory)
+			for step in steps.drain() 'steps'
+				match consumes step 'step'
+					file(found) then files.push(found)
+					directory(below) then batch.left.places.push(below)
+				end 'step'
+			end 'steps'
+		end 'places'
+		batch.problems = exchange(surveyor.problems, value: StringArray.create(0))
+		batch.notes = exchange(surveyor.notes, value: StringArray.create(0))
+		match searcher 'searcher'
+			some(mutates s) then searchFiles(s, files: files, chosen: chosen, keeper: keeper, batch: batch)
+			none then listFound(files, chosen: chosen, batch: batch)
+		end 'searcher'
+		return batch
+	end 'work'
+end 'Worker'
+
+// searchFiles searches the first files of a task and leaves the others.
+function searchFiles(mutates searcher search.Searcher, files walk.FoundList, chosen settings.Settings, mutates keeper cache.Keeper, mutates batch Batch)
+	for (i, file) in files.enumerated() 'files'
+		if i as Count >= filesOfTask 'left'
+			batch.left.files.push(file.clone())
+			continue 'files'
+		end 'left'
+		var problems = Problems.make(false)
+		let found = searchFile(searcher, file: file, chosen: chosen, problems: problems, keeper: keeper)
+		batch.tally.add(found)
+		batch.problems.append(problems.taken())
+		if not searcher.printer.out.isEmpty() then batch.outputs.push(exchange(searcher.printer.out, value: ByteArray.create(0)))
+		if isEnough(batch.tally, chosen: chosen) then break 'files'
+	end 'files'
+	batch.fresh = keeper.taken()
+end 'searchFiles'
+
+// listFound writes the names of the files.
+function listFound(files walk.FoundList, chosen settings.Settings, mutates batch Batch)
+	var listed = ByteArray.create(0)
+	var links = search.Links.make(chosen)
+	for file in files 'files'
+		listed.append(listedName(file, chosen: chosen, links: links).toByteArray())
+		batch.tally.add(search.Tally.passed())
+	end 'files'
+	if not listed.isEmpty() then batch.outputs.push(listed)
+end 'listFound'
+
+// isEnough is whether what was found answers all that was asked.
+function isEnough(tally search.Tally, chosen settings.Settings) returns bool
+	return chosen.report == settings.Report.quiet and not chosen.stats and tally.found > 0
+end 'isEnough'
+
+typealias Workers = Array with Worker.owner
+
+typealias Replies = Array with Promise with Batch
+
+typealias HeldCounts = Array with Count
+
+// Crew is the workers of a run, and the tasks that they have not given back.
+type Crew
+	var workers = Workers.create(0)
+	// held is how many tasks each worker has.
+	var held = HeldCounts.create(0)
+	var replies = Replies.create(0)
+	var left = Task.empty()
+	var writer as search.Writer
+	let chosen as frozen with settings.Settings
+	let isOrdered as bool
+	export var tally = search.Tally.empty()
+	var fresh = cache.Records.create(0)
+
+	export static function make(chosen frozen with settings.Settings, searcher Option with search.Searcher, surveyor walk.Surveyor, index Option with frozen with cache.Index) returns Crew
+		var crew = Crew{writer: search.Writer.gathering(chosen), chosen: chosen.clone(), isOrdered: chosen.order.isOrdered()}
+		for i in 0 upto chosen.workers 'workers'
+			crew.workers.push(spawn Worker.create(i, chosen: chosen.clone(), searcher: searcher.clone(), surveyor: surveyor.clone(), keeper: cache.Keeper.make(index)))
+			crew.held.push(0)
+		end 'workers'
+		return crew
+	end 'make'
+
+	// roam walks all that is below the steps and does what was asked with each file.
+	function roam(mutates self, consumes steps walk.Steps, mutates problems Problems)
+		var roots = steps
+		for step in roots.drain() 'steps'
+			match consumes step 'step'
+				file(found) then left.files.push(found)
+				directory(place) then left.places.push(place)
+			end 'step'
+		end 'steps'
+		while true 'tasks'
+			while replies.count() < self.room() and not (left.files.isEmpty() and left.places.isEmpty()) 'send'
+				self.send(self.nextTask())
+			end 'send'
+			if replies.isEmpty() then return
+			self.receive(problems)
+			if isEnough(tally, chosen: chosen) then return
+		end 'tasks'
+	end 'roam'
+
+	// room is how many tasks all the workers hold at most.
+	function room() returns Count
+		return workers.count() * tasksHeld
+	end 'room'
+
+	// nextTask takes a share of what is left, directories first, since only they say how much more there is.
+	function nextTask(mutates self) returns Task
+		var task = Task.empty()
+		let shares = self.room()
+		let places = max(min(try left.places.count() / shares otherwise 1, placesOfTask), 1)
+		while task.places.count() < places and not left.places.isEmpty() 'places'
+			task.places.push(left.places.pop())
+		end 'places'
+		if not task.places.isEmpty() then return task
+		while task.files.count() < filesOfTask and not left.files.isEmpty() 'files'
+			task.files.push(left.files.pop())
+		end 'files'
+		return task
+	end 'nextTask'
+
+	// take adds a file to the next task of an ordered run, which goes out once it is full. The first tasks are smaller, so that every
+	// worker has some at once.
+	function take(mutates self, consumes file walk.Found, mutates problems Problems)
+		left.files.push(file)
+		if left.files.count() < filesOfTask and replies.count() >= workers.count() then return
+		self.sendTaken(problems)
+	end 'take'
+
+	function sendTaken(mutates self, mutates problems Problems)
+		if left.files.isEmpty() then return
+		if replies.count() >= self.room() then self.receive(problems)
+		self.send(exchange(left, value: Task.empty()))
+	end 'sendTaken'
+
+	// send gives a task to the worker that holds the fewest.
+	function send(mutates self, consumes task Task)
+		var place = 0 as Count
+		var fewest = u64.max as Count
+		for (i, tasks) in held.enumerated() 'workers'
+			if tasks >= fewest then continue 'workers'
+			fewest = tasks
+			place = i as Count
+		end 'workers'
+		try held.set(place, value: search.plus(fewest, other: 1)) otherwise panic("Crew.send: a worker of the crew")
+		let worker = try workers.get(place) otherwise panic("Crew.send: a worker of the crew")
+		replies.push(try worker.work(task) otherwise panic("Crew.send: a worker runs until the last task is back"))
+	end 'send'
+
+	// receive waits for a task and writes what it gave: the first that went out in an ordered run, and else any.
+	function receive(mutates self, mutates problems Problems)
+		var batch = await self.reply()
+		let tasks = try held.get(batch.worker) otherwise panic("Crew.receive: a worker of the crew")
+		try held.set(batch.worker, value: try tasks - 1 otherwise 0) otherwise panic("Crew.receive: a worker of the crew")
+		for note in batch.notes 'notes'
+			problems.note(note)
+		end 'notes'
+		for problem in batch.problems 'problems'
+			problems.tell(problem)
+		end 'problems'
+		for output in batch.outputs 'outputs'
+			writer.begin()
+			writer.write(output)
+		end 'outputs'
+		tally.add(batch.tally)
+		fresh.append(batch.fresh)
+		left.files.append(exchange(batch.left.files, value: walk.FoundList.create(0)))
+		left.places.append(exchange(batch.left.places, value: walk.PlaceList.create(0)))
+	end 'receive'
+
+	function reply(mutates self) returns Promise with Batch
+		if isOrdered then return try replies.remove(0) otherwise panic("Crew.reply: the first reply")
+		let first = replies.awaitAny()
+		return try replies.swapRemove(first) otherwise panic("Crew.reply: the reply that came")
+	end 'reply'
+
+	// finish sends the last task of an ordered run, waits for all and gives what they found.
+	function finish(destructs self, mutates problems Problems) returns (search.Tally, cache.Records)
+		if isOrdered then self.sendTaken(problems)
+		while not replies.isEmpty() 'replies'
+			self.receive(problems)
+		end 'replies'
+		writer.flush()
+		for worker in workers.drain() 'workers'
+			worker.stop()
+		end 'workers'
+		return (tally.clone(), fresh.clone())
+	end 'finish'
+end 'Crew'

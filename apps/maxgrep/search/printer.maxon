@@ -1,0 +1,497 @@
+// What is written of the lines of one file, as ripgrep writes them.
+
+export typealias Replacements = Array with ReplacementPart
+
+// ReplacementPart is a part of the text that `-r` puts in the place of a hit.
+export union ReplacementPart
+	text(text ByteArray)
+	group(index Count)
+end 'ReplacementPart'
+
+// Printer writes the lines of one file after another into its bytes, which the run writes out in the order of the files.
+export type Printer
+	let settings as frozen with settings.Settings
+	var replacement = Replacements.create(0)
+	export var out = ByteArray.create(0)
+	// path is the file's name as it is written.
+	var path = ""
+	var pathStart as ByteArray
+	var hasWritten = false
+	// pathFields is what every selected line of the file starts with, and contextPathFields every line around one, once the first is
+	// written.
+	var pathFields = ByteArray.create(0)
+	var contextPathFields = ByteArray.create(0)
+	let lines as Lines
+	var links as Links
+
+	export static function make(settings frozen with settings.Settings, consumes replacement Replacements) returns Printer
+		return Printer{settings: settings.clone(), replacement: replacement, pathStart: ByteArray.create(0), lines: Lines.of(settings.terminator()), links: Links.make(settings)}
+	end 'make'
+
+	// begin makes the printer ready for another file.
+	export function begin(mutates self, consumes shownPath String)
+		links.begin(shownPath)
+		path = shownPath
+		hasWritten = false
+		pathFields.clear()
+		contextPathFields.clear()
+	end 'begin'
+
+	function push(mutates self, text String)
+		if not text.isEmpty() then out.append(text.toByteArray())
+	end 'push'
+
+	function pushBytes(mutates self, bytes ByteArray, first Count, last Count)
+		if first >= last then return
+		out.append((try bytes.slice(first, endIndex: last) otherwise panic("Printer.pushBytes: a part of the bytes")).toArray())
+	end 'pushBytes'
+
+	function pushColored(mutates self, text String, color String)
+		if settings.colored and not color.isEmpty() 'colored'
+			self.push(color)
+			self.push(text)
+			self.push(settings.colors.ended.clone())
+		end 'colored' else 'plain'
+			self.push(text)
+		end 'plain'
+	end 'pushColored'
+
+	function pushPath(mutates self)
+		let color = settings.colors.path.clone()
+		let shown = path.clone()
+		if links.isOn() then self.push(links.opened(1, column: 1))
+		self.pushColored(shown, color: color)
+		if links.isOn() then self.push(links.closed())
+	end 'pushPath'
+
+	// pushLineEnd ends a line of the report that is not the file's own.
+	function pushLineEnd(mutates self)
+		let ending = settings.lineEnd()
+		self.push(ending)
+	end 'pushLineEnd'
+
+	// heading is the file's name on a line above its first line.
+	function pushHeading(mutates self)
+		if hasWritten then return
+		hasWritten = true
+		if not settings.heading or not settings.fileNames then return
+		self.pushPath()
+		if settings.nullAfterPath 'null'
+			out.push(0)
+		end 'null' else 'line'
+			out.push(0x0A)
+		end 'line'
+	end 'pushHeading'
+
+	// pushPathField writes the file's name and what comes after it, which are made for the first line alone.
+	function pushPathField(mutates self, isMatch bool)
+		let made = pathFields.clone() if isMatch else contextPathFields.clone()
+		if not made.isEmpty() 'made'
+			out.append(made)
+			return
+		end 'made'
+		let start = out.count()
+		self.pushPath()
+		if settings.nullAfterPath 'null'
+			out.push(0)
+		end 'null' else 'separated'
+			self.push(settings.matchSeparator.clone() if isMatch else settings.contextFieldSeparator.clone())
+		end 'separated'
+		let field = (try out.slice(start, endIndex: out.count()) otherwise panic("Printer.pushPathField: what was just written")).toArray()
+		if isMatch 'match'
+			pathFields = field
+		end 'match' else 'context'
+			contextPathFields = field
+		end 'context'
+	end 'pushPathField'
+
+	// pushLinkedFields writes what comes before a line's text as one link, which ends before the last separator.
+	function pushLinkedFields(mutates self, isMatch bool, number Count, column Option with Count, offset Count)
+		let separator = settings.matchSeparator.clone() if isMatch else settings.contextFieldSeparator.clone()
+		let isNamed = settings.fileNames and not settings.heading
+		let hasColumn = settings.columns and column.isSome()
+		if not isNamed and not settings.lineNumbers and not hasColumn and not settings.byteOffsets then return
+		self.push(links.opened(number if settings.lineNumbers else 1, column: column.clone().unwrap() if column.isSome() else 1))
+		var isFirst = true
+		if isNamed 'path'
+			let (shown, color) = (path.clone(), settings.colors.path.clone())
+			self.pushColored(shown, color: color)
+			isFirst = settings.nullAfterPath
+			if isFirst and not settings.lineNumbers and not hasColumn and not settings.byteOffsets 'alone'
+				self.push(links.closed())
+				out.push(0)
+				return
+			end 'alone'
+			if isFirst then out.push(0)
+		end 'path'
+		if settings.lineNumbers then isFirst = self.pushNext("{number}", color: settings.colors.line.clone(), separator: separator, isFirst: isFirst)
+		if hasColumn then isFirst = self.pushNext("{column.clone().unwrap()}", color: settings.colors.column.clone(), separator: separator, isFirst: isFirst)
+		if settings.byteOffsets then isFirst = self.pushNext("{offset}", color: settings.colors.column.clone(), separator: separator, isFirst: isFirst)
+		self.push(links.closed())
+		if not isFirst then self.push(separator)
+	end 'pushLinkedFields'
+
+	// pushNext writes a field after a separator, which the first has not, and gives that the next is not the first.
+	function pushNext(mutates self, text String, color String, separator String, isFirst bool) returns bool
+		if not isFirst then self.push(separator)
+		self.pushColored(text, color: color)
+		return false
+	end 'pushNext'
+
+	// pushFields writes what comes before a line's text: its file, number, column and offset, those asked for.
+	function pushFields(mutates self, isMatch bool, number Count, column Option with Count, offset Count)
+		if links.isOn() and settings.fileNames and (links.isByLine or not settings.heading) 'linked'
+			self.pushLinkedFields(isMatch, number: number, column: column, offset: offset)
+			return
+		end 'linked'
+		if settings.fileNames and not settings.heading then self.pushPathField(isMatch)
+		let isPlain = not settings.colored and not settings.columns and not settings.byteOffsets
+		if isPlain and settings.lineNumbers 'plain'
+			pushNumber(out, number: number)
+			out.append(settings.matchSeparator.toByteArray() if isMatch else settings.contextFieldSeparator.toByteArray())
+		end 'plain'
+		if isPlain then return
+		let separator = settings.matchSeparator.clone() if isMatch else settings.contextFieldSeparator.clone()
+		if settings.lineNumbers 'number'
+			let color = settings.colors.line.clone()
+			self.pushColored("{number}", color: color)
+			self.push(separator)
+		end 'number'
+		match column 'column'
+			some(c) then self.pushColumn(c, separator: separator)
+			none then self.push("")
+		end 'column'
+		if settings.byteOffsets 'offset'
+			let color = settings.colors.column.clone()
+			self.pushColored("{offset}", color: color)
+			self.push(separator)
+		end 'offset'
+	end 'pushFields'
+
+	function pushColumn(mutates self, column Count, separator String)
+		if not settings.columns then return
+		let color = settings.colors.column.clone()
+		self.pushColored("{column}", color: color)
+		self.push(separator)
+	end 'pushColumn'
+
+	export function separator(mutates self)
+		match settings.contextSeparator.clone() 'text'
+			some(text) then self.pushSeparator(text.clone())
+			none then self.push("")
+		end 'text'
+	end 'separator'
+
+	function pushSeparator(mutates self, text String)
+		self.push(text)
+		out.push(0x0A)
+	end 'pushSeparator'
+
+	// context writes a line that is not selected, or with -v the matches of which are not told.
+	export function context(mutates self, bytes ByteArray, block Block, number Count, offset Count, stop Count)
+		self.pushHeading()
+		self.pushFields(false, number: number, column: Option.none, offset: offset)
+		if self.isTooLong(block, stop: stop) 'long'
+			self.pushOmitted(bytes, block: block, stop: stop, matches: Matches.create(0), isMatch: false)
+			return
+		end 'long'
+		self.pushBytes(bytes, first: self.trimmed(bytes, block: block, stop: stop), last: stop)
+		self.endLine(bytes, block: block, stop: stop)
+	end 'context'
+
+	// endLine writes the line's own terminator, or one where the file ends without.
+	function endLine(mutates self, bytes ByteArray, block Block, stop Count)
+		if block.stop > stop 'own'
+			self.pushBytes(bytes, first: stop, last: block.stop)
+		end 'own' else 'none'
+			self.pushLineEnd()
+		end 'none'
+	end 'endLine'
+
+	function isTooLong(block Block, stop Count) returns bool
+		return settings.mostColumns > 0 and stop > block.start and stop - block.start > settings.mostColumns
+	end 'isTooLong'
+
+	// trimmed is where the text to write of a line starts.
+	function trimmed(bytes ByteArray, block Block, stop Count) returns Count
+		var first = block.start
+		if not settings.trim then return first
+		while first < stop and isAsciiSpace(try bytes.get(first) otherwise 0) 'space'
+			first = after(first)
+		end 'space'
+		return first
+	end 'trimmed'
+
+	// selected writes selected lines, or their matches alone, which are places of the bytes. The offset and the number are those of the
+	// first line.
+	export function selected(mutates self, bytes ByteArray, block Block, number Count, offset Count, matches Matches)
+		self.pushHeading()
+		if matches.isEmpty() or (not settings.onlyMatching and not settings.perMatch) 'lines'
+			self.selectedLines(bytes, block: block, number: number, offset: offset, matches: matches)
+			return
+		end 'lines'
+		for hit in matches 'matches'
+			if settings.onlyMatching 'alone'
+				self.matched(bytes, block: block, number: number, offset: offset, hit: hit)
+				continue 'matches'
+			end 'alone'
+			let line = lines.blockOf(bytes, at: hit.start) if settings.multiline else block.clone()
+			let place = plus(number, other: lines.count(bytes, first: block.start, last: line.start)) if settings.multiline else number
+			self.selectedLine(bytes, block: line, number: place, offset: plus(offset, other: length(block.start, last: line.start)), matches: Matches from [hit.clone()], column: Option.some(columnOf(hit, block: line)))
+		end 'matches'
+	end 'selected'
+
+	// selectedLines writes each line with the column of the first match, wherever that lies.
+	function selectedLines(mutates self, bytes ByteArray, block Block, number Count, offset Count, matches Matches)
+		let column = Option.none if matches.isEmpty() else Option.some(columnOf(matches.get(0), block: block))
+		if not settings.multiline 'one'
+			self.selectedLine(bytes, block: block, number: number, offset: offset, matches: matches, column: column)
+			return
+		end 'one'
+		var at = block.start
+		var place = number
+		while at < block.stop 'lines'
+			let line = lines.blockOf(bytes, at: at)
+			self.selectedLine(bytes, block: line, number: place, offset: plus(offset, other: length(block.start, last: at)), matches: matches, column: column)
+			at = line.stop
+			place = after(place)
+		end 'lines'
+	end 'selectedLines'
+
+	// matched writes a match, each part of it that lies on a line on one of its own.
+	function matched(mutates self, bytes ByteArray, block Block, number Count, offset Count, hit regex.Match)
+		let column = columnOf(hit, block: block)
+		if not settings.multiline 'one'
+			self.part(bytes, part: hit, number: number, offset: plus(offset, other: length(block.start, last: hit.start)), column: column)
+			return
+		end 'one'
+		var at = hit.start
+		var place = plus(number, other: lines.count(bytes, first: block.start, last: at))
+		while at < hit.stop 'lines'
+			let line = lines.blockOf(bytes, at: at)
+			let stop = min(hit.stop, lines.textStop(bytes, block: line))
+			if at < stop then self.part(bytes, part: regex.Match.make(at, stop: stop), number: place, offset: plus(offset, other: length(block.start, last: at)), column: column)
+			at = line.stop
+			place = after(place)
+		end 'lines'
+	end 'matched'
+
+	function selectedLine(mutates self, bytes ByteArray, block Block, number Count, offset Count, matches Matches, column Option with Count)
+		let stop = lines.textStop(bytes, block: block)
+		self.pushFields(true, number: number, column: column, offset: offset)
+		if self.isTooLong(block, stop: stop) 'long'
+			self.pushOmitted(bytes, block: block, stop: stop, matches: matches, isMatch: true)
+			return
+		end 'long'
+		let first = self.trimmed(bytes, block: block, stop: stop)
+		self.pushMatched(bytes, first: first, last: stop, matches: matches)
+		self.endLine(bytes, block: block, stop: stop)
+	end 'selectedLine'
+
+	// pushMatched writes a run of the bytes with its matches in their colour.
+	function pushMatched(mutates self, bytes ByteArray, first Count, last Count, matches Matches)
+		if not settings.colored or settings.colors.matched.isEmpty() 'plain'
+			self.pushBytes(bytes, first: first, last: last)
+			return
+		end 'plain'
+		let color = settings.colors.matched.clone()
+		var at = first
+		for hit in matches 'matches'
+			let start = max(hit.start, at)
+			let stop = min(hit.stop, last)
+			if start >= stop then continue 'matches'
+			self.pushBytes(bytes, first: at, last: start)
+			self.push(color)
+			self.pushBytes(bytes, first: start, last: stop)
+			self.push(settings.colors.ended.clone())
+			at = stop
+		end 'matches'
+		self.pushBytes(bytes, first: at, last: last)
+	end 'pushMatched'
+
+	// pushOmitted says that a line is longer than is written, after its beginning where a preview is asked for.
+	function pushOmitted(mutates self, bytes ByteArray, block Block, stop Count, matches Matches, isMatch bool)
+		if settings.previewColumns 'preview'
+			let cut = characterStart(bytes, at: min(try block.start + settings.mostColumns otherwise stop, stop))
+			self.pushMatched(bytes, first: block.start, last: cut, matches: matches)
+			var more = 0 as Count
+			for hit in matches 'matches'
+				if hit.start >= cut and hit.start < stop then more = after(more)
+			end 'matches'
+			if not isMatch or matches.isEmpty() 'end'
+				self.push(" [... omitted end of long line]")
+			end 'end' else 'more'
+				self.push(" [... {more} more match{"" if more == 1 else "es"}]")
+			end 'more'
+			self.pushLineEnd()
+			return
+		end 'preview'
+		if not isMatch 'context'
+			self.push("[Omitted long context line]")
+		end 'context' else if matches.isEmpty() or settings.onlyMatching 'matching'
+			self.push("[Omitted long matching line]")
+		end 'matching' else 'counted'
+			self.push("[Omitted long line with {matches.count()} matches]")
+		end 'counted'
+		self.pushLineEnd()
+	end 'pushOmitted'
+
+	// part writes a part of a line alone (`-o`).
+	function part(mutates self, bytes ByteArray, part regex.Match, number Count, offset Count, column Count)
+		self.pushFields(true, number: number, column: Option.some(column), offset: offset)
+		let whole = Block.make(part.start, stop: part.stop)
+		if self.isTooLong(whole, stop: part.stop) 'long'
+			self.pushOmitted(bytes, block: whole, stop: part.stop, matches: Matches from [part.clone()], isMatch: true)
+			return
+		end 'long'
+		self.pushMatched(bytes, first: self.trimmed(bytes, block: whole, stop: part.stop), last: part.stop, matches: Matches from [part.clone()])
+		self.pushLineEnd()
+	end 'part'
+
+	// total writes how many lines or matches the file has.
+	export function total(mutates self, count Count)
+		if settings.fileNames 'path'
+			self.pushPath()
+			if settings.nullAfterPath 'null'
+				out.push(0)
+			end 'null' else 'separated'
+				let separator = settings.matchSeparator.clone()
+				self.push(separator)
+			end 'separated'
+		end 'path'
+		self.push("{count}")
+		self.pushLineEnd()
+	end 'total'
+
+	export function name(mutates self)
+		self.pushPath()
+		if settings.nullAfterPath 'null'
+			out.push(0)
+		end 'null' else 'line'
+			out.push(0x0A)
+		end 'line'
+	end 'name'
+
+	// note writes a line about the file, after its name where names are written.
+	export function note(mutates self, text String)
+		if settings.fileNames 'path'
+			self.pushPath()
+			self.push(": ")
+		end 'path'
+		self.push("{text}\n")
+	end 'note'
+
+	// replaced is the bytes from first to last with each match replaced, and the places of what replaced them.
+	export function replaced(bytes ByteArray, first Count, last Count, matches Matches, groups GroupLists) returns (ByteArray, Matches)
+		var text = ByteArray.create(0)
+		var places = Matches.create(0)
+		var at = first
+		for (i, hit) in matches.enumerated() 'matches'
+			pushSlice(text, bytes: bytes, first: at, last: hit.start)
+			let start = text.count()
+			let slots = try groups.get(i) otherwise panic("Printer.replaced: the groups of each match")
+			for part in replacement 'parts'
+				match part 'part'
+					text(literal) then text.append(literal.clone())
+					group(index) then pushGroup(text, bytes: bytes, slots: slots, index: index)
+				end 'part'
+			end 'parts'
+			places.push(regex.Match.make(start, stop: text.count()))
+			at = hit.stop
+		end 'matches'
+		pushSlice(text, bytes: bytes, first: at, last: last)
+		return (text, places)
+	end 'replaced'
+end 'Printer'
+
+export typealias GroupLists = Array with regex.Counts
+
+// pushNumber writes a number in decimal.
+function pushNumber(mutates text ByteArray, number Count)
+	if number >= 10 then pushNumber(text, number: number / 10)
+	text.push((0x30 + number mod 10) as Byte)
+end 'pushNumber'
+
+function pushSlice(mutates text ByteArray, bytes ByteArray, first Count, last Count)
+	if first >= last then return
+	text.append((try bytes.slice(first, endIndex: last) otherwise panic("pushSlice: a part of the bytes")).toArray())
+end 'pushSlice'
+
+function pushGroup(mutates text ByteArray, bytes ByteArray, slots regex.Counts, index Count)
+	let slot = try index * 2 otherwise return
+	let start = try slots.get(slot) otherwise return
+	let stop = try slots.get(after(slot)) otherwise return
+	if start == regex.unset or stop == regex.unset then return
+	pushSlice(text, bytes: bytes, first: start, last: stop)
+end 'pushGroup'
+
+function columnOf(hit regex.Match, block Block) returns Count
+	return after(try hit.start - block.start otherwise 0)
+end 'columnOf'
+
+function isAsciiSpace(byte Byte) returns bool
+	return byte == 0x20 or (byte >= 0x09 and byte <= 0x0D)
+end 'isAsciiSpace'
+
+// characterStart is the place, or the start of the character that it lies within.
+function characterStart(bytes ByteArray, at Count) returns Count
+	var start = at
+	while start > 0 and ((try bytes.get(start) otherwise 0) and 0xC0) == 0x80 'tail'
+		start = start - 1
+	end 'tail'
+	return start
+end 'characterStart'
+
+// replacementOf is the parts of a replacement's text: $1, ${1}, $name, ${name} and $$. A name takes every letter, digit and
+// underscore that follows it, and one that no group has is replaced by nothing.
+function replacementOf(replacement Option with String, finder Finder) returns Replacements
+	var parts = Replacements.create(0)
+	var literal = ByteArray.create(0)
+	let text = replacement.clone().unwrap() if replacement.isSome() else ""
+	let bytes = text.toByteArray()
+	var i = 0 as Count
+	while i < bytes.count() 'bytes'
+		let byte = bytes.get(i)
+		let next = try bytes.get(after(i)) otherwise 0
+		if byte != 0x24 'plain'
+			literal.push(byte)
+			i = after(i)
+			continue 'bytes'
+		end 'plain'
+		if next == 0x24 'dollar'
+			literal.push(0x24)
+			i = after(after(i))
+			continue 'bytes'
+		end 'dollar'
+		let braced = next == 0x7B
+		let first = after(after(i)) if braced else after(i)
+		var last = first
+		while last < bytes.count() and (isNameByte(bytes.get(last)) if not braced else bytes.get(last) != 0x7D) 'name'
+			last = after(last)
+		end 'name'
+		if last == first or (braced and last >= bytes.count()) 'alone'
+			literal.push(byte)
+			i = after(i)
+			continue 'bytes'
+		end 'alone'
+		parts.push(ReplacementPart.text(literal))
+		literal = ByteArray.create(0)
+		let name = text.sliceBytes(first, endPos: last)
+		let number = try Count.fromDigits(name, base: 10) otherwise regex.unset
+		if number != regex.unset 'numbered'
+			parts.push(ReplacementPart.group(number))
+		end 'numbered' else 'named'
+			match finder.groupIndex(name) 'group'
+				some(index) then parts.push(ReplacementPart.group(index))
+				none then parts.push(ReplacementPart.text(ByteArray.create(0)))
+			end 'group'
+		end 'named'
+		i = after(last) if braced else last
+	end 'bytes'
+	parts.push(ReplacementPart.text(literal))
+	return parts
+end 'replacementOf'
+
+function isNameByte(byte Byte) returns bool
+	return (byte >= 0x30 and byte <= 0x39) or (byte >= 0x41 and byte <= 0x5A) or byte == 0x5F or (byte >= 0x61 and byte <= 0x7A)
+end 'isNameByte'

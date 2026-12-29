@@ -1,0 +1,525 @@
+// The files below the paths of the command line, but for those that the rules leave out.
+
+// Found is a file to search: its path, and the name that it is shown by.
+export type Found
+	export var path as FilePath
+	export var shown as String
+	// isNamed is whether the command line names it.
+	export var isNamed as bool
+
+	static function make(consumes path FilePath, consumes shown String, isNamed bool) returns Found
+		return Found{path: path, shown: shown, isNamed: isNamed}
+	end 'make'
+end 'Found'
+
+export typealias FoundList = Array with Found
+
+// Level is the ignore files of one directory.
+type Level
+	// from is where a path below the directory starts, in the whole path.
+	var from as Count
+	var hasGit = false
+	var own as Rules
+	var dot as Rules
+	var git as Rules
+	var exclude as Rules
+
+	static function at(from Count, ignoreCase bool) returns Level
+		return Level{from: from, own: Rules.empty(ignoreCase), dot: Rules.empty(ignoreCase), git: Rules.empty(ignoreCase), exclude: Rules.empty(ignoreCase)}
+	end 'at'
+end 'Level'
+
+typealias Levels = Array with frozen with Level
+
+// Place is a directory to walk, with all that a walk of it needs to know of the directories above.
+export type Place
+	var path as FilePath
+	// shown is what the names of its entries are shown after.
+	var shown as String
+	// whole is the absolute path of the directory with / between names, and one after the last.
+	var whole as String
+	var depth as Count
+	// levels is the ignore files of the directories above, the innermost last.
+	var levels as Levels
+	// above is the directories that it is in, where links are followed.
+	var above as FilePathArray
+
+	static function make(consumes path FilePath, consumes shown String, consumes whole String, depth Count, consumes levels Levels, consumes above FilePathArray) returns Place
+		return Place{path: path, shown: shown, whole: whole, depth: depth, levels: levels, above: above}
+	end 'make'
+end 'Place'
+
+export typealias PlaceList = Array with Place
+
+// Step is what a walk comes to.
+export union Step
+	file(found Found)
+	directory(place Place)
+end 'Step'
+
+export typealias Steps = Array with Step
+
+// SurveyError is why no walk is made.
+export union SurveyError implements Error
+	glob(error GlobError)
+	mounts(error MountError)
+
+	export function text() returns String
+		return match self 'error'
+			glob(error) gives error.text()
+			mounts(error) gives error.text()
+		end 'error'
+	end 'text'
+end 'SurveyError'
+
+function mountsFor(settings frozen with settings.Settings) returns Option with frozen with Mounts throws SurveyError
+	if not settings.oneFileSystem then return Option.none
+	let known = try Mounts.read() otherwise (error) 'untold'
+		throw SurveyError.mounts(error)
+	end 'untold'
+	return Option.some(freeze(known))
+end 'mountsFor'
+
+// Surveyor reads directories one by one, and says what of each is walked. Each thread has its own.
+export type Surveyor
+	let settings as frozen with settings.Settings
+	let types as frozen with Types
+	let overrides as frozen with Rules
+	// base is the working directory, with / between names and one after the last.
+	let base as String
+	let named as frozen with Rules
+	let global as frozen with Rules
+	// mounts is where file systems are mounted, for a walk that stays on one.
+	let mounts as Option with frozen with Mounts
+	// problems is what went wrong since the caller last took it.
+	export var problems = StringArray.create(0)
+	// notes is the same of what leaves the exit code as it is.
+	export var notes = StringArray.create(0)
+
+	export static function make(settings frozen with settings.Settings, types frozen with Types) returns Surveyor throws SurveyError
+		var overrides = Rules.empty(settings.ignoreCaseOfGlobs)
+		var insensitive = false
+		for rule in settings.globs 'globs'
+			if rule.ignoreCase then insensitive = true
+		end 'globs'
+		if insensitive then overrides = Rules.empty(true)
+		for rule in settings.globs 'globs'
+			try overrides.addOverride(rule.glob) otherwise (error) 'refused'
+				throw SurveyError.glob(error)
+			end 'refused'
+		end 'globs'
+		let here = try Directory.currentPath() otherwise FilePath.empty()
+		var notes = StringArray.create(0)
+		let named = namedRules(settings, notes: notes)
+		let global = globalRules(settings, notes: notes)
+		return Surveyor{settings: settings.clone(), types: types.clone(), overrides: freeze(overrides), base: "{slashed(here.path)}/", named: freeze(named), global: freeze(global), mounts: try mountsFor(settings), notes: notes}
+	end 'make'
+
+	// roots is the step that each path of the command line is.
+	export function roots(mutates self) returns Steps
+		var steps = Steps.create(0)
+		for path in settings.paths.clone() 'paths'
+			let step = self.start(path)
+			if step.isSome() then steps.push(step.unwrap())
+		end 'paths'
+		return steps
+	end 'roots'
+
+	// start is the step that a path of the command line is.
+	export function start(mutates self, spelled String) returns Option with Step
+		let path = try FilePath.from(spelled) otherwise 'unnamed'
+			problems.push("{spelled}: no such file or directory")
+			return Option.none
+		end 'unnamed'
+		if spelled != "-" and not File.exists(path) 'missing'
+			problems.push("{spelled}: no such file or directory")
+			return Option.none
+		end 'missing'
+		if spelled == "-" or not Directory.exists(path) then return Option.some(Step.file(Found.make(path, shown: spelled.clone(), isNamed: true)))
+		if settings.mostDepth.reached(0) then return Option.none
+		var levels = Levels.create(0)
+		let whole = slashed(path.resolve(try Directory.currentPath() otherwise FilePath.empty()).path)
+		if settings.ignoreParent then self.pushParents(levels, whole: whole)
+		let shown = "" if settings.isDefaultPath else spelled.clone() if endsWithSeparator(spelled) else "{spelled}{FilePath.separator()}"
+		return Option.some(Step.directory(Place.make(path, shown: shown, whole: whole if whole.endsWith("/") else "{whole}/", depth: 0, levels: levels, above: FilePathArray.create(0))))
+	end 'start'
+
+	// pushParents reads the ignore files of the directories above one, from the root down.
+	function pushParents(mutates self, mutates levels Levels, whole String)
+		var stop = 0 as Count
+		while stop < whole.byteLength() 'names'
+			if whole.byteAt(stop) != slash 'name'
+				stop = after(stop)
+				continue 'names'
+			end 'name'
+			let directory = whole.sliceBytes(0, endPos: after(stop)).clone()
+			stop = after(stop)
+			if stop >= whole.byteLength() then return
+			let path = try FilePath.from(directory) otherwise continue 'names'
+			var names = StringArray.create(0)
+			for name in [".git", ".gitignore", ".ignore", ".rgignore"] 'files'
+				if File.exists(path.join(name)) then names.push(name.clone())
+			end 'files'
+			self.pushLevel(levels, path: path, whole: directory, names: names)
+		end 'names'
+	end 'pushParents'
+
+	// pushLevel adds the ignore files among the names of a directory, where there are any.
+	function pushLevel(mutates self, mutates levels Levels, path FilePath, whole String, names StringArray)
+		var level = Level.at(whole.byteLength(), ignoreCase: settings.ignoreCaseOfFiles)
+		var isNeeded = false
+		for name in names 'names'
+			if name == ".git" 'git'
+				level.hasGit = true
+				isNeeded = true
+				if settings.ignoreVcs and settings.ignoreExclude then level.exclude = self.readRules(path.join(".git").join("info").join("exclude"), isAsked: false)
+			end 'git'
+			if name == ".gitignore" and settings.ignoreVcs 'gitignore'
+				level.git = self.readRules(path.join(name), isAsked: true)
+				isNeeded = true
+			end 'gitignore'
+			if name == ".ignore" and settings.ignoreDot 'ignore'
+				level.dot = self.readRules(path.join(name), isAsked: true)
+				isNeeded = true
+			end 'ignore'
+			if name == ".rgignore" and settings.ignoreDot 'own'
+				level.own = self.readRules(path.join(name), isAsked: true)
+				isNeeded = true
+			end 'own'
+		end 'names'
+		if isNeeded then levels.push(freeze(level))
+	end 'pushLevel'
+
+	function readRules(mutates self, path FilePath, isAsked bool) returns Rules
+		var rules = Rules.empty(settings.ignoreCaseOfFiles)
+		let text = try File.readText(path) otherwise 'unread'
+			if isAsked then notes.push("{path.path}: the ignore file cannot be read")
+			return rules
+		end 'unread'
+		tellWrong(notes, name: path.path, wrong: rules.addLines(text), settings: settings)
+		return rules
+	end 'readRules'
+
+	// read is what the walk of a directory comes to, in its order.
+	export function read(mutates self, place Place) returns Steps
+		var steps = Steps.create(0)
+		var entries = try Directory.entries(place.path) otherwise 'unlisted'
+			problems.push("{place.path.path}: the directory cannot be read")
+			return steps
+		end 'unlisted'
+		var names = StringArray.create(0)
+		for entry in entries 'names'
+			if entry.name.startsWith(".") then names.push(entry.name.clone())
+		end 'names'
+		match settings.order 'order'
+			unordered then sortEntries(entries, isByPath: false, reversed: false)
+			by(key, reversed) then sortEntries(entries, isByPath: key == settings.SortKey.path, reversed: reversed)
+		end 'order'
+		var levels = place.levels.clone()
+		self.pushLevel(levels, path: place.path, whole: place.whole, names: names)
+		var isInRepository = not settings.requireGit
+		for level in levels 'levels'
+			if level.hasGit then isInRepository = true
+		end 'levels'
+		for entry in entries 'entries'
+			let step = self.stepTo(entry, place: place, levels: levels, isInRepository: isInRepository)
+			if step.isSome() then steps.push(step.unwrap())
+		end 'entries'
+		return steps
+	end 'read'
+
+	// leavesSystem is whether a directory is on another file system than the one above it, for a walk that stays on one.
+	function leavesSystem(whole String, above String) returns bool
+		return match mounts 'mounts'
+			some(known) gives known.leaves(whole, above: above)
+			none gives false
+		end 'mounts'
+	end 'leavesSystem'
+
+	// stepTo is the step to an entry of a directory, none where it is not walked.
+	function stepTo(mutates self, entry DirectoryEntry, place Place, levels Levels, isInRepository bool) returns Option with Step
+		var kind = entry.kind
+		let isLink = kind == FileKind.symbolicLink or kind == FileKind.junction
+		if isLink and not settings.followLinks then return Option.none
+		let path = place.path.join(entry.name)
+		let shown = "{place.shown}{entry.name}"
+		if isLink 'link'
+			let target = try File.mode(path) otherwise 'broken'
+				problems.push("{shown}: no such file or directory")
+				return Option.none
+			end 'broken'
+			kind = target.kind
+			if kind == FileKind.directory and isAbove(path, place: place) 'loop'
+				problems.push("File system loop found: {shown} points to an ancestor")
+				return Option.none
+			end 'loop'
+		end 'link'
+		let isDirectory = kind == FileKind.directory
+		let whole = "{place.whole}{entry.name}"
+		if self.isLeftOut(whole, name: place.whole.byteLength(), isDirectory: isDirectory, levels: levels, isInRepository: isInRepository) then return Option.none
+		if isDirectory 'directory'
+			if self.leavesSystem(whole, above: place.whole) then return Option.none
+			let depth = after(place.depth)
+			if settings.mostDepth.reached(depth) then return Option.none
+			var above = FilePathArray.create(0)
+			if settings.followLinks 'above'
+				above = place.above.clone()
+				above.push(place.path.clone())
+			end 'above'
+			return Option.some(Step.directory(Place.make(path, shown: "{shown}{FilePath.separator()}", whole: "{whole}/", depth: depth, levels: levels.clone(), above: above)))
+		end 'directory'
+		if kind != FileKind.regular or not self.isSmallEnough(path) then return Option.none
+		return Option.some(Step.file(Found.make(path, shown: shown, isNamed: false)))
+	end 'stepTo'
+
+	function isSmallEnough(path FilePath) returns bool
+		return match settings.mostSize 'most'
+			noLimit gives true
+			most(_) gives settings.mostSize.allows((try File.info(path) otherwise return true).size as Count)
+		end 'most'
+	end 'isSmallEnough'
+
+	// isLeftOut is whether an entry is not searched. The globs of the command line come before the ignore files, and those before
+	// the types; a name that begins with a dot is left out where none of them keeps it.
+	function isLeftOut(whole String, name Count, isDirectory bool, levels Levels, isInRepository bool) returns bool
+		let fromBase = base.byteLength() if whole.startsWith(base) else 0 as Count
+		if not overrides.isEmpty() 'overrides'
+			let said = overrides.said(whole, from: fromBase, name: name, isDirectory: isDirectory)
+			if said != Verdict.unsaid then return said == Verdict.kept
+			if overrides.excludes and not isDirectory then return true
+		end 'overrides'
+		var isKept = false
+		let ignored = self.ignoredBy(whole, name: name, isDirectory: isDirectory, fromBase: fromBase, levels: levels, isInRepository: isInRepository)
+		if ignored == Verdict.ignored then return true
+		if ignored == Verdict.kept then isKept = true
+		if not isDirectory 'types'
+			let said = types.said(whole, name: name)
+			if said == Verdict.ignored then return true
+			if said == Verdict.kept then isKept = true
+		end 'types'
+		return not isKept and not settings.hidden and whole.byteAt(name) == 0x2E
+	end 'isLeftOut'
+
+	// ignoredBy is what the ignore files say, each kind of which the innermost directory's says first.
+	function ignoredBy(whole String, name Count, isDirectory bool, fromBase Count, levels Levels, isInRepository bool) returns Verdict
+		var own = Verdict.unsaid
+		var dot = Verdict.unsaid
+		var git = Verdict.unsaid
+		var exclude = Verdict.unsaid
+		var isPastRoot = not isInRepository
+		var i = levels.count()
+		while i > 0 'levels'
+			i = i - 1
+			let level = try levels.get(i) otherwise panic("Walker.ignoredBy: a level")
+			if own == Verdict.unsaid then own = level.own.said(whole, from: level.from, name: name, isDirectory: isDirectory)
+			if dot == Verdict.unsaid then dot = level.dot.said(whole, from: level.from, name: name, isDirectory: isDirectory)
+			if not isPastRoot 'git'
+				if git == Verdict.unsaid then git = level.git.said(whole, from: level.from, name: name, isDirectory: isDirectory)
+				if exclude == Verdict.unsaid then exclude = level.exclude.said(whole, from: level.from, name: name, isDirectory: isDirectory)
+				if level.hasGit then isPastRoot = true
+			end 'git'
+		end 'levels'
+		for said in [own, dot, git, exclude] 'said'
+			if said != Verdict.unsaid then return said
+		end 'said'
+		if isInRepository 'global'
+			let said = global.said(whole, from: fromBase, name: name, isDirectory: isDirectory)
+			if said != Verdict.unsaid then return said
+		end 'global'
+		return named.said(whole, from: fromBase, name: name, isDirectory: isDirectory)
+	end 'ignoredBy'
+end 'Surveyor'
+
+// Walker gives the files of a walk one by one, in the order that was asked for.
+export type Walker
+	export var surveyor as Surveyor
+	let settings as frozen with settings.Settings
+	// left is the steps still to take, the next one last.
+	var left as Steps
+	// timed is every file, the last first, where the order is one of time.
+	var timed as Option with TimedFiles
+
+	export static function make(consumes surveyor Surveyor) returns Walker
+		let settings = surveyor.settings.clone()
+		var walker = Walker{surveyor: surveyor, settings: settings, left: Steps.create(0), timed: Option.none}
+		let roots = walker.surveyor.roots()
+		walker.pushAll(roots)
+		return walker
+	end 'make'
+
+	// next is the next file, none where there are no more.
+	export function next(mutates self) returns Option with Found
+		return match settings.order 'order'
+			unordered gives self.nextWalked()
+			by(key, reversed) gives self.nextWalked() if key == settings.SortKey.path else self.nextTimed(key, reversed: reversed)
+		end 'order'
+	end 'next'
+
+	function nextTimed(mutates self, key settings.SortKey, reversed bool) returns Option with Found
+		if not timed.isSome() 'gather'
+			var files = TimedFiles.create(0)
+			while true 'files'
+				let next = self.nextWalked()
+				if not next.isSome() then break 'files'
+				let found = next.unwrap()
+				let time = timeOf(found.path, key: key)
+				files.push(TimedFile.make(found, time: time, place: files.count()))
+			end 'files'
+			files.sortBy(function(a TimedFile, b TimedFile) gives b.compare(a, reversed: reversed))
+			timed = Option.some(files)
+		end 'gather'
+		return match timed 'timed'
+			some(mutates files) gives lastOf(files)
+			none gives Option.none
+		end 'timed'
+	end 'nextTimed'
+
+	function nextWalked(mutates self) returns Option with Found
+		while true 'steps'
+			let step = try left.pop() otherwise return Option.none
+			match consumes step 'step'
+				file(found) then return Option.some(found)
+				directory(place) then self.enter(place)
+			end 'step'
+		end 'steps'
+		return Option.none
+	end 'nextWalked'
+
+	function enter(mutates self, place Place)
+		self.pushAll(surveyor.read(place))
+	end 'enter'
+
+	// pushAll puts steps before those still to take.
+	function pushAll(mutates self, consumes steps Steps)
+		var rest = steps
+		while not rest.isEmpty() 'steps'
+			left.push(rest.pop())
+		end 'steps'
+	end 'pushAll'
+end 'Walker'
+
+function namedRules(settings frozen with settings.Settings, mutates notes StringArray) returns Rules
+	var rules = Rules.empty(settings.ignoreCaseOfFiles)
+	if not settings.ignoreNamed then return rules
+	for name in settings.ignoreFiles 'files'
+		let path = try FilePath.from(name) otherwise continue 'files'
+		let text = try File.readText(path) otherwise 'unread'
+			notes.push("{name}: the ignore file cannot be read")
+			continue 'files'
+		end 'unread'
+		tellWrong(notes, name: name, wrong: rules.addLines(text), settings: settings)
+	end 'files'
+	return rules
+end 'namedRules'
+
+function globalRules(settings frozen with settings.Settings, mutates notes StringArray) returns Rules
+	var rules = Rules.empty(settings.ignoreCaseOfFiles)
+	if not settings.ignoreVcs or not settings.ignoreGlobal then return rules
+	let file = globalIgnoreFile()
+	if not file.isSome() then return rules
+	let path = file.unwrap()
+	let text = try File.readText(path) otherwise return rules
+	tellWrong(notes, name: path.path, wrong: rules.addLines(text), settings: settings)
+	return rules
+end 'globalRules'
+
+function tellWrong(mutates notes StringArray, name String, wrong StringArray, settings frozen with settings.Settings)
+	if not settings.ignoreMessages then return
+	for what in wrong 'wrong'
+		notes.push("{name}: {what}")
+	end 'wrong'
+end 'tellWrong'
+
+// isAbove is whether a link in a directory leads to a directory that the walk is in.
+function isAbove(path FilePath, place Place) returns bool
+	let target = try path.resolvedPhysically() otherwise return true
+	if (try place.path.resolvedPhysically() otherwise target.clone()) == target then return true
+	for outer in place.above 'above'
+		if (try outer.resolvedPhysically() otherwise target.clone()) == target then return true
+	end 'above'
+	return false
+end 'isAbove'
+
+// TimedFile is a file with the time that it is ordered by. Files of one time stay in the order of the walk.
+type TimedFile
+	var found as Found
+	var time as Timestamp
+	var place as Count
+
+	static function make(consumes found Found, time Timestamp, place Count) returns TimedFile
+		return TimedFile{found: found, time: time.clone(), place: place}
+	end 'make'
+
+	function compare(other TimedFile, reversed bool) returns Ordering
+		if time == other.time then return place.compare(other.place)
+		return other.time.compare(time) if reversed else time.compare(other.time)
+	end 'compare'
+end 'TimedFile'
+
+typealias TimedFiles = Array with TimedFile
+
+function lastOf(mutates files TimedFiles) returns Option with Found
+	let last = try files.pop() otherwise return Option.none
+	return Option.some(last.found.clone())
+end 'lastOf'
+
+function timeOf(path FilePath, key settings.SortKey) returns Timestamp
+	let info = try File.info(path) otherwise return Timestamp.fromUnixSeconds(0)
+	return match key 'key'
+		path or
+		modified gives info.modifiedTime.clone()
+		accessed gives info.accessedTime.clone()
+		created gives createdOf(info)
+	end 'key'
+end 'timeOf'
+
+function createdOf(info FileInfo) returns Timestamp
+	return match info.createdTime 'created'
+		time(stamp) gives stamp.clone()
+		notReported gives info.modifiedTime.clone()
+	end 'created'
+end 'createdOf'
+
+function sortEntries(mutates entries DirectoryEntryArray, isByPath bool, reversed bool)
+	if not isByPath then return
+	entries.sortBy(function(x DirectoryEntry, y DirectoryEntry) gives y.name.compare(x.name) if reversed else x.name.compare(y.name))
+end 'sortEntries'
+
+// slashed is a path with / between its names on every host.
+function slashed(path String) returns String
+	return FilePath.toSlash(path)
+end 'slashed'
+
+function endsWithSeparator(path String) returns bool
+	if path.isEmpty() then return false
+	return FilePath.isSeparator(path.byteAt(try path.byteLength() - 1 otherwise 0))
+end 'endsWithSeparator'
+
+// globalIgnoreFile is the ignore file that git's configuration names, or the one that git reads where it names none.
+function globalIgnoreFile() returns Option with FilePath
+	let home = try Process.environmentVariable("HOME") otherwise try Process.environmentVariable("USERPROFILE") otherwise ""
+	let configured = try Process.environmentVariable("XDG_CONFIG_HOME") otherwise ""
+	let configuration = configured if not configured.isEmpty() else "{home}/.config"
+	for file in ["{home}/.gitconfig", "{configuration}/git/config"] 'files'
+		let path = try FilePath.from(file) otherwise continue 'files'
+		let text = try File.readText(path) otherwise continue 'files'
+		let named = excludesFileIn(text)
+		if named.isEmpty() then continue 'files'
+		let whole = "{home}{named.sliceBytes(1, endPos: named.byteLength())}" if named.startsWith("~/") else named
+		return Option.some(try FilePath.from(whole) otherwise return Option.none)
+	end 'files'
+	return Option.some(try FilePath.from("{configuration}/git/ignore") otherwise return Option.none)
+end 'globalIgnoreFile'
+
+// excludesFileIn is the value of core.excludesFile in the text of a configuration, empty where it has none.
+function excludesFileIn(text String) returns String
+	for line in text.split("\n") 'lines'
+		let entry = line.trim()
+		if not entry.toLower().startsWith("excludesfile") then continue 'lines'
+		let equals = try ByteSearch.findByte(0x3D, within: entry.toByteArray()) as Count otherwise continue 'lines'
+		let value = entry.sliceBytes(after(equals), endPos: entry.byteLength()).trim()
+		if value.startsWith("\"") and value.endsWith("\"") and value.byteLength() > 1 then return value.sliceBytes(1, endPos: value.byteLength() - 1).clone()
+		return value.clone()
+	end 'lines'
+	return ""
+end 'excludesFileIn'

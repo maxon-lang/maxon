@@ -1,0 +1,213 @@
+// The content of a Zstandard file (RFC 8878), read a block at a time.
+
+let frameMagic = 0xFD2FB528 as Count
+
+// A frame that holds no content has a magic number that ends in any of sixteen ways.
+let skippableMagic = 0x184D2A50 as Count
+
+// mostWindow is how far back a match may reach, the limit of the `zstd` command.
+let mostWindow = 134217728 as Count
+
+let mostBlock = 131072 as Count
+
+let readBytes = 65536
+
+// Part is what comes next in the file.
+enum Part
+	frame
+	block
+	checksum
+end 'Part'
+
+export type ZstdReader uses Source where Source implements ByteSource
+	export var source as Source
+	// raw is what was read of the file, the bytes before at used up.
+	var raw = ByteArray.create(0)
+	var at = 0 as Count
+	var part = Part.frame
+	var hasFrame = false
+	var hasChecksum = false
+	var windowSize = 0 as Count
+	// window is the content that a match may reach back into, and after it what was decoded and not given yet.
+	var window = ByteArray.create(0)
+	var written = 0 as Count
+	var given = 0 as Count
+	var decoder as BlockDecoder
+	var hash as Hash
+
+	export static function over(consumes source Source) returns Self
+		return Self{source: source, decoder: BlockDecoder.make(), hash: Hash.empty()}
+	end 'over'
+
+	export function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		while given == written 'parts'
+			if not (try self.step()) then return ByteArray.create(0)
+		end 'parts'
+		let stop = min(written, plus(given, other: most as Count))
+		var out = ByteArray.create(0)
+		appendPart(out, bytes: window, first: given, last: stop)
+		given = stop
+		return out
+	end 'readSome'
+
+	// holds reads until so many bytes are at hand, and is false where the file ends before.
+	function holds(mutates self, count Count) returns bool throws StreamError
+		while plus(at, other: count) > raw.count() 'reading'
+			let more = try source.readSome(readBytes)
+			if more.isEmpty() then return false
+			var rest = ByteArray.create(0)
+			appendPart(rest, bytes: raw, first: at, last: raw.count())
+			rest.append(more)
+			raw = rest
+			at = 0
+		end 'reading'
+		return true
+	end 'holds'
+
+	function needs(mutates self, count Count) throws StreamError
+		if not (try self.holds(count)) then throw StreamError.compressed(CompressionError.cutOff)
+	end 'needs'
+
+	// number takes an unsigned number of so many bytes, the lowest first.
+	function number(mutates self, bytes Count) returns Count throws StreamError
+		try self.needs(bytes)
+		var value = 0 as Count
+		var i = bytes
+		while i > 0 'bytes'
+			i = i - 1
+			value = ((value and 0xFFFFFFFFFFFFFF) shl 8) or (try raw.get(plus(at, other: i)) otherwise 0) as Count
+		end 'bytes'
+		at = plus(at, other: bytes)
+		return value
+	end 'number'
+
+	// step takes the next part of the file, and is false at its end.
+	function step(mutates self) returns bool throws StreamError
+		match part 'part'
+			frame then return try self.frame()
+			block then try self.block()
+			checksum then try self.checksum()
+		end 'part'
+		return true
+	end 'step'
+
+	function frame(mutates self) returns bool throws StreamError
+		if hasFrame and not (try self.holds(1)) then return false
+		let magic = try self.number(4)
+		hasFrame = true
+		if (magic and 0xFFFFFFF0) == skippableMagic 'skipped'
+			var left = try self.number(4)
+			while left > 0 'content'
+				let some = min(left, mostBlock)
+				try self.needs(some)
+				at = plus(at, other: some)
+				left = try left - some otherwise 0
+			end 'content'
+			return true
+		end 'skipped'
+		if magic != frameMagic then throw malformed("no frame where one was to begin")
+		let descriptor = try self.number(1)
+		if (descriptor and 8) != 0 then throw malformed("a reserved bit of a frame")
+		let isSingle = (descriptor and 32) != 0
+		hasChecksum = (descriptor and 4) != 0
+		var size = 0 as Count
+		if not isSingle 'window'
+			let coded = try self.number(1)
+			let base = power(10 + (coded shr 3))
+			size = plus(base, other: (base / 8) * (coded and 7))
+		end 'window'
+		let named = descriptor and 3
+		let dictionaryBytes = 0 as Count if named == 0 else power(named - 1)
+		if dictionaryBytes > 0 and (try self.number(dictionaryBytes)) != 0 then throw StreamError.compressed(CompressionError.unsupported("a zstd dictionary"))
+		let sizeCode = descriptor shr 6
+		let sizeBytes = power(sizeCode) if sizeCode > 0 else 1 as Count if isSingle else 0 as Count
+		let content = 0 as Count if sizeBytes == 0 else try self.number(sizeBytes)
+		if isSingle then size = plus(content, other: 256) if sizeBytes == 2 else content
+		if size > mostWindow then throw StreamError.compressed(CompressionError.unsupported("a zstd window of more than {mostWindow} bytes"))
+		windowSize = max(size, 1024)
+		written = 0
+		given = 0
+		decoder.begin()
+		hash = Hash.empty()
+		part = Part.block
+		return true
+	end 'frame'
+
+	function block(mutates self) throws StreamError
+		let head = try self.number(3)
+		let size = head shr 3
+		let kind = (head shr 1) and 3
+		if size > mostBlock or kind == 3 then throw malformed("a block's header")
+		self.makeRoom()
+		let from = written
+		if kind == 1 'repeated'
+			let byte = try raw.get(at) otherwise (try self.nextByte())
+			at = plus(at, other: 1)
+			for i in from upto plus(from, other: size) 'bytes'
+				try window.set(i, value: byte) otherwise panic("ZstdReader.block: the window has room")
+			end 'bytes'
+			written = plus(from, other: size)
+		end 'repeated' else 'held'
+			try self.needs(size)
+			let stop = plus(at, other: size)
+			if kind == 0 'raw'
+				copyBytes(window, to: from, bytes: raw, first: at, count: size)
+				written = plus(from, other: size)
+			end 'raw' else 'compressed'
+				var body = ByteArray.create(plus(size, other: padding), zeroed: false)
+				appendPart(body, bytes: raw, first: at, last: stop)
+				body.appendWord64(0)
+				written = try decoder.decode(body, size: size, window: window, from: from, reach: windowSize)
+			end 'compressed'
+			at = stop
+		end 'held'
+		if hasChecksum then hash.update(window, first: from, last: written)
+		if (head and 1) == 0 then return
+		part = Part.checksum if hasChecksum else Part.frame
+	end 'block'
+
+	function nextByte(mutates self) returns Byte throws StreamError
+		try self.needs(1)
+		return try raw.get(at) otherwise panic("ZstdReader.nextByte: a byte at hand")
+	end 'nextByte'
+
+	// makeRoom makes the window hold one more block, and leaves out what no match reaches any more once that is as much as the rest.
+	function makeRoom(mutates self)
+		let wanted = plus(plus(written, other: mostBlock), other: spill)
+		if wanted <= window.count() then return
+		if written > plus(windowSize, other: max(windowSize, mostBlock)) 'slide'
+			let from = try written - windowSize otherwise 0
+			copyBytes(window, to: 0, bytes: window.clone(), first: from, count: windowSize)
+			written = windowSize
+			given = windowSize
+			return
+		end 'slide'
+		window.resize(plus(wanted, other: written))
+	end 'makeRoom'
+
+	function checksum(mutates self) throws StreamError
+		if (try self.number(4)) != (hash.value() as Count and 0xFFFFFFFF) then throw StreamError.compressed(CompressionError.checksum)
+		part = Part.frame
+	end 'checksum'
+end 'ZstdReader'
+
+extension ZstdReader implements ByteSource
+end 'ZstdReader'
+
+// spill is how many bytes a copy may write past its end.
+let spill = 32 as Count
+
+// copyBytes copies bytes a word at a time, and so may write some past the last.
+function copyBytes(mutates out ByteArray, to Count, bytes ByteArray, first Count, count Count)
+	var done = 0 as Count
+	while done < count 'words'
+		let from = plus(first, other: done)
+		if plus(from, other: 8) > bytes.count() or plus(plus(to, other: done), other: 8) > out.count() 'end'
+			try out.set(plus(to, other: done), value: try bytes.get(from) otherwise panic("copyBytes: a byte to copy")) otherwise panic("copyBytes: room for each byte")
+			done = plus(done, other: 1)
+			continue 'words'
+		end 'end'
+		try out.writeWord64(plus(to, other: done), value: wordAt(bytes, at: from)) otherwise panic("copyBytes: room for a word")
+		done = plus(done, other: 8)
+	end 'words'
+end 'copyBytes'

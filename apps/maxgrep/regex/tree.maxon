@@ -1,0 +1,204 @@
+// The tree of a pattern, whose nodes name their children by their places in it, and why a pattern is refused.
+
+typealias NodeList = Array with Count
+
+export typealias GroupIndex = int(0 to 65535)
+
+typealias GroupIndexes = Array with GroupIndex
+
+typealias RepeatCount = int(0 to 65535)
+
+// RepeatMost is the most times that a repetition takes its child.
+union RepeatMost
+	noEnd
+	times(count RepeatCount)
+end 'RepeatMost'
+
+// Greed is which end of a repetition's counts is tried first, and whether what it took is given back.
+enum Greed
+	greedy
+	lazy
+	possessive
+end 'Greed'
+
+// Look is an assertion about the place between two characters.
+enum Look
+	textStart
+	textEnd
+	// textEndOrLine is the end of the text or the place before a newline that ends it (PCRE2's `$` and `\Z`).
+	textEndOrLine
+	lineStart
+	lineEnd
+	lineStartCrlf
+	lineEndCrlf
+	wordBoundary
+	notWordBoundary
+	wordStart
+	wordEnd
+	wordStartHalf
+	wordEndHalf
+end 'Look'
+
+union Node
+	empty
+	// set is one code point of the set, in UTF-8.
+	set(set ScalarSet)
+	// byteSet is one byte of the set.
+	byteSet(set ScalarSet)
+	look(look Look, unicode bool)
+	// repeat is the child from least times to most, or with no end where most is noEnd.
+	repeat(child Count, least RepeatCount, most RepeatMost, greed Greed)
+	capture(child Count, index GroupIndex)
+	concat(children NodeList)
+	alternate(children NodeList)
+	// around is an assertion that the child matches, or does not, after the place or before it.
+	around(child Count, ahead bool, negated bool)
+	atomic(child Count)
+	// back is what the first group of the list that took part matched.
+	back(groups GroupIndexes, folded bool)
+	// keep starts the match at its place (`\K`).
+	keep
+	// condition is one of two by whether a group took part.
+	condition(group GroupIndex, yes Count, no Count)
+	// cluster is one extended grapheme cluster (`\X`).
+	cluster
+end 'Node'
+
+typealias Nodes = Array with Node
+
+// GroupName is the name of a group with the group's index, where a branch reset lets two groups share either.
+export type GroupName
+	export var name as String
+	export var index as GroupIndex
+
+	static function make(consumes name String, index GroupIndex) returns GroupName
+		return GroupName{name: name, index: index}
+	end 'make'
+end 'GroupName'
+
+export typealias GroupNames = Array with GroupName
+
+type Tree
+	var nodes = Nodes.create(0)
+	var root = 0 as Count
+	var names = GroupNames.create(0)
+	// groups is how many groups the pattern has, the whole match as the first.
+	var groups = 1 as Count
+
+	static function empty() returns Tree
+		return Tree{}
+	end 'empty'
+
+	function add(mutates self, consumes node Node) returns Count
+		let at = nodes.count()
+		nodes.push(node)
+		return at
+	end 'add'
+
+	function node(at Count) returns borrowed Node
+		return try nodes.get(at) otherwise panic("Tree.node: a place in the tree")
+	end 'node'
+end 'Tree'
+
+// canBeEmpty is whether a match of the node may take no byte.
+function canBeEmpty(tree Tree, node Count) returns bool
+	return match tree.node(node) 'node'
+		empty gives true
+		set(_) gives false
+		byteSet(_) gives false
+		look(_, _) gives true
+		repeat(child, least, _, _) gives least == 0 or canBeEmpty(tree, node: child)
+		capture(child, _) gives canBeEmpty(tree, node: child)
+		concat(children) gives not children.containsWhere(function(child Count) gives not canBeEmpty(tree, node: child))
+		alternate(children) gives children.containsWhere(function(child Count) gives canBeEmpty(tree, node: child))
+		around(_, _, _) gives true
+		atomic(child) gives canBeEmpty(tree, node: child)
+		back(_, _) gives true
+		keep gives true
+		condition(_, yes, no) gives canBeEmpty(tree, node: yes) or canBeEmpty(tree, node: no)
+		cluster gives false
+	end 'node'
+end 'canBeEmpty'
+
+// mostBehind is the most characters that an assertion looks back over, the limit that PCRE2 has.
+let mostBehind = 255 as Count
+
+// isShort is whether no match of the node has more than mostBehind characters.
+function isShort(tree Tree, node Count) returns bool
+	return mostLength(tree, node: node) <= mostBehind
+end 'isShort'
+
+// mostLength is the most characters that a match of the node has, or any count past mostBehind.
+function mostLength(tree Tree, node Count) returns Count
+	let endless = past(mostBehind, by: 1)
+	return match tree.node(node) 'node'
+		empty gives 0
+		set(_) gives 1
+		byteSet(_) gives 1
+		look(_, _) gives 0
+		repeat(child, _, most, _) gives longestRepeat(mostLength(tree, node: child), most: most)
+		capture(child, _) gives mostLength(tree, node: child)
+		concat(children) gives lengthOfAll(tree, children: children)
+		alternate(children) gives lengthOfLongest(tree, children: children)
+		around(_, _, _) gives 0
+		atomic(child) gives mostLength(tree, node: child)
+		back(_, _) gives endless
+		keep gives 0
+		condition(_, yes, no) gives max(mostLength(tree, node: yes), mostLength(tree, node: no))
+		cluster gives endless
+	end 'node'
+end 'mostLength'
+
+function lengthOfAll(tree Tree, children NodeList) returns Count
+	var sum = 0 as Count
+	for child in children 'children'
+		sum = min(past(sum, by: mostLength(tree, node: child)), past(mostBehind, by: 1))
+	end 'children'
+	return sum
+end 'lengthOfAll'
+
+function lengthOfLongest(tree Tree, children NodeList) returns Count
+	var most = 0 as Count
+	for child in children 'children'
+		most = max(most, mostLength(tree, node: child))
+	end 'children'
+	return most
+end 'lengthOfLongest'
+
+function longestRepeat(once Count, most RepeatMost) returns Count
+	if once == 0 then return 0
+	return match most 'most'
+		noEnd gives past(mostBehind, by: 1)
+		times(count) gives min(try once * (count as Count) otherwise mostBehind + 1, mostBehind + 1)
+	end 'most'
+end 'longestRepeat'
+
+// RegexError is why a pattern is refused.
+export union RegexError implements Error
+	// syntax is what is wrong with the characters of the pattern from first, up to last.
+	syntax(pattern String, message String, first Count, last Count)
+	// newline is a pattern that names the line terminator where a match is within a line.
+	newline(escaped String)
+	tooBig(limit Count)
+
+	// text is the refusal as ripgrep prints it.
+	export function text() returns String
+		return match self 'error'
+			syntax(pattern, message, first, last) gives syntaxText(pattern, message: message, first: first, last: last)
+			newline(escaped) gives "the literal \"{escaped}\" is not allowed in a regex\n\nConsider enabling multiline mode with the --multiline flag (or -U for short).\nWhen multiline mode is enabled, new line characters can be matched."
+			tooBig(limit) gives "regex parse error:\n    compiled regex exceeds size limit of {limit} bytes"
+		end 'error'
+	end 'text'
+end 'RegexError'
+
+function syntaxText(pattern String, message String, first Count, last Count) returns String
+	var marks = ""
+	for _ in 0 upto first 'before'
+		marks = "{marks} "
+	end 'before'
+	marks = "{marks}^"
+	for _ in past(first, by: 1) upto last 'under'
+		marks = "{marks}^"
+	end 'under'
+	return "regex parse error:\n    {pattern}\n    {marks}\nerror: {message}"
+end 'syntaxText'

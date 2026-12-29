@@ -1,0 +1,178 @@
+// The simulation of a program on all its threads at once, which gives the places of the groups and judges every assertion, at the cost of
+// more work for each byte than the automaton's.
+
+// Threads is the states that a place is reached in, the preferred first, each with its slots.
+type Threads
+	var states = Counts.create(0)
+	var slots = Counts.create(0)
+
+	static function empty() returns Threads
+		return Threads{}
+	end 'empty'
+
+	function clear(mutates self)
+		states.clear()
+		slots.clear()
+	end 'clear'
+end 'Threads'
+
+// Step is a thread that is to be followed, or a slot that is to have its value back once the threads after its change are followed.
+union Step
+	follow(state Count)
+	restore(slot Count, value Count)
+end 'Step'
+
+typealias Steps = Array with Step
+
+// unset is the value of a slot whose group took no part in the match.
+export let unset = u64.max as Count
+
+type Pike
+	var program as frozen with Program
+	var slotCount as Count
+	var seen as Counts
+	var closure = 0 as Count
+	var steps = Steps.create(0)
+	// words is the characters of words, empty where no assertion asks for those beyond ASCII.
+	var words as ScalarSet
+
+	static function make(consumes program frozen with Program) returns Pike
+		let count = program.states.count()
+		let slots = try program.groups * 2 otherwise panic("Pike.make: two slots to a group")
+		let words = wordSet(true) if program.asksUnicodeWords else ScalarSet.empty()
+		return Pike{program: program, slotCount: slots, seen: Counts.create(count), words: words}
+	end 'make'
+
+	// follow adds the threads that the state stands for at the place, with the slots as they are on the way to each.
+	function follow(mutates self, mutates into Threads, state Count, mutates slots Counts, bytes ByteArray, at Count)
+		steps.clear()
+		steps.push(Step.follow(state))
+		while not steps.isEmpty() 'steps'
+			let step = steps.pop()
+			match step 'step'
+				restore(slot, value) then try slots.set(slot, value: value) otherwise panic("Pike.follow: a slot")
+				follow(target) then self.entered(into, state: target, slots: slots, bytes: bytes, at: at)
+			end 'step'
+		end 'steps'
+	end 'follow'
+
+	function entered(mutates self, mutates into Threads, state Count, mutates slots Counts, bytes ByteArray, at Count)
+		if (try seen.get(state) otherwise 0) == closure then return
+		try seen.set(state, value: closure) otherwise panic("Pike.entered: a state of the program")
+		match program.state(state) 'state'
+			arcs(_) then keepThread(into, state: state, slots: slots)
+			found then keepThread(into, state: state, slots: slots)
+			split(targets) then pushFollows(steps, targets: targets)
+			look(look, unicode, next) then pushFollowWhere(steps, next: next, holds: holdsAt(look, words: words, unicode: unicode, bytes: bytes, at: at))
+			special(_, _) then panic("Pike.entered: a state that the simulation has")
+			save(slot, next) then saveSlot(steps, slot: slot, next: next, slots: slots, at: at)
+		end 'state'
+	end 'entered'
+
+	// find is the slots of the match that the pattern prefers, which starts at from, or at or after it where anywhere, and ends by to:
+	// none where there is none. The first two slots are the match's own.
+	function find(mutates self, bytes ByteArray, from Count, to Count, anywhere bool) returns Option with Counts
+		var now = Threads.empty()
+		var next = Threads.empty()
+		var best as Option with Counts
+		best = Option.none
+		var at = from
+		while true 'places'
+			if not best.isSome() and (anywhere or at == from) 'start'
+				if now.states.isEmpty() then closure = try closure + 1 otherwise panic("Pike.find: a count of closures")
+				var fresh = Counts.filled(slotCount, value: unset)
+				try fresh.set(0, value: at) otherwise panic("Pike.find: the match's own slots")
+				self.follow(now, state: program.start, slots: fresh, bytes: bytes, at: at)
+			end 'start'
+			if now.states.isEmpty() and (best.isSome() or not anywhere) then break 'places'
+			closure = try closure + 1 otherwise panic("Pike.find: a count of closures")
+			next.clear()
+			let byte = try bytes.get(at) otherwise 0
+			for (i, state) in now.states.enumerated() 'threads'
+				let first = try i * slotCount otherwise panic("Pike.find: a thread's slots")
+				var slots = (try now.slots.slice(first, endIndex: try first + slotCount otherwise first) otherwise panic("Pike.find: a thread's slots")).toArray()
+				if program.isFound(state) 'found'
+					try slots.set(1, value: at) otherwise panic("Pike.find: the match's own slots")
+					best = Option.some(slots)
+					break 'threads'
+				end 'found'
+				if at >= to then continue 'threads'
+				let target = arcTarget(program.state(state), byte: byte)
+				if target == noTarget then continue 'threads'
+				self.follow(next, state: target, slots: slots, bytes: bytes, at: past(at, by: 1))
+			end 'threads'
+			if at >= to then break 'places'
+			(now, next) = (next, now)
+			at = past(at, by: 1)
+		end 'places'
+		return best
+	end 'find'
+end 'Pike'
+
+function keepThread(mutates into Threads, state Count, slots Counts)
+	into.states.push(state)
+	into.slots.append(slots.clone())
+end 'keepThread'
+
+function pushFollows(mutates steps Steps, targets Counts)
+	var i = targets.count()
+	while i > 0 'targets'
+		i = i - 1
+		steps.push(Step.follow(try targets.get(i) otherwise panic("pushFollows: a target")))
+	end 'targets'
+end 'pushFollows'
+
+function pushFollowWhere(mutates steps Steps, next Count, holds bool)
+	if holds then steps.push(Step.follow(next))
+end 'pushFollowWhere'
+
+function saveSlot(mutates steps Steps, slot Count, next Count, mutates slots Counts, at Count)
+	steps.push(Step.restore(slot, value: try slots.get(slot) otherwise panic("saveSlot: a slot")))
+	try slots.set(slot, value: at) otherwise panic("saveSlot: a slot")
+	steps.push(Step.follow(next))
+end 'saveSlot'
+
+// holdsAt is whether an assertion holds at a place of the bytes, whose words are of the characters of words where unicode, and of ASCII otherwise.
+function holdsAt(look Look, words ScalarSet, unicode bool, bytes ByteArray, at Count) returns bool
+	return holds(look, behind: behindOf(bytes, at: at, words: words, unicode: unicode), ahead: aheadOf(bytes, at: at, words: words, unicode: unicode))
+end 'holdsAt'
+
+function behindOf(bytes ByteArray, at Count, words ScalarSet, unicode bool) returns Beside
+	if at == 0 then return Beside.edge
+	let beside = besideOf(try bytes.get(at - 1) otherwise return Beside.edge)
+	if beside != Beside.beyondAscii then return beside
+	if not unicode then return Beside.other
+	for length in 2 to 4 'lengths'
+		let first = try at - length otherwise return Beside.other
+		let (scalar, found) = decoded(bytes, at: first)
+		if found as Count == length then return Beside.word if words.holds(scalar) else Beside.other
+	end 'lengths'
+	return Beside.other
+end 'behindOf'
+
+function aheadOf(bytes ByteArray, at Count, words ScalarSet, unicode bool) returns Beside
+	let beside = besideOf(try bytes.get(at) otherwise return Beside.edge)
+	if beside != Beside.beyondAscii then return beside
+	if not unicode then return Beside.other
+	let (scalar, length) = decoded(bytes, at: at)
+	return Beside.word if length > 0 and words.holds(scalar) else Beside.other
+end 'aheadOf'
+
+typealias EncodedLength = int(0 to 4)
+
+// decoded is the character that starts at the place with the length of its UTF-8, 0 for bytes that spell none.
+export function decoded(bytes ByteArray, at Count) returns (Codepoint, EncodedLength)
+	let lead = (try bytes.get(at) otherwise return (0, 0)) as Count
+	if lead < 0x80 then return (scalarOf(lead), 1)
+	let length = 2 as EncodedLength if lead >= 0xC2 and lead <= 0xDF else 3 as EncodedLength if lead >= 0xE0 and lead <= 0xEF else 4 as EncodedLength if lead >= 0xF0 and lead <= 0xF4 else 0 as EncodedLength
+	if length == 0 then return (0, 0)
+	var scalar = lead and ((0x7F as Count) shr (length as Count))
+	for i in 1 upto length 'tail'
+		let byte = (try bytes.get(past(at, by: i as Count)) otherwise return (0, 0)) as Count
+		if (byte and 0xC0) != 0x80 then return (0, 0)
+		scalar = ((scalar and 0x1FFFFF) shl 6) or (byte and 63)
+	end 'tail'
+	let least = 0x80 as Count if length == 2 else 0x800 as Count if length == 3 else 0x10000 as Count
+	if scalar < least or scalar > 0x10FFFF or (scalar >= firstSurrogate and scalar <= lastSurrogate) then return (0, 0)
+	return (scalarOf(scalar), length)
+end 'decoded'

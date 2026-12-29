@@ -1,0 +1,283 @@
+// The tables of the code point properties that the regular expressions of apps/maxgrep name (\p{...}, \w, \b and case folding): a
+// row for each value of General_Category, Script and Script_Extensions and for each binary property, with the names it goes by
+// and the ranges of its code points; and the code points that simple case folding makes equal.
+
+let propertiesPath = "apps/maxgrep/regex/unicode_gen.maxon"
+
+let caseFoldingFile = "CaseFolding.txt"
+
+let scriptsFile = "Scripts.txt"
+
+let scriptExtensionsFile = "ScriptExtensions.txt"
+
+let valueAliasesFile = "PropertyValueAliases.txt"
+
+let aliasesFile = "PropertyAliases.txt"
+
+// The files whose lines give code points a binary property.
+let binaryFiles = ["PropList.txt", "DerivedCoreProperties.txt", emojiDataFile]
+
+// A number is written five bits to a character, the lowest first, with moreBit in each character but its last.
+let numberBits = 5 as Count
+
+let moreBit = 32 as Count
+
+let categoryPrefix = "gc="
+
+let scriptPrefix = "sc="
+
+let extensionsPrefix = "scx="
+
+// Spans is the ranges of one row, made in any order.
+typealias Spans = Array with Span
+
+typealias SpansByName = Map with (String, Spans)
+
+typealias NamesByName = Map with (String, String)
+
+// loosened is a name as names are matched: in lower case, without spaces, hyphens and underscores.
+function loosened(name String) returns String
+	var out = ByteArray.create(0)
+	for b in name.toLower().bytes() 'bytes'
+		if b != 0x20 and b != 0x2D and b != 0x5F then out.push(b)
+	end 'bytes'
+	return String.from(out)
+end 'loosened'
+
+function added(mutates rows SpansByName, name String, span Span)
+	var spans = try rows.get(name).clone() otherwise Spans.create(0)
+	spans.push(span.clone())
+	_ = rows.remove(name)
+	rows.upsert(name.clone(), value: spans)
+end 'added'
+
+// merged is the ranges in order, with those that meet made one.
+function merged(spans Spans) returns Spans
+	var sorted = spans.clone()
+	sorted.sortBy(function(a, b) gives a.first.compare(b.first))
+	var out = Spans.create(0)
+	for span in sorted 'spans'
+		let n = out.count()
+		if n > 0 'meets'
+			let before = out.get(n - 1).clone()
+			if span.first <= (try before.last + 1 otherwise panic("unicode: a code point past a word")) 'joined'
+				out.set(n - 1, value: Span.make(before.first, last: max(before.last, span.last)))
+				continue 'spans'
+			end 'joined'
+		end 'meets'
+		out.push(span.clone())
+	end 'spans'
+	return out
+end 'merged'
+
+function pushNumber(mutates out ByteArray, value Count)
+	var left = value
+	while left >= moreBit 'digits'
+		out.push(digit((left and (moreBit - 1)) or moreBit))
+		left = left shr numberBits
+	end 'digits'
+	out.push(digit(left))
+end 'pushNumber'
+
+// literalOf is the digits as the text of a string literal, whose backslash is an escape.
+function literalOf(digits ByteArray) returns String
+	return output.literal(String.from(digits))
+end 'literalOf'
+
+// rangesText is the ranges as numbers: for each the code points left out before it, and one less than those it holds.
+function rangesText(spans Spans) returns String
+	var out = ByteArray.create(0)
+	var next = 0 as Count
+	for span in merged(spans) 'spans'
+		pushNumber(out, value: try span.first - next otherwise panic("unicode: ranges in order"))
+		pushNumber(out, value: try span.last - span.first otherwise panic("unicode: a range from its first"))
+		next = try span.last + 1 otherwise panic("unicode: a code point past a word")
+	end 'spans'
+	return literalOf(out)
+end 'rangesText'
+
+// valueNames are the names of the values of the property, by the short one: each loosened after the prefix, apart by spaces.
+function valueNames(lines FieldLines, property String, prefix String) returns NamesByName
+	var out = NamesByName.create()
+	for line in lines 'lines'
+		if line.fields.count() < 3 or line.field(0) != property then continue 'lines'
+		var names = ""
+		for i in 1 upto line.fields.count() 'names'
+			names = "{names} {prefix}{loosened(line.field(i))}"
+		end 'names'
+		out.upsert(line.field(1), value: names.trim().clone())
+	end 'lines'
+	return out
+end 'valueNames'
+
+// longToShort is the short name of each value of the property by its long one, which the files of scripts spell.
+function longToShort(lines FieldLines, property String) returns NamesByName
+	var out = NamesByName.create()
+	for line in lines 'lines'
+		if line.fields.count() >= 3 and line.field(0) == property then out.upsert(line.field(2), value: line.field(1))
+	end 'lines'
+	return out
+end 'longToShort'
+
+function fieldsOfFile(root String, file String) returns FieldLines throws Problem
+	let src = try output.readText(root, path: "{ucdDir}{file}") otherwise (error) 'unread'
+		throw Problem.file(error)
+	end 'unread'
+	return fieldLines(src)
+end 'fieldsOfFile'
+
+function spanOfLine(d DataLine, file String) returns Span throws Problem
+	return match consumes spanOf(d.points) 'span'
+		some(s) gives s
+		none throws Problem.notCodePoints("{ucdDir}{file}", line: d.line, text: d.points.clone())
+	end 'span'
+end 'spanOfLine'
+
+// spansOf are the ranges of each value that the data file gives.
+function spansOf(root String, file String) returns SpansByName throws Problem
+	var out = SpansByName.create()
+	for d in try dataFile(root, path: "{ucdDir}{file}") 'lines'
+		added(out, name: d.value, span: try spanOfLine(d, file: file))
+	end 'lines'
+	return out
+end 'spansOf'
+
+function shortScript(scripts NamesByName, long String) returns String throws Problem
+	return try scripts.get(long).clone() otherwise throw Problem.unknownScript(long.clone())
+end 'shortScript'
+
+// scriptSpans are the ranges of each script by its short name.
+function scriptSpans(root String, scripts NamesByName) returns SpansByName throws Problem
+	var out = SpansByName.create()
+	for (long, spans) in try spansOf(root, file: scriptsFile) 'scripts'
+		out.upsert(try shortScript(scripts, long: long), value: spans.clone())
+	end 'scripts'
+	return out
+end 'scriptSpans'
+
+// extensionSpans are the ranges of Script_Extensions: those of the script, but for the code points that the file of extensions
+// names, which are in each script it lists for them.
+function extensionSpans(root String, scripts SpansByName) returns SpansByName throws Problem
+	var listed = SpansByName.create()
+	var named = ByteArray.create(codePointCount)
+	for d in try dataFile(root, path: "{ucdDir}{scriptExtensionsFile}") 'lines'
+		let span = try spanOfLine(d, file: scriptExtensionsFile)
+		for cp in span.first to span.last 'points'
+			try named.set(cp, value: 1) otherwise panic("unicode: a code point past the table")
+		end 'points'
+		for short in d.value.split(" ") 'scripts'
+			added(listed, name: short, span: span)
+		end 'scripts'
+	end 'lines'
+	var out = SpansByName.create()
+	for (short, spans) in scripts 'scripts'
+		var kept = try listed.get(short).clone() otherwise Spans.create(0)
+		for span in spans 'spans'
+			var first = span.first
+			for cp in span.first to span.last 'points'
+				if (try named.get(cp) otherwise 0) == 0 then continue 'points'
+				if cp > first then kept.push(Span.make(first, last: cp - 1))
+				first = try cp + 1 otherwise panic("unicode: a code point past a word")
+			end 'points'
+			if first <= span.last then kept.push(Span.make(first, last: span.last))
+		end 'spans'
+		out.upsert(short.clone(), value: kept)
+	end 'scripts'
+	return out
+end 'extensionSpans'
+
+// Rows is the table's rows as they are written, a line each.
+type PropertyRows
+	var lines = StringArray.create(0)
+
+	static function empty() returns PropertyRows
+		return PropertyRows{}
+	end 'empty'
+
+	function add(mutates self, names String, spans Spans)
+		lines.push("{output.literal("{names}")}, {rangesText(spans)}")
+	end 'add'
+
+	// addValues adds a row for each value that has code points, in the order of the short names.
+	function addValues(mutates self, names NamesByName, spans SpansByName)
+		var shorts = StringArray.create(0)
+		for (short, _) in spans 'values'
+			shorts.push(short.clone())
+		end 'values'
+		shorts.sort()
+		for short in shorts 'rows'
+			let known = try names.get(short) otherwise continue 'rows'
+			self.add(known, spans: try spans.get(short) otherwise panic("unicode: a value with ranges"))
+		end 'rows'
+	end 'addValues'
+end 'PropertyRows'
+
+// foldingText is the pairs of code points that simple case folding makes equal, each way, in the order of the first: the code points
+// passed since the pair before, then twice the distance to the other, with 1 for one that lies below.
+function foldingText(root String) returns String throws Problem
+	var classes = FoldClasses.create()
+	for line in try fieldsOfFile(root, file: caseFoldingFile) 'lines'
+		if line.fields.count() < 3 then continue 'lines'
+		if line.field(1) != "C" and line.field(1) != "S" then continue 'lines'
+		let from = codePoint(line.field(0))
+		let into = codePoint(line.field(2))
+		if not from.isSome() or not into.isSome() then throw Problem.notCodePoints("{ucdDir}{caseFoldingFile}", line: line.line, text: line.field(0))
+		let folded = into.clone().unwrap()
+		var members = try classes.get(folded).clone() otherwise FoldClass from [folded]
+		members.push(from.clone().unwrap())
+		classes.upsert(folded, value: members)
+	end 'lines'
+	var pairs = Spans.create(0)
+	for (_, members) in classes 'classes'
+		for a in members 'first'
+			for b in members 'second'
+				if a != b then pairs.push(Span.make(a, last: b))
+			end 'second'
+		end 'first'
+	end 'classes'
+	pairs.sortBy(function(a, b) gives a.first.compare(b.first) if a.first != b.first else a.last.compare(b.last))
+	var out = ByteArray.create(0)
+	var before = 0 as Count
+	for pair in pairs 'pairs'
+		pushNumber(out, value: try pair.first - before otherwise panic("unicode: pairs in order"))
+		let apart = try max(pair.first, pair.last) - min(pair.first, pair.last) otherwise panic("unicode: the larger less the smaller")
+		let below = 1 as Count if pair.last < pair.first else 0 as Count
+		pushNumber(out, value: try apart * 2 + below otherwise panic("unicode: a distance past a word"))
+		before = pair.first
+	end 'pairs'
+	return literalOf(out)
+end 'foldingText'
+
+typealias FoldClass = Array with Count
+
+typealias FoldClasses = Map with (Count, FoldClass)
+
+// propertiesText is the file of the tables.
+function propertiesText(root String) returns String throws Problem
+	let values = try fieldsOfFile(root, file: valueAliasesFile)
+	var rows = PropertyRows.empty()
+	rows.addValues(valueNames(values, property: "gc", prefix: categoryPrefix), spans: try spansOf(root, file: generalCategoryFile))
+	let scriptNames = longToShort(values, property: "sc")
+	let scripts = try scriptSpans(root, scripts: scriptNames)
+	rows.addValues(valueNames(values, property: "sc", prefix: scriptPrefix), spans: scripts)
+	rows.addValues(valueNames(values, property: "sc", prefix: extensionsPrefix), spans: try extensionSpans(root, scripts: scripts))
+	let aliases = try fieldsOfFile(root, file: aliasesFile)
+	for file in binaryFiles 'files'
+		let spans = try spansOf(root, file: file)
+		var longs = StringArray.create(0)
+		for (long, _) in spans 'longs'
+			longs.push(long.clone())
+		end 'longs'
+		longs.sort()
+		for long in longs 'rows'
+			var names = loosened(long)
+			for line in aliases 'aliases'
+				if line.fields.count() < 2 or line.field(1) != long then continue 'aliases'
+				if loosened(line.field(0)) != names then names = "{names} {loosened(line.field(0))}"
+				break 'aliases'
+			end 'aliases'
+			rows.add(names, spans: try spans.get(long) otherwise panic("unicode: a property with ranges"))
+		end 'rows'
+	end 'files'
+	return "// {header}\n\n// propertyTable holds a property in every two texts: its names, apart by spaces, and its ranges.\nlet propertyTable = [{output.joined(rows.lines, separator: ", ")}]\n\n// foldingPairs is the pairs of code points that are equal but for their case.\nlet foldingPairs = {try foldingText(root)}\n"
+end 'propertiesText'

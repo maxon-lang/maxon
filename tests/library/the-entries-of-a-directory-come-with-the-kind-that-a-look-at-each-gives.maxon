@@ -1,0 +1,48 @@
+// Directory.entries gives the name of each entry alone with its own kind, a link's where it is one, as File.linkMode reads it, and
+// throws what Directory.list throws.
+//> 0 differences
+//> a directory: directory
+//> file.txt: regular
+//> namé: regular
+//> a missing directory: notFound
+
+function sortedEntries(root FilePath) returns DirectoryEntryArray
+	var entries = try Directory.entries(root) otherwise panic("{root.path} cannot be listed")
+	entries.sortBy(function(a DirectoryEntry, b DirectoryEntry) gives a.name.compare(b.name))
+	return entries
+end 'sortedEntries'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("listing-kinds-*") otherwise panic("no temporary directory")
+	try Directory.createAll(root.join("a directory").join("inside")) otherwise panic("a directory cannot be made")
+	for name in ["file.txt", "namé"] 'files'
+		try File.writeText(root.join(name), content: name) otherwise panic("{name} cannot be written")
+	end 'files'
+	// A user of Windows may lack the right to make a link, whose kind is then not looked at.
+	let hasLink = isLinked(root)
+	var differences = 0 as Count
+	let entries = sortedEntries(root)
+	if entries.count() != (4 if hasLink else 3) then differences = differences + 1
+	for entry in entries 'each'
+		let mode = try File.linkMode(root.join(entry.name)) otherwise panic("{entry.name} is not there")
+		if mode.kind != entry.kind then differences = try differences + 1 otherwise panic("differences")
+	end 'each'
+	print("{differences} differences\n")
+	for entry in entries 'shown'
+		if entry.name != "link" then print("{entry.name}: {entry.kind.name}\n")
+	end 'shown'
+	let missing = root.join("missing")
+	_ = Directory.removeTree(root)
+	_ = try Directory.entries(missing) otherwise (error) 'missing'
+		print("a missing directory: {error.name}\n")
+		return 0
+	end 'missing'
+	return 1
+end 'main'
+
+function isLinked(root FilePath) returns bool
+	try Link.create(root.join("link"), target: "file.txt") otherwise return false
+	return true
+end 'isLinked'
+
+// unsupported-targets: wasm32-wasi

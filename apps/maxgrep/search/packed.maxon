@@ -1,0 +1,285 @@
+// The search of compressed files: what a file is compressed with is told by its first bytes, or else by its name.
+
+// headBytes is how much of a file its kind is told by.
+let headBytes = 64 as Count
+
+let chunkBytes = 65536
+
+// mostWhole is the longest content that is held in memory as a whole.
+let mostWhole = 134217728 as Count
+
+// Kind is what a file is compressed with.
+enum Kind
+	plain
+	gzip
+	zstd
+	bzip2
+	xz
+	lz4
+	compress
+	lzma
+	brotli
+end 'Kind'
+
+// Tool is the program that decompresses what maxgrep does not read by itself, and the suffix that the program knows its files by.
+type Tool
+	let name as String
+	let flag as String
+	let suffix as String
+
+	static function make(name String, flag String, suffix String) returns Tool
+		return Tool{name: name.clone(), flag: flag.clone(), suffix: suffix.clone()}
+	end 'make'
+end 'Tool'
+
+function toolOf(kind Kind) returns Option with Tool
+	return match kind 'kind'
+		plain or
+		gzip or
+		zstd gives Option.none
+		bzip2 gives Option.some(Tool.make("bzip2", flag: "-dc", suffix: ".bz2"))
+		xz gives Option.some(Tool.make("xz", flag: "-dc", suffix: ".xz"))
+		lz4 gives Option.some(Tool.make("lz4", flag: "-dc", suffix: ".lz4"))
+		compress gives Option.some(Tool.make("uncompress", flag: "-c", suffix: ".Z"))
+		lzma gives Option.some(Tool.make("xz", flag: "-dc", suffix: ".lzma"))
+		brotli gives Option.some(Tool.make("brotli", flag: "-dc", suffix: ".br"))
+	end 'kind'
+end 'toolOf'
+
+function kindOf(head ByteArray, name String) returns Kind
+	let word = wordAt(head, at: 0)
+	if (word and 0xFFFF) == 0x8B1F then return Kind.gzip
+	if word == 0xFD2FB528 then return Kind.zstd
+	if word == 0x184D2204 then return Kind.lz4
+	if (word and 0xFFFFFFF0) == 0x184D2A50 then return kindAfterSkipped(head, name: name)
+	if (word and 0xFFFFFF) == 0x685A42 then return Kind.bzip2
+	if word == 0x587A37FD and (wordAt(head, at: 4) and 0xFFFF) == 0x5A then return Kind.xz
+	if (word and 0xFFFF) == 0x9D1F then return Kind.compress
+	return kindOfName(name)
+end 'kindOf'
+
+// kindAfterSkipped is that of a file that starts with a frame of no content, which the formats of zstd and lz4 share: what the first
+// frame after such frames says, and the name where that is not at hand.
+function kindAfterSkipped(head ByteArray, name String) returns Kind
+	var at = 0 as Count
+	while (wordAt(head, at: at) and 0xFFFFFFF0) == 0x184D2A50 'frames'
+		at = plus(plus(at, other: 8), other: wordAt(head, at: plus(at, other: 4)))
+	end 'frames'
+	if wordAt(head, at: at) == 0x184D2204 then return Kind.lz4
+	if wordAt(head, at: at) == 0xFD2FB528 then return Kind.zstd
+	return Kind.lz4 if kindOfName(name) == Kind.lz4 else Kind.zstd
+end 'kindAfterSkipped'
+
+function wordAt(head ByteArray, at Count) returns Count
+	return (try head.readWord32(at) otherwise 0) as Count
+end 'wordAt'
+
+function kindOfName(name String) returns Kind
+	if name.endsWith(".Z") then return Kind.compress
+	let lower = name.toLower()
+	if lower.endsWith(".gz") or lower.endsWith(".tgz") then return Kind.gzip
+	if lower.endsWith(".zst") or lower.endsWith(".zstd") then return Kind.zstd
+	if lower.endsWith(".bz2") or lower.endsWith(".tbz2") then return Kind.bzip2
+	if lower.endsWith(".xz") or lower.endsWith(".txz") then return Kind.xz
+	if lower.endsWith(".lz4") then return Kind.lz4
+	if lower.endsWith(".lzma") then return Kind.lzma
+	if lower.endsWith(".br") then return Kind.brotli
+	return Kind.plain
+end 'kindOfName'
+
+// Headed gives the bytes of a source, the first of which were read already to tell what they are.
+type Headed uses Source where Source implements ByteSource
+	var source as Source
+	var head as ByteArray
+
+	static function over(consumes source Source, consumes head ByteArray) returns Self
+		return Self{source: source, head: head}
+	end 'over'
+
+	export function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		if head.isEmpty() then return try source.readSome(most)
+		return exchange(head, value: ByteArray.create(0))
+	end 'readSome'
+end 'Headed'
+
+extension Headed implements ByteSource
+end 'Headed'
+
+// SourceFeed gives a search the bytes of a source, and refuses content that is too long where it has to be held as a whole.
+type SourceFeed uses Source implements Feed where Source implements ByteSource
+	var source as Source
+	let isWhole as bool
+	var given = 0 as Count
+
+	static function over(consumes source Source, isWhole bool) returns Self
+		return Self{source: source, isWhole: isWhole}
+	end 'over'
+
+	export function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
+		let read = try source.readSome(chunkBytes)
+		let count = read.count()
+		given = plus(given, other: count)
+		if isWhole and given > mostWhole then throw StreamError.compressed(CompressionError.tooLarge)
+		buffer.append(read)
+		return count
+	end 'feed'
+end 'SourceFeed'
+
+// Child is a program that decompresses a file to its standard output.
+type Child implements ByteSource
+	var process as StreamingSubprocess
+	var output as ChildOutputReader
+	// said is what the program writes of its troubles, read beside its output so that it never waits for a reader.
+	var said as Promise with ByteArray
+	let name as String
+	var hasEnded = false
+
+	static function start(tool Tool, path String) returns Child throws StreamError
+		let arguments = StringArray from [tool.flag.clone(), "--", path.clone()]
+		var process = try StreamingSubprocess.spawnTraceable(Executable.name(tool.name.clone()), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none) otherwise throw StreamError.failed("`{tool.name}`, which decompresses this file, cannot be started")
+		let output = try process.takeStdout() otherwise panic("Child.start: the output is a pipe")
+		let troubles = try process.takeStderr() otherwise panic("Child.start: the error output is a pipe")
+		return Child{process: process, output: output, said: async readAll(troubles), name: tool.name.clone()}
+	end 'start'
+
+	export function readSome(mutates self, most ReadCapacity) returns ByteArray throws StreamError
+		let read = try output.readSome(most)
+		if not read.isEmpty() or hasEnded then return read
+		hasEnded = true
+		let status = try process.wait() otherwise throw StreamError.failed("`{name}` ended in an unknown way")
+		if status.isSuccess() then return read
+		throw StreamError.failed("`{name}` failed, {status.description()}")
+	end 'readSome'
+
+	function close(destructs self)
+		if not hasEnded then _ = process.endTree()
+		let bytes = await said
+		let text = String.from(bytes)
+		if not text.isEmpty() then printError(text)
+		process.release()
+	end 'close'
+end 'Child'
+
+function readAll(consumes reader ChildOutputReader) returns ByteArray
+	var source = reader
+	var all = ByteArray.create(0)
+	while true 'reading'
+		let read = try source.readSome(chunkBytes) otherwise return all
+		if read.isEmpty() then return all
+		all.append(read)
+	end 'reading'
+end 'readAll'
+
+// searchPacked searches a file, which may be compressed. The content of one that is searched as a whole has a limit. What goes wrong is
+// the searcher's trouble.
+export function searchPacked(mutates searcher Searcher, path FilePath, shown String, named bool, isWhole bool) returns Tally
+	var file = try File.openRead(path) otherwise 'unopened'
+		searcher.trouble = Option.some("no such file or directory")
+		return Tally.empty()
+	end 'unopened'
+	let head = try file.source.readSome(headBytes as ReadCapacity) otherwise (error) 'unread'
+		try file.source.close() otherwise ignore
+		searcher.trouble = Option.some(error.displayReason())
+		return Tally.empty()
+	end 'unread'
+	let kind = kindOf(head, name: path.path)
+	if kind == Kind.gzip 'gzip'
+		var feed = SourceFeed.over(GzipReader.over(Headed.over(file, head: head.clone())), isWhole: isWhole)
+		let found = searcher.search(feed, shown: shown, named: named)
+		try feed.source.source.source.source.close() otherwise ignore
+		return found
+	end 'gzip'
+	if kind == Kind.zstd 'zstd'
+		var feed = SourceFeed.over(zstd.ZstdReader.over(Headed.over(file, head: head.clone())), isWhole: isWhole)
+		let found = searcher.search(feed, shown: shown, named: named)
+		try feed.source.source.source.source.close() otherwise ignore
+		return found
+	end 'zstd'
+	if kind == Kind.plain 'plain'
+		var feed = SourceFeed.over(Headed.over(file, head: head.clone()), isWhole: false)
+		let found = searcher.search(feed, shown: shown, named: named)
+		try feed.source.source.source.close() otherwise ignore
+		return found
+	end 'plain'
+	try file.source.close() otherwise ignore
+	return searchByTool(searcher, kind: kind, path: path, shown: shown, named: named, isWhole: isWhole)
+end 'searchPacked'
+
+function searchByTool(mutates searcher Searcher, kind Kind, path FilePath, shown String, named bool, isWhole bool) returns Tally
+	let tool = match consumes toolOf(kind) 'tool'
+		some(t) gives t
+		none panic("searchByTool: a kind that a tool reads")
+	end 'tool'
+	var child = try Child.start(tool, path: path.path) otherwise (error) 'unstarted'
+		searcher.trouble = Option.some(error.displayReason())
+		return Tally.empty()
+	end 'unstarted'
+	var feed = SourceFeed.over(child, isWhole: isWhole)
+	let found = searcher.search(feed, shown: shown, named: named)
+	feed.source.close()
+	return found
+end 'searchByTool'
+
+// searchPackedInput searches standard input, which may be compressed. A tool reads it from a file of its own.
+export function searchPackedInput(mutates searcher Searcher, shown String, isWhole bool) returns Tally
+	var input = Console.stdin()
+	var head = ByteArray.create(0)
+	while head.count() < headBytes 'head'
+		let more = try input.readSome(headBytes as ReadCapacity) otherwise break 'head'
+		if more.isEmpty() then break 'head'
+		head.append(more)
+	end 'head'
+	let kind = kindOf(head, name: "")
+	let source = Headed.over(input, head: head.clone())
+	if kind == Kind.gzip 'gzip'
+		var feed = SourceFeed.over(GzipReader.over(source), isWhole: isWhole)
+		return searcher.search(feed, shown: shown, named: true)
+	end 'gzip'
+	if kind == Kind.zstd 'zstd'
+		var feed = SourceFeed.over(zstd.ZstdReader.over(source), isWhole: isWhole)
+		return searcher.search(feed, shown: shown, named: true)
+	end 'zstd'
+	if kind == Kind.plain 'plain'
+		var feed = SourceFeed.over(source, isWhole: false)
+		return searcher.search(feed, shown: shown, named: true)
+	end 'plain'
+	return searchInputByTool(searcher, source: source, kind: kind, shown: shown, isWhole: isWhole)
+end 'searchPackedInput'
+
+function searchInputByTool(mutates searcher Searcher, consumes source Headed with StdinReader, kind Kind, shown String, isWhole bool) returns Tally
+	let suffix = match consumes toolOf(kind) 'tool'
+		some(t) gives t.suffix.clone()
+		none gives ""
+	end 'tool'
+	let folder = try Directory.createTemporary("maxgrep-*") otherwise 'unmade'
+		searcher.trouble = Option.some("no temporary folder can be made")
+		return Tally.empty()
+	end 'unmade'
+	let path = folder.join("input{suffix}")
+	if copied(source, path: path) 'copied'
+		let found = searchByTool(searcher, kind: kind, path: path, shown: shown, named: true, isWhole: isWhole)
+		_ = Directory.removeTree(folder)
+		return found
+	end 'copied'
+	_ = Directory.removeTree(folder)
+	searcher.trouble = Option.some("standard input cannot be copied to a file")
+	return Tally.empty()
+end 'searchInputByTool'
+
+function copied(consumes source Headed with StdinReader, path FilePath) returns bool
+	var input = source
+	var file = try FileWriter.open(path) otherwise return false
+	while true 'copying'
+		let chunk = try input.readSome(chunkBytes) otherwise 'unread'
+			try file.close() otherwise ignore
+			return false
+		end 'unread'
+		if chunk.isEmpty() then break 'copying'
+		try file.write(chunk) otherwise 'unwritten'
+			try file.close() otherwise ignore
+			return false
+		end 'unwritten'
+	end 'copying'
+	try file.close() otherwise return false
+	return true
+end 'copied'

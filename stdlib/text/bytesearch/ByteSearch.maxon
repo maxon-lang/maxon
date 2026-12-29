@@ -1,0 +1,226 @@
+/// The search of bytes for a byte or a run of bytes, on the processor's vectors, as Go's bytes.IndexByte and bytes.Index.
+/// @category Text
+
+/// What a search throws where nothing it looks for is there.
+public enum ByteSearchError implements Error
+	notFound
+end 'ByteSearchError'
+
+// searchPieceBytes is the most bytes that one call of the runtime's search reads, so that a green thread that searches a long
+// buffer comes to a place where it can be stopped.
+let searchPieceBytes = 1048576 as Count
+
+// pieceOf is a run of the bytes that the caller knows lies in them.
+function pieceOf(bytes ArrayView with Byte, at Count, length Count) returns ArrayView with Byte
+	let past = try at + length otherwise panic("ByteSearch: a piece lies inside the bytes")
+	return try bytes.slice(at, endIndex: past) otherwise panic("ByteSearch: a piece lies inside the bytes")
+end 'pieceOf'
+
+// placeOf is the index of what a search of the piece at at found, given as the place in the piece, plus 1.
+function placeOf(found Count, at Count) returns ElementIndex
+	return try at + found - 1 otherwise panic("ByteSearch: a match lies inside the bytes")
+end 'placeOf'
+
+public type ByteSearch
+	/// The index in `within` of its first byte at or after `from` that is `byte`. Throws `notFound` where none is.
+	public static function findByte(byte Byte, within ArrayView with Byte, from Count = 0) returns ElementIndex throws ByteSearchError
+		let size = within.count()
+		var at = from
+		while at < size 'pieces'
+			let piece = min(size - at, searchPieceBytes)
+			let found = __Builtins.bytesFindByte(byte, pieceOf(within, at: at, length: piece))
+			if found != 0 then return placeOf(found, at: at)
+			at = try at + piece otherwise panic("ByteSearch.findByte: a piece lies inside the bytes")
+		end 'pieces'
+		throw ByteSearchError.notFound
+	end 'findByte'
+
+	/// The index in `within` of the first place at or after `from` where the bytes of `needle` lie one after another. Throws
+	/// `notFound` where they lie nowhere. An empty `needle` lies at `from`, where `from` is no further than the end.
+	public static function find(needle ArrayView with Byte, within ArrayView with Byte, from Count = 0) returns ElementIndex throws ByteSearchError
+		let size = within.count()
+		let length = needle.count()
+		var at = from
+		while at <= size and length <= size - at 'pieces'
+			// A piece past the first starts where a run that began in the one before would have been found whole.
+			let piece = min(size - at, searchPieceBytes + length)
+			let found = __Builtins.bytesFind(needle, pieceOf(within, at: at, length: piece))
+			if found != 0 then return placeOf(found, at: at)
+			if piece == size - at then break
+			at = at + searchPieceBytes
+		end 'pieces'
+		throw ByteSearchError.notFound
+	end 'find'
+
+	/// The index in `within` of its last byte before `before` that is `byte`. Throws `notFound` where none is.
+	public static function findLastByte(byte Byte, within ArrayView with Byte, before Count = u64.max) returns ElementIndex throws ByteSearchError
+		var stop = min(before, within.count())
+		while stop > 0 'pieces'
+			let piece = min(stop, searchPieceBytes)
+			let start = try stop - piece otherwise panic("ByteSearch.findLastByte: a piece lies inside the bytes")
+			let found = __Builtins.bytesFindLastByte(byte, pieceOf(within, at: start, length: piece))
+			if found != 0 then return placeOf(found, at: start)
+			stop = start
+		end 'pieces'
+		throw ByteSearchError.notFound
+	end 'findLastByte'
+
+	/// How many bytes of `within` are `byte`.
+	public static function countByte(byte Byte, within ArrayView with Byte) returns Count
+		let size = within.count()
+		var at = 0 as Count
+		var total = 0 as Count
+		while at < size 'pieces'
+			let piece = min(size - at, searchPieceBytes)
+			total = try total + __Builtins.bytesCountByte(byte, pieceOf(within, at: at, length: piece)) otherwise panic("ByteSearch.countByte: no more than the bytes")
+			at = try at + piece otherwise panic("ByteSearch.countByte: a piece lies inside the bytes")
+		end 'pieces'
+		return total
+	end 'countByte'
+end 'ByteSearch'
+
+/// Byte strings that a search looks for all at once.
+public typealias ByteNeedleList = Array with ByteArray
+
+// The sets of bytes that __Builtins.bytesFindSets takes: 32 bytes for each of the first bytes of the needles, up to 3.
+let setBytes = 32 as Count
+
+let setHighOffset = 16 as Count
+
+let setMost = 3 as Count
+
+let bucketCount = 8 as Count
+
+typealias Bucket = int(0 to 7)
+
+/// A few byte strings, made ready to be looked for together in one pass over the bytes, on the processor's vectors: a search for
+/// any of them takes about as long as one for a single string where few places begin as one of them does.
+public type ByteNeedles
+	// needles is in order, none of them the start of another, so that the last that is not past a text is the one it starts with.
+	let needles as ByteNeedleList
+	let table as ByteArray
+	let longest as Count
+
+	/// The needles made ready. An empty needle, like none at all, lies nowhere a search could stop, so it panics.
+	public static function of(needles ByteNeedleList) returns ByteNeedles
+		if needles.isEmpty() then panic("ByteNeedles.of: no needle")
+		var width = setMost
+		var longest = 0 as Count
+		for needle in needles 'lengths'
+			if needle.isEmpty() then panic("ByteNeedles.of: an empty needle")
+			width = min(width, needle.count())
+			longest = max(longest, needle.count())
+		end 'lengths'
+		var table = ByteArray.create((width and setMost) * setBytes)
+		for needle in needles 'needles'
+			let bucket = bucketOf(needle, width: width)
+			for (i, byte) in needle.enumerated() 'places'
+				if i as Count >= width then break 'places'
+				put(table, place: i as Count, row: (byte as Count) and 15, bucket: bucket)
+				put(table, place: i as Count, row: setHighOffset + ((byte as Count) shr 4), bucket: bucket)
+			end 'places'
+		end 'needles'
+		return ByteNeedles{needles: withoutLonger(needles), table: table, longest: longest}
+	end 'of'
+
+	/// The index in `within` of the first place at or after `from` where the bytes of any needle lie. Throws `notFound` where none
+	/// lies.
+	public function find(within ArrayView with Byte, from Count = 0) returns ElementIndex throws ByteSearchError
+		let size = within.count()
+		var at = from
+		while at < size 'pieces'
+			// A piece past the first starts where a needle that began in the one before would have been found whole.
+			let piece = min(size - at, try searchPieceBytes + longest otherwise size)
+			let found = __Builtins.bytesFindSets(table, pieceOf(within, at: at, length: piece))
+			if found == 0 'none'
+				if piece == size - at then break
+				at = at + searchPieceBytes
+				continue 'pieces'
+			end 'none'
+			let place = placeOf(found, at: at)
+			if self.liesAt(place, within: within) then return place
+			at = try place + 1 otherwise panic("ByteNeedles.find: a place inside the bytes")
+		end 'pieces'
+		throw ByteSearchError.notFound
+	end 'find'
+
+	function liesAt(place ElementIndex, within ArrayView with Byte) returns bool
+		var low = 0 as Count
+		var high = needles.count()
+		while low < high 'halves'
+			let middle = low + (high - low) / 2
+			let needle = try needles.get(middle) otherwise panic("ByteNeedles.liesAt: a needle between two")
+			match compared(needle, within: within, place: place as Count) 'side'
+				starts then return true
+				before then low = middle + 1
+				past then high = middle
+			end 'side'
+		end 'halves'
+		return false
+	end 'liesAt'
+end 'ByteNeedles'
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'
+
+// NeedleSide is where a needle comes in the order of byte strings, against the bytes from a place on.
+enum NeedleSide
+	// starts is a needle that the bytes start with.
+	starts
+	before
+	past
+end 'NeedleSide'
+
+function compared(needle ByteArray, within ArrayView with Byte, place Count) returns NeedleSide
+	var at = place
+	for byte in needle 'bytes'
+		let here = try within.get(at) otherwise return NeedleSide.past
+		if byte != here then return NeedleSide.before if byte < here else NeedleSide.past
+		at = try at + 1 otherwise panic("ByteNeedles: a place inside the bytes")
+	end 'bytes'
+	return NeedleSide.starts
+end 'compared'
+
+// withoutLonger is the needles in order, without those that start with another: they lie nowhere that the other does not.
+function withoutLonger(needles ByteNeedleList) returns ByteNeedleList
+	var ordered = needles.clone()
+	ordered.sortBy(function(a ByteArray, b ByteArray) gives orderOf(a, other: b))
+	var kept = ByteNeedleList.create(0)
+	for needle in ordered 'needles'
+		let last = try kept.get(kept.count() - 1) otherwise 'first'
+			kept.push(needle.clone())
+			continue 'needles'
+		end 'first'
+		if compared(last, within: needle, place: 0) != NeedleSide.starts then kept.push(needle.clone())
+	end 'needles'
+	return kept
+end 'withoutLonger'
+
+function orderOf(needle ByteArray, other ByteArray) returns core.Ordering
+	return match compared(needle, within: other, place: 0) 'side'
+		before gives core.Ordering.lessThan
+		past gives core.Ordering.greaterThan
+		starts gives needle.count().compare(other.count())
+	end 'side'
+end 'orderOf'
+
+// caseBit is the bit in which the two cases of an ASCII letter differ.
+let caseBit = 0x20 as Count
+
+// bucketOf is the bucket of a needle: needles whose first bytes differ only in the case of letters share one, whose sets then stay
+// as narrow as they can.
+function bucketOf(needle ByteArray, width Count) returns Bucket
+	var bucket = 0 as Bucket
+	for (i, byte) in needle.enumerated() 'bytes'
+		if i as Count >= width then break 'bytes'
+		bucket = (((bucket as Count) * 5 + ((byte as Count) or caseBit)) mod bucketCount) as Bucket
+	end 'bytes'
+	return bucket
+end 'bucketOf'
+
+// put puts a bucket in the set of a place's row.
+function put(mutates table ByteArray, place Count, row Count, bucket Bucket)
+	let at = try place * setBytes + row otherwise panic("ByteNeedles: a place of the first bytes")
+	let held = (try table.get(at) otherwise panic("ByteNeedles: a set for each place")) as Count
+	try table.set(at, value: (held or ((1 shl bucket) as Count)) as Byte) otherwise panic("ByteNeedles: a set for each place")
+end 'put'

@@ -1,0 +1,112 @@
+// A summary of what a file holds: a set of bits, one set for each run of three bytes. A file whose summary lacks a run of some
+// text does not hold the text. Upper and lower case of ASCII are one, so that a summary answers for either.
+
+// mostBits is the size of the set that a file is read into, which is then made as small as what it holds lets it be.
+let mostBits = 262144 as Count
+
+let leastBits = 512 as Count
+
+typealias Words = Array with Word64
+
+typealias Places = Array with Count
+
+typealias PlacesOfTexts = Array with Places
+
+// placeOf is the bit of three bytes in a set of the largest size. In a smaller set it is the same but for its highest bits.
+function placeOf(run Word64) returns Count
+	return ((run * 0x9E3779B1) shr 14 and 0x3FFFF) as Count
+end 'placeOf'
+
+function folded(byte Byte) returns Word64
+	return (byte as Word64) + 32 if byte >= 0x41 and byte <= 0x5A else byte as Word64
+end 'folded'
+
+type Summary
+	var bits as Words
+	var ones = 0 as Count
+	var run = 0 as Word64
+	var length = 0 as Count
+
+	static function empty() returns Summary
+		return Summary{bits: Words.create(mostBits / 64)}
+	end 'empty'
+
+	// add takes the bytes from a place on, which follow those that were added before.
+	function add(mutates self, bytes ByteArray, from Count)
+		var at = from
+		while at < bytes.count() 'bytes'
+			run = (run shl 8 or folded(bytes.get(at))) and 0xFFFFFF
+			at = at + 1
+			length = search.plus(length, other: 1)
+			if length < 3 then continue 'bytes'
+			let place = placeOf(run)
+			let word = try bits.get(place / 64) otherwise panic("Summary.add: a word of the set")
+			let bit = (1 as Word64) shl (place mod 64)
+			if (word and bit) != 0 then continue 'bytes'
+			try bits.set(place / 64, value: word or bit) otherwise panic("Summary.add: a word of the set")
+			ones = search.plus(ones, other: 1)
+		end 'bytes'
+	end 'add'
+
+	// packed is the set as bytes, a power of two of them, of which less than half of the bits are set.
+	function packed() returns ByteArray
+		var size = leastBits
+		while size < mostBits and ones > size * 2 / 5 'size'
+			size = size * 2
+		end 'size'
+		let wordCount = size / 64
+		let mask = try (wordCount - 1) as Count otherwise 0
+		var words = Words.create(wordCount)
+		for (i, word) in bits.enumerated() 'words'
+			let place = (i as Count) and mask
+			let held = try words.get(place) otherwise panic("Summary.packed: a word of the smaller set")
+			try words.set(place, value: held or word) otherwise panic("Summary.packed: a word of the smaller set")
+		end 'words'
+		var out = ByteArray.create(size / 8, zeroed: false)
+		for word in words 'bytes'
+			out.appendWord64(word)
+		end 'bytes'
+		return out
+	end 'packed'
+end 'Summary'
+
+// Asked is the bits of the texts one of which a file must hold.
+type Asked
+	var texts = PlacesOfTexts.create(0)
+	// isAny is whether the summary of a file can say anything of the pattern.
+	var isAny = false
+
+	static function of(needles ByteNeedleList) returns Asked
+		var asked = Asked{}
+		for needle in needles 'needles'
+			if needle.count() < 3 then return Asked{}
+			var places = Places.create(0)
+			var run = 0 as Word64
+			for (i, byte) in needle.enumerated() 'bytes'
+				run = (run shl 8 or folded(byte)) and 0xFFFFFF
+				if i >= 2 then places.push(placeOf(run))
+			end 'bytes'
+			if not asked.texts.contains(places) then asked.texts.push(places)
+		end 'needles'
+		asked.isAny = not asked.texts.isEmpty()
+		return asked
+	end 'of'
+
+	// isIn is whether a file with the summary may hold one of the texts. The summary's bits are the bytes from first on.
+	function isIn(bytes ByteArray, first Count, count Count) returns bool
+		if count == 0 then return true
+		for places in texts 'texts'
+			var isHeld = true
+			for place in places 'places'
+				let bit = place mod (mostBits if count >= mostBits / 8 else count * 8)
+				let byte = try bytes.get(search.plus(first, other: bit / 8)) otherwise 0xFF
+				if (byte as Count shr (bit mod 8) and 1) == 0 'lacks'
+					isHeld = false
+					break 'places'
+				end 'lacks'
+			end 'places'
+			if isHeld then return true
+		end 'texts'
+		return false
+	end 'isIn'
+end 'Asked'

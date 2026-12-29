@@ -1,0 +1,78 @@
+// The search of one file: the same lines whatever sizes its bytes come in, and whatever parts it is searched in.
+
+// PieceFeed gives bytes a few at a time.
+type PieceFeed implements Feed
+	let bytes as ByteArray
+	let piece as Count
+	var at = 0 as Count
+
+	static function over(text String, piece Count) returns PieceFeed
+		return PieceFeed{bytes: text.toByteArray(), piece: piece}
+	end 'over'
+
+	export function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
+		let stop = min(plus(at, other: piece), bytes.count())
+		let count = length(at, last: stop)
+		buffer.append((try bytes.slice(at, endIndex: stop) otherwise throw StreamError.failed("a piece past the bytes")).toArray())
+		at = stop
+		return count
+	end 'feed'
+end 'PieceFeed'
+
+function searcherOf(pattern String, chosen settings.Settings) returns Searcher
+	var options = regex.Options.make(Option.some(0x0A))
+	options.flags.multiLine = true
+	let compiled = try regex.Regex.compile(StringArray from [pattern.clone()], options: options) otherwise panic("{pattern} is refused")
+	return Searcher.make(freeze(chosen.clone()), pattern: compiled)
+end 'searcherOf'
+
+let sample = "one ab\ntwo\nthree ab ab\nfour\nfive\nsix\nseven ab"
+
+function foundIn(text String, pattern String, chosen settings.Settings, piece Count) returns String
+	var searcher = searcherOf(pattern, chosen: chosen)
+	var feed = PieceFeed.over(text, piece: piece)
+	_ = searcher.search(feed, shown: "x", named: true)
+	return String.from(searcher.printer.out)
+end 'foundIn'
+
+test 'the lines are the same whatever pieces the bytes come in'
+	var chosen = settings.Settings.standard(1)
+	chosen.lineNumbers = true
+	for piece in 1 to 50 'pieces'
+		Expect.equal(foundIn(sample, pattern: "ab", chosen: chosen, piece: piece), expected: "1:one ab\n3:three ab ab\n7:seven ab\n")
+		Expect.equal(foundIn(sample, pattern: "[fs]i[a-z]", chosen: chosen, piece: piece), expected: "5:five\n6:six\n")
+	end 'pieces'
+	chosen.before = 1
+	chosen.after = 1
+	for piece in 1 to 50 'around'
+		Expect.equal(foundIn(sample, pattern: "ab", chosen: chosen, piece: piece), expected: "1:one ab\n2-two\n3:three ab ab\n4-four\n--\n6-six\n7:seven ab\n")
+	end 'around'
+end 'the lines are the same whatever pieces the bytes come in'
+
+test 'the parts of a file give what the whole gives'
+	var chosen = settings.Settings.standard(1)
+	chosen.lineNumbers = true
+	chosen.byteOffsets = true
+	let whole = foundIn(sample, pattern: "ab|i", chosen: chosen, piece: 64)
+	let bytes = sample.toByteArray()
+	var searcher = searcherOf("ab|i", chosen: chosen)
+	var number = 1 as Count
+	var start = 0 as Count
+	var tally = Tally.empty()
+	while start < bytes.count() 'parts'
+		let stop = after(try ByteSearch.findByte(0x0A, within: bytes, from: start) as Count otherwise bytes.count())
+		var feed = PieceFeed.over(sample.sliceBytes(start, endPos: min(stop, bytes.count())).clone(), piece: 3)
+		tally.add(searcher.searchPart(feed, shown: "x", offset: start, firstNumber: number))
+		number = after(number)
+		start = stop
+	end 'parts'
+	Expect.equal(String.from(searcher.printer.out), expected: whole)
+	Expect.equal(tally.lines, expected: 5)
+end 'the parts of a file give what the whole gives'
+
+test 'text is plain but for a mark of another encoding or a NUL'
+	Expect.isTrue(isPlain("abc".toByteArray(), isText: false))
+	Expect.isFalse(isPlain("a\0c".toByteArray(), isText: false))
+	Expect.isTrue(isPlain("a\0c".toByteArray(), isText: true))
+	Expect.isFalse(isPlain(ByteArray from [0xFF, 0xFE, 0x61], isText: true))
+end 'text is plain but for a mark of another encoding or a NUL'

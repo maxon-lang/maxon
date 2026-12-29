@@ -1,0 +1,50 @@
+// The search of one large file on several threads.
+
+// linesOf is numbered lines, enough for a file that is split.
+function linesOf(count Count) returns ByteArray
+	var text = ByteArray.create(0)
+	for i in 1 to count 'lines'
+		text.append("line {i} of a file that is searched in parts, {"with a needle" if i mod 1000 == 0 else "as any other"}\n".toByteArray())
+	end 'lines'
+	return text
+end 'linesOf'
+
+test 'the parts of a large file are whole lines, and have their numbers'
+	let path = TestScratch.outsideCheckout().join("large.txt")
+	let text = linesOf(90000)
+	File.writeBinary(path, content: text)
+	var chosen = settings.Settings.standard(4)
+	chosen.patterns = ["needle"]
+	chosen.lineNumbers = true
+	Expect.isTrue(isSplit(chosen))
+	var parts = partsOf(path, chosen: chosen)
+	Expect.isTrue(parts.count() > 1)
+	var next = 0 as Count
+	for part in parts 'parts'
+		Expect.equal(part.first, expected: next)
+		if next > 0 then Expect.equal(text.get(next - 1), expected: 0x0A)
+		next = part.last
+	end 'parts'
+	Expect.equal(next, expected: text.count())
+	let searcher = search.Searcher.make(freeze(chosen.clone()), pattern: patternOf(chosen))
+	var workers = PartWorkers.create(0)
+	for _ in 0 upto 2 'workers'
+		workers.push(spawn PartWorker.create(searcher.clone(), path: path.clone(), shown: "x", terminator: 0x0A))
+	end 'workers'
+	number(parts, workers: workers)
+	var found = ByteArray.create(0)
+	var tally = search.Tally.empty()
+	for part in parts.clone() 'searches'
+		let partial = await workerAt(workers, place: 0).search(part.clone())
+		found.append(partial.output.clone())
+		tally.add(partial.tally)
+	end 'searches'
+	for worker in workers.drain() 'stopped'
+		worker.stop()
+	end 'stopped'
+	File.delete(path)
+	Expect.equal(tally.lines, expected: 90)
+	let lines = String.from(found).split("\n")
+	Expect.equal(lines.get(0), expected: "1000:line 1000 of a file that is searched in parts, with a needle")
+	Expect.equal(lines.get(89), expected: "90000:line 90000 of a file that is searched in parts, with a needle")
+end 'the parts of a large file are whole lines, and have their numbers'

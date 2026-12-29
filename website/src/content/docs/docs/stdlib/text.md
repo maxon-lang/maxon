@@ -357,6 +357,72 @@ end 'main'
 '\'' '😀' '\U000e0001'
 ```
 
+## ByteSearch
+
+`ByteSearch` finds a byte, or a run of bytes, in bytes, on the processor's vectors. A `ByteArray` is searched where it lies, and
+so is a slice of one, with no copy.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ByteSearch.findByte(byte Byte, within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first `byte` at or after `from`. |
+| `ByteSearch.find(needle ArrayView with Byte, within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first place at or after `from` where the bytes of `needle` lie one after another. An empty `needle` lies at `from`, up to the end of the bytes. |
+| `ByteSearch.findLastByte(byte Byte, within ArrayView with Byte, before Count = u64.max)` | `ElementIndex` | `ByteSearchError` | The index of the last `byte` before `before`. |
+| `ByteSearch.countByte(byte Byte, within ArrayView with Byte)` | `Count` | | How many bytes of `within` are `byte`. |
+
+The time of a search grows with the bytes it reads, whatever the bytes and the needle are.
+
+### ByteNeedles
+
+`ByteNeedles` looks for several byte strings in one pass over the bytes. It is made once and used for any number of searches.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ByteNeedles.of(needles ByteNeedleList)` | `ByteNeedles` | | The needles made ready to be looked for. It panics where there is no needle, or an empty one. |
+| `needles.find(within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first place at or after `from` where the bytes of any needle lie. |
+
+`ByteNeedleList` is `Array with ByteArray`.
+
+```maxon
+function main() returns ExitCode
+	let log = "ok\nWARN: slow\nERROR: disk\n".toByteArray()
+	let wanted = ByteNeedles.of(ByteNeedleList from ["ERROR".toByteArray(), "WARN".toByteArray()])
+	let first = try wanted.find(log) otherwise return 1
+	let lineStart = try ByteSearch.findLastByte(0x0A, within: log, before: first) otherwise return 2
+	print("{first}, after the line end at {lineStart}, of {ByteSearch.countByte(0x0A, within: log)} lines\n")
+	return 0
+end 'main'
+```
+
+```stdout
+3, after the line end at 2, of 3 lines
+```
+
+### ByteSearchError
+
+| `ByteSearchError` case | When |
+|------------------------|------|
+| `notFound` | What is looked for lies nowhere at or after `from`. |
+
+```maxon
+function main() returns ExitCode
+	let log = "ok\nerror: disk\nok\nerror: net\n".toByteArray()
+	let first = try ByteSearch.find("error".toByteArray(), within: log) otherwise return 1
+	let lineEnd = try ByteSearch.findByte(0x0A, within: log, from: first) otherwise return 2
+	print("{first} to {lineEnd}\n")
+	let none = try ByteSearch.find("fatal".toByteArray(), within: log) otherwise (e) 'absent'
+		print("{e}\n")
+		return 0
+	end 'absent'
+	print("{none}\n")
+	return 3
+end 'main'
+```
+
+```stdout
+3 to 14
+notFound
+```
+
 ## Markdown
 
 `Markdown` reads the structure of a Markdown document (its fenced blocks, the cases of a spec file and its comment

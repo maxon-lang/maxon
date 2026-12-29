@@ -1,0 +1,226 @@
+// The index of a directory: a summary of each file below it, with which a later search passes over files that cannot match. A
+// summary counts only while the file has the size and the times that it had, and an index that is damaged counts for nothing.
+
+// The first word of an index, whose last digits are the version of its layout.
+let indexMagic = 0x6D61786772657001 as Word64
+
+let wordBytes = 8 as Count
+
+// The words that a record starts with: its length, the file's stamp, and the lengths of its name and of its summary.
+let recordHead = 32 as Count
+
+// settledSeconds is how long ago a file must have changed for its summary to be kept: a change within the same tick of the file
+// system's clock would leave the times as they are.
+let settledSeconds = 3
+
+typealias RecordPlaces = Map with (String, Count)
+
+export typealias Records = Array with Record
+
+// Record is what the index holds of one file.
+export type Record
+	var name as String
+	var bytes as ByteArray
+
+	static function make(name String, stamp Word64, summary ByteArray) returns Record
+		let text = name.toByteArray()
+		var bytes = ByteArray.create(0)
+		bytes.appendWord64(search.plus(search.plus(recordHead, other: text.count()), other: summary.count()) as Word64)
+		bytes.appendWord64(stamp)
+		bytes.appendWord64(text.count() as Word64)
+		bytes.appendWord64(summary.count() as Word64)
+		bytes.append(text)
+		bytes.append(summary.clone())
+		return Record{name: name.clone(), bytes: bytes}
+	end 'make'
+end 'Record'
+
+export type Index
+	// root is the directory as the run spells it, and file where its index is kept.
+	let root as String
+	let file as FilePath
+	let asked as Asked
+	var bytes as ByteArray
+	var places as RecordPlaces
+
+	// open reads the index of a directory, an empty one where there is none.
+	export static function open(folder FilePath, root String, needles ByteNeedleList) returns Option with Index
+		let given = try FilePath.from(root) otherwise return Option.none
+		let here = try Directory.currentPath() otherwise return Option.none
+		let whole = given.resolve(here).normalize().comparisonSpelling()
+		let file = folder.join("{hashOf(whole.toByteArray()):016x}.index")
+		var index = Index{root: root.clone(), file: file, asked: Asked.of(needles), bytes: ByteArray.create(0), places: RecordPlaces.create()}
+		let content = try File.readBinary(index.file) otherwise return Option.some(index)
+		index.read(content.clone())
+		return Option.some(index)
+	end 'open'
+
+	function read(mutates self, consumes content ByteArray)
+		let last = try content.count() - wordBytes otherwise 0
+		if last < wordBytes or wordAt(content, at: 0) != indexMagic then return
+		if wordAt(content, at: last) != sumOf(content, last: last) then return
+		var at = wordBytes
+		while search.plus(at, other: recordHead) <= last 'records'
+			let length = wordAt(content, at: at) as Count
+			let nameAt = search.plus(at, other: recordHead)
+			let nameStop = search.plus(nameAt, other: nameLengthOf(content, at: at))
+			let name = String.from((try content.slice(nameAt, endIndex: nameStop) otherwise break 'records').toArray())
+			places.upsert(name, value: at)
+			at = search.plus(at, other: max(length, recordHead))
+		end 'records'
+		bytes = content
+	end 'read'
+
+	// nameOf is a file's path from the directory on.
+	function nameOf(path FilePath) returns String
+		var name = path.path.clone()
+		if name.startsWith(root) then name = name.sliceBytes(root.byteLength(), endPos: name.byteLength()).clone()
+		while name.startsWith("/") or name.startsWith("\\") or name.startsWith("./") or name.startsWith(".\\") 'lead'
+			name = name.sliceBytes(1, endPos: name.byteLength()).clone()
+		end 'lead'
+		return name
+	end 'nameOf'
+
+	// passes is whether the file, as it is now, cannot hold what is looked for.
+	function passes(name String, stamp Word64) returns bool
+		if not asked.isAny then return false
+		let at = try places.get(name) otherwise return false
+		if stampAt(bytes, at: at) != stamp then return false
+		let first = search.plus(search.plus(at, other: recordHead), other: nameLengthOf(bytes, at: at))
+		return not asked.isIn(bytes, first: first, count: wordAt(bytes, at: search.plus(at, other: 24)) as Count)
+	end 'passes'
+
+	function has(name String, stamp Word64) returns bool
+		let at = try places.get(name) otherwise return false
+		return stampAt(bytes, at: at) == stamp
+	end 'has'
+
+	// save writes the index with the records that are new. Those of files that are gone are left out.
+	export function save(fresh Records) throws StreamError
+		if fresh.isEmpty() then return
+		var out = ByteArray.create(0)
+		out.appendWord64(indexMagic)
+		var isFresh = RecordPlaces.create()
+		for record in fresh 'fresh'
+			out.append(record.bytes.clone())
+			isFresh.upsert(record.name.clone(), value: 0)
+		end 'fresh'
+		let base = try FilePath.from(root) otherwise return
+		for (name, at) in places 'kept'
+			if isFresh.contains(name) or not File.exists(base.join(name)) then continue 'kept'
+			let length = wordAt(bytes, at: at) as Count
+			out.append((try bytes.slice(at, endIndex: search.plus(at, other: length)) otherwise continue 'kept').toArray())
+		end 'kept'
+		out.appendWord64(sumOf(out, last: out.count()))
+		try Directory.createAll(try file.parent() otherwise return) otherwise throw StreamError.failed("the folder of the cache cannot be made")
+		try File.replace(file, content: out, guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter) otherwise throw StreamError.failed("the cache cannot be written")
+	end 'save'
+end 'Index'
+
+function wordAt(bytes ByteArray, at Count) returns Word64
+	return try bytes.readWord64(at) otherwise 0
+end 'wordAt'
+
+function stampAt(bytes ByteArray, at Count) returns Word64
+	return wordAt(bytes, at: search.plus(at, other: wordBytes))
+end 'stampAt'
+
+function nameLengthOf(bytes ByteArray, at Count) returns Count
+	return wordAt(bytes, at: search.plus(at, other: 16)) as Count
+end 'nameLengthOf'
+
+function sumOf(bytes ByteArray, last Count) returns Word64
+	var hash = zstd.Hash.empty()
+	hash.update(bytes, first: 0, last: last)
+	return hash.value()
+end 'sumOf'
+
+function hashOf(bytes ByteArray) returns Word64
+	return sumOf(bytes, last: bytes.count())
+end 'hashOf'
+
+// stampOf tells one state of a file from another. The time of creation tells a file from one that took its place.
+function stampOf(info FileInfo) returns Word64
+	let created = match info.createdTime 'created'
+		time(stamp) gives "{stamp}"
+		notReported gives "-"
+	end 'created'
+	return hashOf("{info.size} {info.modifiedTime} {created}".toByteArray())
+end 'stampOf'
+
+// Keeper is what one thread has of the index: the index itself, and the records of the files that it read.
+export type Keeper
+	let index as Option with frozen with Index
+	export var fresh = Records.create(0)
+
+	export static function make(index Option with frozen with Index) returns Keeper
+		return Keeper{index: index.clone()}
+	end 'make'
+
+	// search searches a file, but for one that the index says cannot match.
+	export function search(mutates self, mutates searcher search.Searcher, path FilePath, shown String, named bool) returns search.Tally
+		let known = index.clone()
+		return match known 'index'
+			some(held) gives self.searchKnown(held, searcher: searcher, path: path, shown: shown, named: named)
+			none gives searchPlain(searcher, path: path, shown: shown, named: named)
+		end 'index'
+	end 'search'
+
+	function searchKnown(mutates self, held frozen with Index, mutates searcher search.Searcher, path FilePath, shown String, named bool) returns search.Tally
+		let info = try File.info(path) otherwise return searchPlain(searcher, path: path, shown: shown, named: named)
+		let name = held.nameOf(path)
+		let stamp = stampOf(info)
+		if held.passes(name, stamp: stamp) then return search.Tally.passed()
+		if held.has(name, stamp: stamp) or info.modifiedTime.unixSeconds() > (try WallClock.nowUnixSeconds() - settledSeconds otherwise 0) then return searchPlain(searcher, path: path, shown: shown, named: named)
+		var feed = SummaryFeed.over(try search.FileFeed.open(path) otherwise return searchPlain(searcher, path: path, shown: shown, named: named))
+		let found = searcher.search(feed, shown: shown, named: named)
+		if feed.isAtEnd and feed.isPlain then fresh.push(Record.make(name, stamp: stamp, summary: feed.summary.packed()))
+		feed.inner.close()
+		return found
+	end 'searchKnown'
+
+	export function taken(mutates self) returns Records
+		return exchange(fresh, value: Records.create(0))
+	end 'taken'
+end 'Keeper'
+
+function searchPlain(mutates searcher search.Searcher, path FilePath, shown String, named bool) returns search.Tally
+	var feed = try search.FileFeed.open(path) otherwise 'unopened'
+		searcher.trouble = Option.some("no such file or directory")
+		return search.Tally.empty()
+	end 'unopened'
+	let found = searcher.search(feed, shown: shown, named: named)
+	feed.close()
+	return found
+end 'searchPlain'
+
+// SummaryFeed gives a search the bytes of a file, and sums up what it holds on the way.
+type SummaryFeed implements search.Feed
+	var inner as search.FileFeed
+	var summary as Summary
+	var isAtEnd = false
+	// isPlain is whether the bytes are what is searched, and not UTF-16, which is decoded first.
+	var isPlain = true
+	var isStarted = false
+
+	static function over(consumes inner search.FileFeed) returns SummaryFeed
+		return SummaryFeed{inner: inner, summary: Summary.empty()}
+	end 'over'
+
+	export function feed(mutates self, mutates buffer ByteArray) returns Count throws StreamError
+		let from = buffer.count()
+		let got = try inner.feed(buffer)
+		if got == 0 and from as Count < roomOf(buffer) then isAtEnd = true
+		if not isStarted and got > 0 'mark'
+			isStarted = true
+			let first = try buffer.get(from) otherwise 0
+			isPlain = got > 1 and first != 0xFE and first != 0xFF
+		end 'mark'
+		if isPlain then summary.add(buffer, from: from)
+		return got
+	end 'feed'
+end 'SummaryFeed'
+
+function roomOf(buffer ByteArray) returns Count
+	return try buffer.capacity() as Count otherwise 0
+end 'roomOf'

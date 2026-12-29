@@ -498,15 +498,18 @@ type MachineFiles
 	end 'writeAt'
 
 	// modeWord is the word rt.os.fileMode gives a node.
-	function modeWord(n Count) returns ir.Word
-		let kind = match self.nodeAt(n).kind 'kind'
+	function modeKind(n Count) returns Count
+		return match self.nodeAt(n).kind 'kind'
 			file or
 			executable gives modeKindRegular
 			directory gives modeKindDirectory
 			symbolicLink gives modeKindSymbolicLink
 			junction gives modeKindJunction
 		end 'kind'
-		let kindBits = kind shl modeKindShift
+	end 'modeKind'
+
+	function modeWord(n Count) returns ir.Word
+		let kindBits = try self.modeKind(n) shl modeKindShift otherwise panic("interp: a kind of a file past its bits")
 		if self.windowsMachine() then return wordOf(kindBits or modeNoPermissionsFlag)
 		return wordOf(kindBits or self.nodeAt(n).permissions)
 	end 'modeWord'
@@ -1434,6 +1437,11 @@ end 'Listing'
 // listing is getdents' ENOENT. The listing of a closed directory the machine does not hold exactly halts the run, since the real
 // one holds names the image does not.
 function listed(mutates vm Vm, row String, text String, suffix String) returns Listing throws Halt
+	return try listing(vm, row: row, text: text, suffix: suffix, withKinds: false)
+end 'listed'
+
+// listing is listed, or withKinds the name of each entry after the byte of its kind, as the runtime's osListKinds gives them.
+function listing(mutates vm Vm, row String, text String, suffix String, withKinds bool) returns Listing throws Halt
 	var n = 0 as Count
 	match consumes try reached(vm, row: row, text: text) 'reached'
 		node(at) then n = at
@@ -1443,15 +1451,22 @@ function listed(mutates vm Vm, row String, text String, suffix String) returns L
 	if vm.machine.files.removed(n) then return Listing.refused(Refusal.noEntry)
 	if not vm.machine.files.listable(n) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some(shownPath(vm, text: text)))
 	var kept = ast.StringList.create(0)
-	for name in vm.machine.files.nodeAt(n).names 'names'
-		if name.endsWith(suffix) then kept.push(name.clone())
+	var kinds = ast.StringList.create(0)
+	for at in 0 upto vm.machine.files.nodeAt(n).names.count() 'names'
+		let name = (try vm.machine.files.nodeAt(n).names.get(at) otherwise panic("interp: a name of a directory")).clone()
+		if not name.endsWith(suffix) then continue 'names'
+		kept.push(name)
+		let node = try vm.machine.files.nodeAt(n).entries.get(at) otherwise panic("interp: a node for each name")
+		kinds.push("{vm.machine.files.modeKind(node)}")
 	end 'names'
 	var paths = ast.StringList.create(0)
 	for place in vm.listingOrder(kept.count()) 'order'
-		paths.push(listedPath(text, name: try kept.get(place) otherwise panic("interp: a place past a listing")))
+		let name = try kept.get(place) otherwise panic("interp: a place past a listing")
+		let kind = try kinds.get(place) otherwise panic("interp: a kind for each name listed")
+		paths.push("{kind}{name}" if withKinds else listedPath(text, name: name))
 	end 'order'
 	return Listing.paths(paths)
-end 'listed'
+end 'listing'
 
 // listedPath is the runtime's pushEntryPath: a path joined to a name, a separator between them unless the path is empty or ends
 // with one.
