@@ -67,12 +67,18 @@ end 'linkedImage'
 
 // linkedExecutable builds the program of source, linked with parts, and gives the executable's path.
 function linkedExecutable(made TestDirectory, shared SharedRuntime, platform ast.Target, name String, source String, consumes parts backend.ForeignParts = backend.ForeignParts.create(0)) returns String
-	var options = testOptions(shared.blankOptions())
-	options.target = platform.clone()
-	options.emitMap = true
+	var options = mappingOptions(shared, platform: platform)
 	options.foreignParts = Option.some(parts)
 	return builtOn(shared, made: made, source: source, of: name, options: options)
 end 'linkedExecutable'
+
+// mappingOptions build for platform on shared's runtime and write the map of the code's symbols.
+function mappingOptions(shared SharedRuntime, platform ast.Target) returns Options
+	var options = testOptions(shared.blankOptions())
+	options.target = platform.clone()
+	options.emitMap = true
+	return options
+end 'mappingOptions'
 
 // runtimeTestImage is linkedImage of a test of the runtime, which may open a foreign library on a target that has no foreign type.
 function runtimeTestImage(made TestDirectory, platform ast.Target, name String, source String) returns LinkedImage
@@ -403,8 +409,8 @@ test 'an image for Linux tells an unwinder of the frames of the runtime and of t
 	end 'processors'
 end 'an image for Linux tells an unwinder of the frames of the runtime and of the program, and of none in the code that starts a worker or takes its signals'
 
-// What only an image of a program with a static library holds: the binder of its part and the part's table.
-let foreignPartMarks = [" runtime::foreignPart", "foreign part"]
+// What only an image of a program with a static library holds: the code of the runtime and of the library that closes, opens and binds its part.
+let foreignPartMarks = [" runtime::foreignPart", " runtime::refuseOpenParts", " runtime::partServed", " runtime::partTableOfKey", " runtime::partNamesFound", " runtime::partNameMissing", " runtime::partAddressesWritten", " runtime::partStarted", " runtime::partFunctionsBound", " runtime::partFunctionFrom", " runtime::requestDoneWithPart", " runtime::functionServedWithPart", " stdlib.foreign::__ForeignWorker.partOpened", " stdlib.foreign::partFailure"]
 
 // The PE header's offset, in the DOS header, and the fields of the header that are read.
 let peHeaderOffsetAt = 0x3C as Count
@@ -513,3 +519,19 @@ test 'an image of a program without a static library has the sections of every i
 		end 'images'
 	end 'platforms'
 end 'an image of a program without a static library has the sections of every image and no symbol or table of a foreign part'
+
+// partedImageSource declares a foreign type with a static library, which makes a part of its image.
+function partedImageSource() returns String
+	return "foreign type Glue has library \"{partFixtureDirectory}/glue_clang.lib\"\n\tforeign function clang_bump(i CInt) returns CInt\nend 'Glue'\n\nfunction main() returns ExitCode\n\tvar glue = try Glue.open() otherwise return 1\n\tlet one = try glue.clang_bump(1) otherwise 0\n\tprint(\"\{one\}\\n\")\n\tglue.close()\n\treturn 0\nend 'main'\n"
+end 'partedImageSource'
+
+// A mark that no image holds would be absent from an image without a part and show nothing. The part is the one that the compile makes of the
+// library, which linkedImage's parts would take the place of.
+test 'an image of a program with a static library has every mark of a foreign part'
+	var made = TestDirectory.make("images", of: "foreign")
+	let windows = ast.Target.windowsX64()
+	let shared = sharedFor(made, platform: windows)
+	let image = imageRead(builtOn(shared, made: made, source: partedImageSource(), of: "parted", options: mappingOptions(shared, platform: windows)), name: "parted")
+	made.ended()
+	requireWorkerParts(image, symbols: foreignPartMarks, names: StringArray.create(0), present: true, of: "a program with a static library")
+end 'an image of a program with a static library has every mark of a foreign part'

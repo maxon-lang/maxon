@@ -1,0 +1,156 @@
+// What a program without a static library holds of its image that no code generator writes: the container that each image writer makes, and what
+// the entry refers to.
+
+// ContainerImage is what a container is made with: nothing, the imports of the worker of a foreign type, or with them the frames of the slots of
+// callbacks.
+enum ContainerImage
+	plain
+	importing
+	framed
+end 'ContainerImage'
+
+typealias ContainerImages = Array with ContainerImage
+
+// containerImagesOf are the containers of a system. An image for Windows has no frames of slots: Windows is told of them as the worker runs.
+function containerImagesOf(system ast.TargetSystem) returns ContainerImages
+	return match system 'system'
+		windows gives [ContainerImage.plain, ContainerImage.importing] as ContainerImages
+		linux or
+		macos gives [ContainerImage.plain, ContainerImage.importing, ContainerImage.framed] as ContainerImages
+		wasi gives panic("image bytes: the wasm linker writes a WebAssembly module, which no image writer makes")
+	end 'system'
+end 'containerImagesOf'
+
+// workerImportsOf are the imports of a container that has the worker's: on Linux the rows of abi.tsv, and on the others names that a worker calls,
+// which the writer takes as they are.
+function workerImportsOf(system ast.TargetSystem) returns NameList
+	return match system 'system'
+		windows gives ["CreateFileMappingW", "CreateJobObjectW", "LoadLibraryExW", "RtlAddFunctionTable"] as NameList
+		linux gives LinkImports.worker(true, callsBack: true).names.clone()
+		macos gives ["_dlerror", "_dlopen", "_dlsym", "__exit"] as NameList
+		wasi gives panic("image bytes: a WebAssembly program has no worker of a foreign library")
+	end 'system'
+end 'workerImportsOf'
+
+// The layout of every container. The code ends past the personality of the slots' entry, and the data past a page of a PE's base relocations.
+let containerCodeBytes = 20000 as Count
+
+let containerConstBytes = 300 as Count
+
+let containerDataBytes = 4200 as Count
+
+let containerEntryAt = 32 as Count
+
+let containerTrampolineAt = 64 as Count
+
+let containerSlotsAt = 4096 as Count
+
+let containerStartAt = 256 as Count
+
+let containerStartBytes = 64 as Count
+
+// The words of the data that hold an address: of the code, of the constants and of the data.
+let containerCodeWordAt = 0 as Count
+
+let containerConstWordAt = 8 as Count
+
+let containerDataWordAt = 4104 as Count
+
+// containerFrames are the frames of a container, whose entry of the slots changes its frame by steps written here.
+function containerFrames(arch ast.TargetArch) returns FrameTable
+	let steps = [SlotFrameStep.make(SlotFrameChange.recordPushed, past: 4), SlotFrameStep.make(SlotFrameChange.recordPointed, past: 8), SlotFrameStep.make(SlotFrameChange.registerStored(3, below: 24), past: 12), SlotFrameStep.make(SlotFrameChange.registerHeld(3), past: 300)] as SlotFrameSteps
+	return FrameTable.of(arch, codeBytes: containerCodeBytes, slots: containerSlotsAt, starts: [CodeSpan.make(containerStartAt, bytes: containerStartBytes)] as CodeSpans, entrySteps: steps)
+end 'containerFrames'
+
+// patternBytes are count bytes that differ from place to place, and from those of another seed.
+function patternBytes(count Count, seed Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for i in 0 upto count 'bytes'
+		bytes.push((target.sum(i, b: seed) mod 251) as Byte)
+	end 'bytes'
+	return bytes
+end 'patternBytes'
+
+// containerFile is the executable that the writer of a target's format delivers of the layout, whose code, constants and data are patterns.
+function containerFile(platform ast.Target, made ContainerImage) returns ByteArray
+	let imports = match made 'imports'
+		plain gives NameList.create(0)
+		importing or
+		framed gives workerImportsOf(platform.system)
+	end 'imports'
+	let frames = match made 'frames'
+		plain or
+		importing gives Option.none as Option with FrameTable
+		framed gives Option.some(containerFrames(platform.arch))
+	end 'frames'
+	let relocated = [containerCodeWordAt, containerConstWordAt, containerDataWordAt] as project.CountList
+	let layout = ImageLayout.make(containerCodeBytes, constSize: containerConstBytes, dataSize: containerDataBytes, entryOffset: containerEntryAt, relocated: relocated, signalTrampoline: Option.some(containerTrampolineAt), frames: frames)
+	var image = buildImage(platform, layout: layout, imports: imports, stamp: ImageStamp.of("container", version: [1, 2, 3, 4] as project.CountList))
+	var data = patternBytes(containerDataBytes, seed: 2)
+	let pointers = [ImagePointer.make(containerCodeWordAt, rva: image.textRva), ImagePointer.make(containerConstWordAt, rva: image.constRva), ImagePointer.make(containerDataWordAt, rva: image.dataRva)] as ImagePointerList
+	writePointers(platform.system, image: image, data: data, pointers: pointers)
+	placeCode(image, at: 0, bytes: patternBytes(containerCodeBytes, seed: 0))
+	placeConstants(image, bytes: patternBytes(containerConstBytes, seed: 1))
+	placeData(image, at: 0, bytes: data)
+	let delivered = deliveredBytesOf(image, delivery: ast.Delivery.of("container", debugInfo: false, mapsSymbols: false), attachable: false, sidecar: Option.none, symbolMap: Option.none)
+	return delivered.executable.clone()
+end 'containerFile'
+
+// containerHashes are the SHA-256 of each container of each native target, as the writers make them.
+function containerHashes() returns StringArray
+	var hashes = StringArray.create(0)
+	hashes.push("x64-windows plain 2dc8c8d35af00b7bfeac31df4de3fd1c9249bb1c8d2ad65159622dc251c41189")
+	hashes.push("x64-windows importing 4332bdee995769a411b8d5fe7147711116ffb1095617211b473c8a66f5f2ea8b")
+	hashes.push("x64-linux plain 0e4ccf2ca34119daddc5b910308c72c6a4da233ca7e24171705e7bb17fa766d3")
+	hashes.push("x64-linux importing 2b6887c8fc08e5b633b854682a58940b1101476b54e1a58b2ddd81f34d091fdd")
+	hashes.push("x64-linux framed f6f74b75ab38c4f44823686e28c54ba544ae7135cdd3b4d4b74be1c81f9792e4")
+	hashes.push("arm64-linux plain 0dda5164e3ea1c98da9b0cea95b2d2db650717f914cb98c4862af357f0b4adb5")
+	hashes.push("arm64-linux importing 7636d369c596c99190ea3146d34d72e50cc901cc250072e36446da010960463f")
+	hashes.push("arm64-linux framed 5c3b00b81fbd0bfa931d800fc050d73ea3c213b01b3b8479480ca96f37a60e7c")
+	hashes.push("arm64-macos plain bcf9499e5320f98c9a2da77bfea5055b71354cdd8f34124c9772b6b436ba2633")
+	hashes.push("arm64-macos importing d36ceaa1f216adf48fa87cf57fb76458bfb7f20ddd716e81a4497c9610a38289")
+	hashes.push("arm64-macos framed 4ad5e6e80b414e7f7fc6700e3e36eebcdc64b0e33831e5eb3485575cc77546e9")
+	return hashes
+end 'containerHashes'
+
+// A program without a static library gets from the writer of its format what it got before there were any, so a hash moves only where a writer, or
+// what it reads of abi.tsv, changes what every executable holds. Where that is meant, the failure shows the new hashes.
+test 'each image writer makes of one layout the file whose hash is here'
+	var found = StringArray.create(0)
+	for platform in nativeTargets 'targets'
+		for made in containerImagesOf(platform.system) 'containers'
+			found.push("{platform.name()} {made.name} {Hex.encode(sha256(containerFile(platform, made: made)))}")
+		end 'containers'
+	end 'targets'
+	table.assertEqStr(found.joined("\n"), expected: containerHashes().joined("\n"), label: "the containers")
+end 'each image writer makes of one layout the file whose hash is here'
+
+// entryPartSymbols are the symbols of the parts of static libraries that the entry of an image with a part refers to on a system.
+function entryPartSymbols(system ast.TargetSystem) returns ast.StringList
+	return match system 'system'
+		windows gives [ir.rtSymbol(ir.Rt.rtForeignPartsClosed)] as ast.StringList
+		linux or
+		macos gives ast.StringList.create(0)
+		wasi gives panic("image bytes: a WebAssembly program has no static library")
+	end 'system'
+end 'entryPartSymbols'
+
+test 'the entry of an image without a static library refers to no symbol of a part, and that of one with a part to those of its system'
+	let partSymbols = [ir.rtSymbol(ir.Rt.rtForeignPartsClosed), ir.rtSymbol(ir.Rt.rtForeignPartTables)] as ast.StringList
+	for platform in nativeTargets 'targets'
+		for servesForeign in [false, true] 'roles'
+			var options = RuntimeOptions.make(false)
+			options.servesForeign = servesForeign
+			for closesParts in [false, true] 'parts'
+				let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none, heapProfile: Option.none, closesParts: closesParts), options: options, target: platform)
+				// Every entry names the main thread's context, so a unit whose references are not seen fails here.
+				if not fixupOf(u, symbol: ir.rtSymbol(ir.Rt.rtMainContext)).isSome() then panic("image bytes: the entry for {platform.name()} shows no reference to the main thread's context")
+				var expected = ast.StringList.create(0)
+				if closesParts then expected = entryPartSymbols(platform.system)
+				for symbol in partSymbols 'symbols'
+					if fixupOf(u, symbol: symbol).isSome() != expected.contains(symbol) then panic("image bytes: the entry for {platform.name()}, serving {servesForeign}, with a part {closesParts}, is wrong in whether it refers to {symbol}")
+				end 'symbols'
+			end 'parts'
+		end 'roles'
+	end 'targets'
+end 'the entry of an image without a static library refers to no symbol of a part, and that of one with a part to those of its system'
