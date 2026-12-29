@@ -87,13 +87,13 @@ type HeldBody
 	end 'asWritten'
 
 	// of is the body of a case of the first table: one that walks its lender ends with the loop, whose statements are those of
-	// the case.
+	// the case. A walk declares what keeps the value, which tells it from a loop that is a destination.
 	static function of(program ReadProgram, decl ast.FuncDecl, consumes given NameNodes) returns HeldBody
 		var body = HeldBody.asWritten(program, decl: decl, given: given)
 		let last = body.statements.count()
 		if last > 0 'some'
 			let loop = body.statements.get(last - 1)
-			if program.kindOf(loop) == ast.NodeKind.forStmt then body.enter(program, loop: loop)
+			if program.kindOf(loop) == ast.NodeKind.forStmt and declaresName(program, statements: program.listed(ast.forStmtBodyRef(program.parsed.tree, id: loop))) then body.enter(program, loop: loop)
 		end 'some'
 		return body
 	end 'of'
@@ -106,6 +106,10 @@ type HeldBody
 		let remaining = self.statements.count()
 		if remaining > 0 and program.kindOf(self.statements.get(remaining - 1)) == ast.NodeKind.breakStmt then _ = try self.statements.pop() otherwise panic("fuzz: an empty list")
 	end 'enter'
+
+	function lastAt() returns Count throws Unread
+		return try lastStatement(statements)
+	end 'lastAt'
 
 	function statementAt(at Count) returns ast.NodeID throws Unread
 		return try statements.get(at) otherwise throw Unread.unrecognised("the body has no statement {at}")
@@ -146,6 +150,13 @@ type HeldBody
 		return found
 	end 'lastAssignment'
 end 'HeldBody'
+
+function declaresName(program ReadProgram, statements ast.NodeIDList) returns bool
+	for statement in statements 'statements'
+		if program.kindOf(statement) == ast.NodeKind.letStmt then return true
+	end 'statements'
+	return false
+end 'declaresName'
 
 // declare adds to inits what the 'let's and 'var's of the statements give their names.
 function declare(program ReadProgram, statements ast.NodeIDList, mutates inits NameNodes)
@@ -189,6 +200,8 @@ function readHeldCell(program ReadProgram, name String) returns HeldReading thro
 		end 'call'
 	end 'called'
 	let body = HeldBody.of(program, decl: decl, given: given)
+	let later = try passedValue(program, body: body)
+	if later.isSome() then return try readingOf(program, found: later.unwrap(), outer: body)
 	let count = body.statements.count()
 	if count == 0 then throw Unread.unrecognised("the function of the case has no statement")
 	let readAt = count - 1
@@ -359,10 +372,9 @@ end 'fieldValue'
 function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) returns HeldConflictRead throws Unread
 	let kind = program.kindOf(statement)
 	if kind == ast.NodeKind.assignStmt 'assigned'
-		let target = heldPlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: statement))
-		if target == "" then throw Unread.unrecognised("the statement before the read assigns no place")
 		var fresh = StringList.create(0)
-		try traceRoots(program, body: body, e: ast.assignStmtValue(program.parsed.tree, id: statement), roots: fresh)
+		let target = try assignedPlace(program, body: body, statement: statement, roots: fresh)
+		if target == "" then throw Unread.unrecognised("the statement before the read assigns no place")
 		if fresh.count() > 0 then throw Unread.unrecognised("'{target}' is given what borrows '{fresh.joined(separator: "', '")}'")
 		return HeldConflictRead.make(HeldConflict.replaced, place: target)
 	end 'assigned'
@@ -370,6 +382,7 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 		let call = ast.discardStmtValue(program.parsed.tree, id: statement)
 		if program.kindOf(call) == ast.NodeKind.callExpr 'call'
 			let callee = heldPlaceText(program, node: ast.callExprCallee(program.parsed.tree, id: call))
+			if callee == "exchange" then return HeldConflictRead.make(HeldConflict.exchanged, place: try placeGiven(program, call: call, at: 0))
 			if callee != "" then return HeldConflictRead.make(HeldConflict.changed, place: callee)
 		end 'call'
 		throw Unread.unrecognised("the statement before the read drops the value of no call of a place")
@@ -394,6 +407,289 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 	end 'method'
 	throw Unread.unrecognised("the call before the read is of no declared function and of no method")
 end 'conflictOf'
+
+// placeGiven is the place that the argument of a call at a position names.
+function placeGiven(program ReadProgram, call ast.NodeID, at Count) returns String throws Unread
+	return heldPlaceText(program, node: try argumentAt(program, call: call, at: at))
+end 'placeGiven'
+
+function argumentAt(program ReadProgram, call ast.NodeID, at Count) returns ast.NodeID throws Unread
+	let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: call))
+	return ast.argValue(program.parsed.tree, id: try args.get(at) otherwise throw Unread.unrecognised("a call with no argument {at}"))
+end 'argumentAt'
+
+// HeldFound is what a later destination keeps: the value, the body whose names it is written with, and what the conflict does,
+// none where the statement of the value ends the lender.
+type HeldFound
+	var value as ast.NodeID
+	var body as HeldBody
+	var destination as HeldDestination
+	var met as Option with HeldConflictRead
+
+	static function make(value ast.NodeID, consumes body HeldBody, destination HeldDestination, consumes met Option with HeldConflictRead) returns HeldFound
+		return HeldFound{value: value, body: body, destination: destination, met: met}
+	end 'make'
+end 'HeldFound'
+
+// readingOf is the cell of what a later destination keeps, whose lender is named in outer, the body of the case.
+function readingOf(program ReadProgram, found HeldFound, outer HeldBody) returns HeldReading throws Unread
+	var borrowed = StringList.create(0)
+	try traceRoots(program, body: found.body, e: found.value, roots: borrowed)
+	var conflict = HeldConflict.ended
+	var lender = HeldLender.variable
+	if found.met.isSome() 'met'
+		let met = found.met.clone().unwrap()
+		if not borrowed.contains(met.place) then throw Unread.unrecognised("the conflict meets '{met.place}', and the value borrows '{borrowed.joined(separator: "', '")}'")
+		conflict = met.conflict
+		if conflict != HeldConflict.scopeEnded then lender = try lenderOf(outer, place: met.place, lent: false)
+	end 'met' else 'none'
+		if borrowed.count() > 0 then throw Unread.unrecognised("no statement meets '{borrowed.joined(separator: "', '")}', which outlives the statement of the value")
+	end 'none'
+	let held = try heldKind(program, body: found.body, e: found.value)
+	let source = try sourceOf(program, body: found.body, e: found.value)
+	return HeldReading.cell(held, source: source, destination: found.destination, conflict: conflict, lender: lender)
+end 'readingOf'
+
+// metBetween is what the one statement of statements from 'first' up to 'last' does, and none where there is none. A service is
+// stopped and a sleep slept beside it.
+function metBetween(program ReadProgram, body HeldBody, statements ast.NodeIDList, first Count, last Count) returns Option with HeldConflictRead throws Unread
+	if first >= last then return Option.none
+	if table.successor(first) != last then throw Unread.unrecognised("more than one statement stands between the value and its read")
+	return Option.some(try conflictOf(program, body: body, statement: try statements.get(first) otherwise throw Unread.unrecognised("a body with no statement {first}")))
+end 'metBetween'
+
+// metAfter is what the statement between the one that declares name and 'last' does.
+function metAfter(program ReadProgram, body HeldBody, name String, last Count) returns Option with HeldConflictRead throws Unread
+	return try metBetween(program, body: body, statements: body.statements, first: table.successor(try body.declarationOf(program, name: name)), last: last)
+end 'metAfter'
+
+// calledMet is what a call whose argument is met in the callee does: the first statement of that, to the place that is passed
+// to its parameter 'a'; none where the call passes 'pick' in its place.
+function calledMet(program ReadProgram, body HeldBody, call ast.NodeID) returns Option with HeldConflictRead throws Unread
+	let declared = program.calleeOf(call)
+	if not declared.isSome() then throw Unread.unrecognised("a call of no declared function")
+	let decl = declared.unwrap()
+	for (at, arg) in program.listed(ast.callExprArgsRef(program.parsed.tree, id: call)).enumerated() 'args'
+		let param = try paramOf(program.parsed.tree, decl: decl, arg: arg, at: at as Count)
+		if param.name != "a" then continue 'args'
+		let inside = HeldBody.of(program, decl: decl, given: NameNodes.new())
+		let met = try conflictOf(program, body: inside, statement: try inside.statementAt(0))
+		if met.place != "a" then throw Unread.unrecognised("the function meets '{met.place}', which it is not given to meet")
+		return Option.some(HeldConflictRead.make(met.conflict, place: heldPlaceText(program, node: ast.argValue(program.parsed.tree, id: arg))))
+	end 'args'
+	return Option.none
+end 'calledMet'
+
+// callOf is the call that e is, under the try that may fail it.
+function callOf(program ReadProgram, e ast.NodeID) returns ast.NodeID throws Unread
+	var call = e
+	if program.kindOf(call) == ast.NodeKind.tryExpr then call = ast.tryExprE(program.parsed.tree, id: call)
+	if program.kindOf(call) == ast.NodeKind.spawnExpr then call = ast.spawnExprCall(program.parsed.tree, id: call)
+	if program.kindOf(call) != ast.NodeKind.callExpr then throw Unread.unrecognised("no call where one is read")
+	return call
+end 'callOf'
+
+// passedValue finds the value of a destination that passes it on, by what the body of the case ends in, and none where the case
+// keeps it where its lender's statements are.
+function passedValue(program ReadProgram, body HeldBody) returns Option with HeldFound throws Unread
+	let count = body.statements.count()
+	if count == 0 then return Option.none
+	let lastAt = count - 1
+	let last = try body.statementAt(lastAt)
+	let kind = program.kindOf(last)
+	if kind == ast.NodeKind.tryStmt then return Option.some(try thrownValue(program, body: body, tried: last))
+	if kind == ast.NodeKind.matchStmt then return Option.some(try matchedValue(program, body: body, matched: last, at: lastAt))
+	if kind == ast.NodeKind.ifTryStmt then return Option.some(try boundByIf(program, body: body, bound: last))
+	if kind == ast.NodeKind.forStmt then return try loopedValue(program, body: body, loop: last, at: lastAt)
+	let scoped = try outlivingValue(program, body: body)
+	if scoped.isSome() then return scoped
+	if kind != ast.NodeKind.exprStmt then return Option.none
+	let call = ast.exprStmtE(program.parsed.tree, id: last)
+	if program.kindOf(call) != ast.NodeKind.callExpr then return Option.none
+	let callee = heldPlaceText(program, node: ast.callExprCallee(program.parsed.tree, id: call))
+	if callee == "s.stop" then return Option.some(try sentValue(program, body: body))
+	if callee != "print" then return Option.none
+	return try printedHeld(program, body: body, printed: call)
+end 'passedValue'
+
+function thrownValue(program ReadProgram, body HeldBody, tried ast.NodeID) returns HeldFound throws Unread
+	let attempted = program.listed(ast.tryStmtBodyRef(program.parsed.tree, id: tried))
+	let shown = try attempted.get(0) otherwise throw Unread.unrecognised("a try of no statement")
+	var failing = Option.none as Option with ast.NodeID
+	for node in program.subtree(shown) 'nodes'
+		if program.kindOf(node) == ast.NodeKind.tryExpr then failing = Option.some(ast.tryExprE(program.parsed.tree, id: node))
+	end 'nodes'
+	if not failing.isSome() then throw Unread.unrecognised("the try tries no call")
+	let declared = program.calleeOf(failing.unwrap())
+	if not declared.isSome() then throw Unread.unrecognised("the try calls no declared function")
+	let inside = HeldBody.of(program, decl: declared.unwrap(), given: body.inits.clone())
+	let thrown = try inside.statementAt(try inside.lastAt())
+	if program.kindOf(thrown) != ast.NodeKind.throwStmt then throw Unread.unrecognised("the function that is tried throws nothing")
+	let value = try onlyArgument(program, call: ast.throwStmtValue(program.parsed.tree, id: thrown))
+	let handled = program.listed(ast.tryStmtHandlerRef(program.parsed.tree, id: tried))
+	let met = try metBetween(program, body: body, statements: handled, first: 0, last: try lastStatement(handled))
+	return HeldFound.make(value, body: inside, destination: HeldDestination.thrown, met: met)
+end 'thrownValue'
+
+function lastStatement(statements ast.NodeIDList) returns Count throws Unread
+	let count = statements.count()
+	if count == 0 then throw Unread.unrecognised("a block of no statement")
+	return count - 1
+end 'lastStatement'
+
+// matchedValue: a match of a name reads a union that keeps the value, and one of a case that a call makes binds it, its arm
+// meeting the lender in the first argument of what reads it.
+function matchedValue(program ReadProgram, body HeldBody, matched ast.NodeID, at Count) returns HeldFound throws Unread
+	let core = ast.matchStmtMatch(program.parsed.tree, id: matched)
+	let subject = ast.matchCoreSubject(program.parsed.tree, id: core)
+	let name = program.nameOf(subject)
+	if name != "" 'payload'
+		let value = try onlyArgument(program, call: try body.initOf(name))
+		let met = try metAfter(program, body: body, name: name, last: at)
+		return HeldFound.make(value, body: body.clone(), destination: HeldDestination.payload, met: met)
+	end 'payload'
+	let arms = program.listed(ast.matchCoreArmsRef(program.parsed.tree, id: core))
+	let arm = try arms.get(0) otherwise throw Unread.unrecognised("a match of no arm")
+	var met = Option.none as Option with HeldConflictRead
+	for node in program.subtree(ast.matchArmAction(program.parsed.tree, id: arm)) 'nodes'
+		if program.kindOf(node) != ast.NodeKind.callExpr then continue 'nodes'
+		if program.nameOf(ast.callExprCallee(program.parsed.tree, id: node)) == "print" then continue 'nodes'
+		let first = try argumentAt(program, call: node, at: 0)
+		if program.kindOf(first) == ast.NodeKind.callExpr then met = try calledMet(program, body: body, call: first)
+		break 'nodes'
+	end 'nodes'
+	return HeldFound.make(try onlyArgument(program, call: subject), body: body.clone(), destination: HeldDestination.matchBinding, met: met)
+end 'matchedValue'
+
+function boundByIf(program ReadProgram, body HeldBody, bound ast.NodeID) returns HeldFound throws Unread
+	let value = try onlyArgument(program, call: ast.ifTryStmtCall(program.parsed.tree, id: bound))
+	let inside = program.listed(ast.ifTryStmtThenRef(program.parsed.tree, id: bound))
+	let met = try metBetween(program, body: body, statements: inside, first: 0, last: try lastStatement(inside))
+	return HeldFound.make(value, body: body.clone(), destination: HeldDestination.ifBinding, met: met)
+end 'boundByIf'
+
+// loopedValue: the iterations of a parallel loop read a name, and a for whose subject is the value prints what it walks. Any
+// other for is the walk of a lender, which keeps the value in its own statements.
+function loopedValue(program ReadProgram, body HeldBody, loop ast.NodeID, at Count) returns Option with HeldFound throws Unread
+	let inside = program.listed(ast.forStmtBodyRef(program.parsed.tree, id: loop))
+	if ast.forStmtIsParallel(program.parsed.tree, id: loop) 'parallel'
+		var name = ""
+		for node in program.subtree(try inside.get(0) otherwise throw Unread.unrecognised("a loop of no statement")) 'nodes'
+			if body.inits.has(program.nameOf(node)) then name = program.nameOf(node)
+		end 'nodes'
+		let met = try metAfter(program, body: body, name: name, last: at)
+		return Option.some(HeldFound.make(try body.initOf(name), body: body.clone(), destination: HeldDestination.parallel, met: met))
+	end 'parallel'
+	let count = inside.count()
+	if declaresName(program, statements: inside) or count < 2 then return Option.none
+	let met = try metBetween(program, body: body, statements: inside, first: 0, last: count - 2)
+	return Option.some(HeldFound.make(ast.forStmtFrom(program.parsed.tree, id: loop), body: body.clone(), destination: HeldDestination.forSubject, met: met))
+end 'loopedValue'
+
+// sentValue is what a message to a service carries, or what the service is spawned over.
+function sentValue(program ReadProgram, body HeldBody) returns HeldFound throws Unread
+	// The read and the stop end the body.
+	if body.statements.count() < 3 then throw Unread.unrecognised("a service that is stopped before it is read")
+	let readAt = body.statements.count() - 2
+	let spawned = try callOf(program, e: try body.initOf("s"))
+	if program.listed(ast.callExprArgsRef(program.parsed.tree, id: spawned)).count() > 0 'over'
+		let met = try metAfter(program, body: body, name: "s", last: readAt)
+		return HeldFound.make(try onlyArgument(program, call: spawned), body: body.clone(), destination: HeldDestination.spawned, met: met)
+	end 'over'
+	let value = try onlyArgument(program, call: try callOf(program, e: try body.initOf("got")))
+	let met = try metAfter(program, body: body, name: "got", last: readAt)
+	return HeldFound.make(value, body: body.clone(), destination: HeldDestination.message, met: met)
+end 'sentValue'
+
+// outlivingValue: a block that declares the lender or a second one gives a var that outlives it what the value is.
+function outlivingValue(program ReadProgram, body HeldBody) returns Option with HeldFound throws Unread
+	let count = body.statements.count()
+	if count < 2 then return Option.none
+	let block = try body.statementAt(count - 2)
+	if program.kindOf(block) != ast.NodeKind.ifStmt then return Option.none
+	let inside = program.listed(ast.ifStmtThenRef(program.parsed.tree, id: block))
+	var inits = body.inits.clone()
+	declare(program, statements: inside, inits: inits)
+	let assignedAt = try lastStatement(inside)
+	let assigned = try inside.get(assignedAt) otherwise throw Unread.unrecognised("a block of no statement")
+	if program.kindOf(assigned) != ast.NodeKind.assignStmt then return Option.none
+	var scoped = body.clone()
+	scoped.inits = inits
+	var roots = StringList.create(0)
+	let target = try assignedPlace(program, body: scoped, statement: assigned, roots: roots)
+	let destination = HeldDestination.fieldAssigned if target.contains(".") else HeldDestination.assigned
+	// The lender that ends is one that the block declares itself.
+	var met = Option.none as Option with HeldConflictRead
+	for statement in inside 'statements'
+		if program.kindOf(statement) == ast.NodeKind.letStmt and roots.contains(ast.letStmtName(program.parsed.tree, id: statement).clone()) then met = Option.some(HeldConflictRead.make(HeldConflict.scopeEnded, place: ast.letStmtName(program.parsed.tree, id: statement).clone()))
+	end 'statements'
+	if not met.isSome() then throw Unread.unrecognised("the block ends no lender of what it gives")
+	return Option.some(HeldFound.make(ast.assignStmtValue(program.parsed.tree, id: assigned), body: scoped, destination: destination, met: met))
+end 'outlivingValue'
+
+// printedHeld follows a print that reads a name: what a call gave that was passed the value beside the conflict or lazily, or
+// what a function gave back, wrote to a sets parameter or passed on over a type parameter.
+function printedHeld(program ReadProgram, body HeldBody, printed ast.NodeID) returns Option with HeldFound throws Unread
+	let at = try lastStatement(body.statements)
+	var name = ""
+	var readName = ""
+	for node in program.subtree(printed) 'nodes'
+		let found = program.nameOf(node)
+		if found == "" or found == "print" then continue 'nodes'
+		if body.inits.has(found) 'local'
+			name = found.clone()
+			if readName == "" then readName = found.clone()
+		end 'local'
+	end 'nodes'
+	if name == "" then return Option.none
+	let init = try body.initOf(name)
+	if init == 0 'sets'
+		// A var declared with no value is given one by the function that writes it.
+		for place in table.successor(try body.declarationOf(program, name: name)) upto at 'statements'
+			let statement = try body.statementAt(place)
+			if program.kindOf(statement) != ast.NodeKind.exprStmt then continue 'statements'
+			let call = ast.exprStmtE(program.parsed.tree, id: statement)
+			if program.kindOf(call) != ast.NodeKind.callExpr or try placeGiven(program, call: call, at: 0) != name then continue 'statements'
+			let met = try metBetween(program, body: body, statements: body.statements, first: table.successor(place), last: at)
+			return Option.some(HeldFound.make(try argumentAt(program, call: call, at: 1), body: body.clone(), destination: HeldDestination.setsArgument, met: met))
+		end 'statements'
+		throw Unread.unrecognised("no call writes '{name}'")
+	end 'sets'
+	if program.kindOf(init) != ast.NodeKind.callExpr then return Option.none
+	let declared = program.calleeOf(init)
+	if not declared.isSome() then return Option.none
+	let decl = declared.unwrap()
+	let params = decl.params.clone()
+	if params.count() == 0 then return Option.none
+	let first = params.get(0).clone()
+	let lazily = first.lazy != ""
+	if lazily or (params.count() == 2 and params.get(1).name == "n") 'passed'
+		let second = try argumentAt(program, call: init, at: 1)
+		var met = Option.none as Option with HeldConflictRead
+		if lazily 'lazy'
+			met = try calledMet(program, body: body, call: init)
+		end 'lazy' else if program.kindOf(second) == ast.NodeKind.callExpr 'beside'
+			met = try calledMet(program, body: body, call: second)
+		end 'beside'
+		return Option.some(HeldFound.make(try argumentAt(program, call: init, at: 0), body: body.clone(), destination: HeldDestination.lazyArgument if lazily else HeldDestination.beside, met: met))
+	end 'passed'
+	if params.count() == 3 and params.get(2).name == "pick" 'returned'
+		let inside = HeldBody.of(program, decl: decl, given: body.inits.clone())
+		let given = try inside.statementAt(try inside.lastAt())
+		if program.kindOf(given) != ast.NodeKind.returnStmt then return Option.none
+		let met = try metAfter(program, body: body, name: name, last: at)
+		return Option.some(HeldFound.make(ast.returnStmtValue(program.parsed.tree, id: given), body: inside, destination: HeldDestination.returned, met: met))
+	end 'returned'
+	if decl.typeParams.count() == 0 then return Option.none
+	let met = try metAfter(program, body: body, name: name, last: at)
+	return Option.some(HeldFound.make(try onlyArgument(program, call: init), body: body.clone(), destination: HeldDestination.genericCode, met: met))
+end 'printedHeld'
+
+// assignedPlace is the place that an assignment gives a value, and appends to roots what that value borrows.
+function assignedPlace(program ReadProgram, body HeldBody, statement ast.NodeID, mutates roots StringList) returns String throws Unread
+	try traceRoots(program, body: body, e: ast.assignStmtValue(program.parsed.tree, id: statement), roots: roots)
+	return heldPlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: statement))
+end 'assignedPlace'
 
 // lenderOf is where the lender place lies: a variable of the function, a field of a record that is one of its locals, or of a
 // parameter given 'mutates'.
@@ -610,7 +906,7 @@ function heldKind(program ReadProgram, body HeldBody, e ast.NodeID) returns Held
 		let name = ast.nameExprName(program.parsed.tree, id: e).clone()
 		var walk as Count
 		if body.walked.find(name, slot: walk) then return try walkedKind(program, body: body, subject: body.walked.valueAt(walk))
-		return try heldKind(program, body: body, e: try body.initOf(name))
+		return try heldKind(program, body: body, e: try body.madeAs(name))
 	end 'name'
 	return try heldKindOf(program, type: try typeOf(program, body: body, e: e))
 end 'heldKind'
@@ -668,7 +964,7 @@ end 'isLeavingTry'
 // typeOf is the type that the declarations give the value of e.
 function typeOf(program ReadProgram, body HeldBody, e ast.NodeID) returns HeldType throws Unread
 	let kind = program.kindOf(e)
-	if kind == ast.NodeKind.nameExpr then return try typeOf(program, body: body, e: try body.initOf(ast.nameExprName(program.parsed.tree, id: e).clone()))
+	if kind == ast.NodeKind.nameExpr then return try typeOf(program, body: body, e: try body.madeAs(ast.nameExprName(program.parsed.tree, id: e).clone()))
 	if kind == ast.NodeKind.castExpr then return HeldType.make(ast.castExprTarget(program.parsed.tree, id: e), borrowed: false)
 	if kind == ast.NodeKind.condExpr then return try typeOf(program, body: body, e: ast.condExprThen(program.parsed.tree, id: e))
 	if kind == ast.NodeKind.matchExpr 'matched'

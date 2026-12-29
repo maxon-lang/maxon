@@ -46,22 +46,45 @@ end 'HeldOrigin'
 typealias HeldOrigins = Array with HeldOrigin
 
 // HeldDestination is where it is kept until it is read.
-enum HeldDestination
+export enum HeldDestination
 	bound = "bound to a name"
 	assigned = "assigned to a var"
 	fieldAssigned = "assigned to a field of a record"
 	tupleItem = "an item of a tuple"
 	captured = "captured by a closure"
 	coroutine = "lent to a coroutine until its await"
+	beside = "an argument beside the conflict in one call"
+	parallel = "read by the iterations of a parallel loop"
+	payload = "the payload of a union case"
+	returned = "returned by a function to its caller"
+	thrown = "thrown in an error to a handler"
+	forSubject = "walked by a for"
+	matchBinding = "bound by a match on a case that holds it"
+	ifBinding = "bound by an if let"
+	message = "sent in a message to a service"
+	spawned = "given to the factory of a service that is spawned"
+	staticValue = "the value of a static let"
+	lazyArgument = "a lazy argument"
+	setsArgument = "given to a function that writes it to a sets parameter"
+	genericCode = "given to code over a type parameter"
 end 'HeldDestination'
 
 // HeldConflict is what becomes of the lender before the read.
-enum HeldConflict
+export enum HeldConflict
 	replaced = "replaced"
 	changed = "changed in place"
 	moved = "moved away"
 	ended = "made and ended by the statement"
+	exchanged = "exchanged for another"
+	scopeEnded = "ended with its block"
 end 'HeldConflict'
+
+// HeldKeeping is how a destination takes a value: into a name, into a place that may be written again, or on to what reads it.
+enum HeldKeeping
+	binds
+	stores
+	passes
+end 'HeldKeeping'
 
 // HeldLender is where the lender lies. One that a statement makes lies in none of them and is written with the first.
 enum HeldLender
@@ -82,6 +105,9 @@ enum Unwritable
 	conversionGivesInterface = "a conversion to an interface gives an interface value, and no function type or promise conforms to one"
 	forGivesElements = "a for gives the elements of what it walks, and an array or a cursor of the table gives Strings and records"
 	fieldDefaultOwns = "a field default names no value of the program's run, so a String or an interface value that it makes is the record's own"
+	notWalked = "a for walks a view, a cursor or a String, and nothing else that the table holds"
+	staticReachesNone = "the initializer of a static let calls a factory of constants alone, so no value of a lender reaches it"
+	blockEndsName = "what the destination declares ends with the block of its lender, so nothing reads it after"
 	genericGivesOwn = "a function value over a type parameter gives a value of its own, so an interface value or a promise from one is lent from nothing"
 	noSuchHold = "no method of the collection gives it, as the library and the built-in tables declare them"
 	noSuchChange = "no method of the collection makes it, as the library and the built-in tables declare them"
@@ -252,10 +278,14 @@ type HeldCell
 		return "{held.rawValue} from {source.rawValue}, {destination.rawValue}, its lender {lender.rawValue}, {conflict.rawValue}"
 	end 'text'
 
-	// calmedAsWritten is whether the cell has no other text to calm it: a start that a coroutine is given passes its promise on
-	// only while that is tied to nothing, so its lender is one that its statement makes.
+	// calmedAsWritten is whether the cell has no other text to calm it, so that its lender is one that its statement makes: a
+	// start given that to a destination that takes a promise on only while it is tied to
+	// nothing, and a lent place that a function throws, which is refused by another code where the lender is a parameter's.
 	function calmedAsWritten() returns bool
-		return source == HeldOrigin.started and destination == HeldDestination.coroutine and conflict == HeldConflict.ended
+		if conflict != HeldConflict.ended then return false
+		if destination == HeldDestination.thrown then return self.isLentPlace()
+		let takes = destination == HeldDestination.coroutine or destination == HeldDestination.beside or destination == HeldDestination.returned or destination == HeldDestination.setsArgument or destination == HeldDestination.genericCode or destination == HeldDestination.ifBinding
+		return source == HeldOrigin.started and takes
 	end 'calmedAsWritten'
 
 	function answer() returns HeldAnswer
@@ -335,15 +365,19 @@ type HeldCell
 			variable gives Option.none
 			parameterPart gives match conflict 'conflict'
 				replaced or
-				changed gives Option.none
+				changed or
+				exchanged gives Option.none
 				moved gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
-				ended gives Option.some(HeldAnswer.unwritable(Unwritable.outlivesStatement))
+				ended or
+				scopeEnded gives Option.some(HeldAnswer.unwritable(Unwritable.outlivesStatement))
 			end 'conflict'
 			localField gives match conflict 'conflict'
 				replaced or
 				changed or
-				moved gives Option.none
-				ended gives Option.some(HeldAnswer.unwritable(Unwritable.outlivesStatement))
+				moved or
+				exchanged gives Option.none
+				ended or
+				scopeEnded gives Option.some(HeldAnswer.unwritable(Unwritable.outlivesStatement))
 			end 'conflict'
 		end 'lender'
 	end 'lenderUnderConflict'
@@ -527,7 +561,9 @@ type HeldCell
 			named gives match conflict 'conflict'
 				replaced or
 				changed or
-				moved gives Option.none
+				moved or
+				exchanged or
+				scopeEnded gives Option.none
 				ended gives Option.some(HeldAnswer.unwritable(Unwritable.nameMakesNothing))
 			end 'conflict'
 			called or
@@ -550,14 +586,18 @@ type HeldCell
 			calledBorrower gives match conflict 'conflict'
 				replaced or
 				changed or
-				moved gives Option.none
+				moved or
+				exchanged or
+				scopeEnded gives Option.none
 				ended gives Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
 			end 'conflict'
 			omittedDefault or
 			omittedField gives match conflict 'conflict'
 				replaced or
 				changed or
-				moved gives Option.some(HeldAnswer.unwritable(Unwritable.defaultUnnamed))
+				moved or
+				exchanged or
+				scopeEnded gives Option.some(HeldAnswer.unwritable(Unwritable.defaultUnnamed))
 				ended gives Option.none
 			end 'conflict'
 		end 'source'
@@ -577,7 +617,9 @@ type HeldCell
 			mutatingFunction gives match conflict 'conflict'
 				replaced or
 				changed or
-				moved gives Option.none
+				moved or
+				exchanged or
+				scopeEnded gives Option.none
 				ended gives Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
 			end 'conflict'
 		end 'held'
@@ -586,6 +628,8 @@ type HeldCell
 	// heldInDestination is what refuses to keep what is held in the destination. A new member of either answers the code of the
 	// rule that refuses the store, or none where the destination takes it.
 	function heldInDestination() returns Option with HeldAnswer
+		if destination == HeldDestination.staticValue then return Option.some(HeldAnswer.unwritable(Unwritable.staticReachesNone))
+		if destination == HeldDestination.forSubject and (not self.isWalked() or source == HeldOrigin.literal) then return Option.some(HeldAnswer.unwritable(Unwritable.notWalked))
 		if self.givesCopy() then return Option.none
 		return match held 'held'
 			place or
@@ -597,10 +641,24 @@ type HeldCell
 				coroutine gives Option.none
 				fieldAssigned gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow.clone() if source == HeldOrigin.tryReturningArgument else self.movedPlaceCode()))
 				tupleItem gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow.clone() if self.givesNamedPlace() else self.movedPlaceCode()))
+				beside or
+				parallel or
+				payload or
+				returned or
+				thrown or
+				forSubject or
+				matchBinding or
+				ifBinding or
+				message or
+				spawned or
+				staticValue or
+				lazyArgument or
+				setsArgument or
+				genericCode gives self.laterDestination()
 			end 'destination'
 			view or
 			cursor or
-			holder gives Option.none
+			holder gives self.laterDestination()
 			promise gives match destination 'destination'
 				bound gives Option.none
 				assigned or
@@ -609,6 +667,20 @@ type HeldCell
 				// A start given what its statement makes takes it over, so its promise is tied to nothing and passes on.
 				coroutine gives Option.none if source == HeldOrigin.started and conflict == HeldConflict.ended else self.tiedPromise()
 				captured gives Option.some(HeldAnswer.impossible(diag.errPromiseBorrowed))
+				beside or
+				parallel or
+				payload or
+				returned or
+				thrown or
+				forSubject or
+				matchBinding or
+				ifBinding or
+				message or
+				spawned or
+				staticValue or
+				lazyArgument or
+				setsArgument or
+				genericCode gives self.laterDestination()
 			end 'destination'
 			function or
 			mutatingFunction gives match destination 'destination'
@@ -618,14 +690,150 @@ type HeldCell
 				assigned gives self.functionAssigned()
 				fieldAssigned or
 				tupleItem gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+				beside or
+				parallel or
+				payload or
+				returned or
+				thrown or
+				forSubject or
+				matchBinding or
+				ifBinding or
+				message or
+				spawned or
+				staticValue or
+				lazyArgument or
+				setsArgument or
+				genericCode gives self.laterDestination()
 			end 'destination'
 		end 'held'
 	end 'heldInDestination'
+
+	function isWalked() returns bool
+		return match held 'held'
+			place or
+			view or
+			cursor gives true
+			holder or
+			function or
+			mutatingFunction or
+			promise or
+			boxed or
+			element gives false
+		end 'held'
+	end 'isWalked'
+
+	// laterDestination refuses a value in the destinations that pass it on. A new one answers what each class of what is held
+	// may do there: a lent place moves into no owner, a value that borrows goes into no box, function value or service.
+	function laterDestination() returns Option with HeldAnswer
+		return match destination 'destination'
+			bound or
+			assigned or
+			fieldAssigned or
+			tupleItem or
+			captured or
+			coroutine or
+			staticValue or
+			forSubject gives Option.none
+			beside or
+			lazyArgument or
+			parallel gives self.passedOn()
+			payload or
+			matchBinding or
+			thrown gives self.promiseBorrowed() if held == HeldKind.promise and conflict == HeldConflict.ended else self.boxedInCase()
+			returned gives Option.none if self.untied() else self.givenBack()
+			ifBinding gives Option.none if self.untied() else self.movedOrRefused(diag.errBorrowEscapes)
+			message gives Option.some(HeldAnswer.impossible(diag.errNotSendable)) if self.untied() else self.movedOrRefused(diag.errNotSendable)
+			spawned gives Option.some(HeldAnswer.impossible(diag.errNotSendable)) if held == HeldKind.promise else self.movedOrRefused(diag.errNotSendable)
+			setsArgument gives Option.none if self.untied() else self.movedOrRefused(diag.errBorrowEscapes)
+			genericCode gives Option.none if self.untied() else self.overTypeParameter()
+		end 'destination'
+	end 'laterDestination'
+
+	// untied is whether the promise was lent nothing of the caller's: what its statement made moved into its coroutine.
+	function untied() returns bool
+		return held == HeldKind.promise and conflict == HeldConflict.ended and source == HeldOrigin.started
+	end 'untied'
+
+	function promiseBorrowed() returns Option with HeldAnswer
+		return Option.some(HeldAnswer.impossible(diag.errPromiseBorrowed))
+	end 'promiseBorrowed'
+
+	// passedOn is what refuses a promise that a call is passed: a tied one is passed nowhere, a lazy parameter only borrows it,
+	// and no iteration of a parallel loop takes one from around it.
+	function passedOn() returns Option with HeldAnswer
+		if held != HeldKind.promise then return Option.none
+		if destination == HeldDestination.parallel then return Option.some(HeldAnswer.impossible(diag.errParallelCapture))
+		if destination == HeldDestination.lazyArgument then return self.promiseBorrowed()
+		return Option.none if self.untied() else self.tiedPromise()
+	end 'passedOn'
+
+	// movedOrRefused: a parameter that takes its argument over moves no lent place, and the code refuses what else holds a borrow.
+	function movedOrRefused(code String) returns Option with HeldAnswer
+		return match held 'held'
+			place or
+			boxed gives Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
+			// An element holds a view, which an 'if let' and a service refuse before its place.
+			element gives Option.some(HeldAnswer.impossible(self.movedPlaceCode() if destination == HeldDestination.setsArgument else code.clone()))
+			view or
+			cursor or
+			holder gives Option.some(HeldAnswer.impossible(code.clone()))
+			function or
+			mutatingFunction gives Option.some(HeldAnswer.impossible(code.clone() if code == diag.errNotSendable else diag.errClosureBorrow.clone()))
+			promise gives self.tiedPromise()
+		end 'held'
+	end 'movedOrRefused'
+
+	// boxedInCase: a case keeps a cursor, and neither a view nor a function value that borrows.
+	function boxedInCase() returns Option with HeldAnswer
+		return match held 'held'
+			place or
+			boxed gives Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
+			cursor gives Option.none
+			view or
+			element or
+			holder gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+			function or
+			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			promise gives self.tiedPromise()
+		end 'held'
+	end 'boxedInCase'
+
+	// givenBack: an element lies in a cursor that the function ends, so no place of it is returned.
+	function givenBack() returns Option with HeldAnswer
+		return match held 'held'
+			element gives Option.some(HeldAnswer.impossible(diag.errBorrowedReturn))
+			place or
+			boxed or
+			view or
+			cursor or
+			holder gives Option.none
+			function or
+			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			promise gives self.tiedPromise()
+		end 'held'
+	end 'givenBack'
+
+	// overTypeParameter: a type that holds a borrow stands for no type parameter.
+	function overTypeParameter() returns Option with HeldAnswer
+		return match held 'held'
+			place or
+			boxed gives Option.none
+			function or
+			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			view or
+			cursor or
+			holder or
+			element gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+			promise gives self.tiedPromise()
+		end 'held'
+	end 'overTypeParameter'
 
 	// movedPlaceCode refuses to move a lent place: what a parameter lends is a borrow, and what a local does is a part of it.
 	function movedPlaceCode() returns String
 		// An element lies in the words of a cursor that a local holds, wherever the lender of the cursor lies.
 		if held == HeldKind.element then return diag.errMoveOutOfField.clone()
+		// A function that throws what it makes is lent the lender.
+		if destination == HeldDestination.thrown then return diag.errMoveOutOfField.clone() if conflict == HeldConflict.ended else diag.errMoveOutOfBorrow.clone()
 		return match lender 'lender'
 			parameterPart gives diag.errMoveOutOfBorrow.clone()
 			variable or
@@ -677,7 +885,14 @@ type HeldCell
 
 	// excepted is the refusal of the cells that three of their members refuse, or two that no function above asks of.
 	function excepted() returns Option with HeldAnswer
+		// What a call of a closure of the function's own gives lies in that closure.
+		if destination == HeldDestination.returned and source == HeldOrigin.calledBorrower and held != HeldKind.promise then return Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+		// A lazy argument is made where the callee reads it, which is no place for what waits, leaves or makes a closure.
+		if destination == HeldDestination.lazyArgument and self.writesNoLazy() then return Option.some(HeldAnswer.impossible(diag.errLazyArgumentForm))
+		if conflict == HeldConflict.scopeEnded and not self.outlivesBlock() then return Option.some(HeldAnswer.unwritable(Unwritable.blockEndsName))
 		// Another call of a function value that changes its captures is a change of what the first call gave.
+		// A lazy argument calls no function value of the caller's that changes its captures.
+		if self.mutatingMaker() and destination == HeldDestination.lazyArgument then return Option.some(HeldAnswer.impossible(diag.errLazyArgumentChanges))
 		if self.mutatingMaker() and (destination == HeldDestination.assigned or destination == HeldDestination.fieldAssigned) then return Option.some(HeldAnswer.impossible(diag.errExclusivity))
 		return match held 'held'
 			place or
@@ -692,6 +907,58 @@ type HeldCell
 			mutatingFunction gives self.lentMutating()
 		end 'held'
 	end 'excepted'
+
+	// outlivesBlock is whether the destination is named outside the block of the lender, by a var or a field declared before it.
+	function outlivesBlock() returns bool
+		return match destination 'destination'
+			assigned or
+			fieldAssigned or
+			setsArgument gives true
+			bound or
+			tupleItem or
+			captured or
+			coroutine or
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			genericCode gives false
+		end 'destination'
+	end 'outlivesBlock'
+
+	function writesNoLazy() returns bool
+		return match source 'source'
+			tryFallback or
+			tryReturningArgument or
+			tryLeaving or
+			awaited or
+			generic gives true
+			started or
+			named or
+			called or
+			calledOwner or
+			calledBorrower or
+			conditional or
+			matched or
+			tupleMember or
+			omittedDefault or
+			cast or
+			literal or
+			converted or
+			clone or
+			omittedField or
+			interpolated or
+			walked gives false
+		end 'source'
+	end 'writesNoLazy'
 
 	// ownerChanges is whether the function value that owns the array changes what it captured: one that does not is copied where it is
 	// moved, and no call changes it.
@@ -708,6 +975,30 @@ type HeldCell
 	// lentMutating: a call of a function that returns borrowed lends a value that changes its captures to be read alone, and a
 	// call of it changes it.
 	function lentMutating() returns Option with HeldAnswer
+		// A var that outlives the block is refused the value before any call of it.
+		if conflict == HeldConflict.scopeEnded then return Option.none
+		match destination 'destination'
+			bound or
+			assigned or
+			fieldAssigned or
+			tupleItem or
+			captured or
+			coroutine or
+			beside or
+			lazyArgument then break
+			parallel then return Option.some(HeldAnswer.impossible(diag.errParallelWrite))
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			setsArgument or
+			genericCode then return Option.none
+		end 'destination'
 		return match source 'source'
 			called or
 			tryFallback or
@@ -720,7 +1011,21 @@ type HeldCell
 				assigned or
 				fieldAssigned or
 				tupleItem or
-				coroutine gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable))
+				coroutine or
+				beside or
+				parallel or
+				payload or
+				returned or
+				thrown or
+				forSubject or
+				matchBinding or
+				ifBinding or
+				message or
+				spawned or
+				staticValue or
+				lazyArgument or
+				setsArgument or
+				genericCode gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable))
 			end 'destination'
 			named or
 			calledOwner or
@@ -740,30 +1045,44 @@ type HeldCell
 		end 'source'
 	end 'lentMutating'
 
+	// keeping is how the destination takes a name's value. A new destination answers it.
+	function keeping() returns HeldKeeping
+		return match destination 'destination'
+			bound or
+			captured gives HeldKeeping.binds
+			assigned or
+			fieldAssigned or
+			tupleItem gives HeldKeeping.stores
+			coroutine or
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode gives HeldKeeping.passes
+		end 'destination'
+	end 'keeping'
+
 	// placeException: a place is bound where a call lends it, and what a name stands for already is moved to no other name. A
 	// member of the tuple that the statement itself makes is bound to no name, and may be assigned where a lent place was.
 	function placeException() returns Option with HeldAnswer
 		// The variable of a for stands for an element, and what it gives is moved to no other name.
 		if source == HeldOrigin.walked then return Option.none if destination == HeldDestination.coroutine else Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
 		if source != HeldOrigin.named and source != HeldOrigin.tupleMember then return Option.none
-		if conflict == HeldConflict.ended 'ofCall'
-			return match destination 'destination'
-				bound or
-				captured gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
-				assigned or
-				fieldAssigned or
-				tupleItem or
-				coroutine gives Option.none
-			end 'destination'
-		end 'ofCall'
-		return match destination 'destination'
-			bound or
-			captured gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
-			assigned or
-			fieldAssigned or
-			tupleItem gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
-			coroutine gives Option.none
-		end 'destination'
+		let ended = conflict == HeldConflict.ended
+		return match self.keeping() 'keeping'
+			binds gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField.clone() if ended else diag.errMoveOutOfBorrow.clone()))
+			stores gives Option.none if ended else Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
+			passes gives Option.none
+		end 'keeping'
 	end 'placeException'
 
 	function lentRecordException() returns Option with HeldAnswer
@@ -771,7 +1090,21 @@ type HeldCell
 			bound or
 			assigned or
 			captured or
-			coroutine gives Option.none
+			coroutine or
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode gives Option.none
 			fieldAssigned or
 			tupleItem gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
 		end 'destination'
@@ -815,11 +1148,20 @@ type HeldCell
 	// field may be given another value while it is only held. A coroutine takes over what the statement makes, and a borrowed
 	// result bound to what a lent try falls back to keeps it.
 	function keeps() returns bool
-		if self.givesCopy() then return true
+		if self.untied() then return true
+		// A copy is read by a lazy argument after the lender that it was made of changed, which the call refuses.
+		if self.givesCopy() then return destination != HeldDestination.lazyArgument or conflict == HeldConflict.ended
 		let toCoroutine = destination == HeldDestination.coroutine
 		let namesPart = self.isFunction() and lender != HeldLender.variable and not self.borrowsThroughBinding()
 		if namesPart and (conflict == HeldConflict.replaced or conflict == HeldConflict.changed) then return not toCoroutine
 		if conflict != HeldConflict.ended then return false
+		// What the statement makes lives to its end, and through a walk of it. A function ends what it made where it returns, and
+		// a lazy argument where it was made.
+		// An arm and the two sides of a try end what they make, and a lent place that a lazy argument makes lives with it.
+		if destination == HeldDestination.beside or destination == HeldDestination.forSubject then return source != HeldOrigin.conditional and source != HeldOrigin.matched and source != HeldOrigin.tryFallback
+		if destination == HeldDestination.lazyArgument then return held == HeldKind.place or held == HeldKind.boxed
+		if destination == HeldDestination.matchBinding then return held == HeldKind.cursor
+		if destination == HeldDestination.returned or destination == HeldDestination.thrown then return false
 		return match source 'source'
 			called or
 			calledOwner or
@@ -896,16 +1238,33 @@ type HeldCell
 	// code is the one that the rule refuses the conflict of a written cell with. A new conflict or destination answers the rule
 	// that holds the lender there.
 	function code() returns String
+		if destination == HeldDestination.lazyArgument and self.givesCopy() then return diag.errLazyArgumentChanges.clone()
 		return match conflict 'conflict'
 			ended gives self.endedCode()
+			scopeEnded gives diag.errClosureBorrow.clone() if self.isFunction() else diag.errBorrowEscapes.clone()
 			replaced or
 			changed or
-			moved gives match destination 'destination'
+			moved or
+			exchanged gives match destination 'destination'
 				bound or
 				assigned or
 				fieldAssigned or
 				tupleItem or
-				captured gives diag.errLentToCoroutine.clone() if held == HeldKind.promise else diag.errExclusivity.clone()
+				captured or
+				beside or
+				parallel or
+				payload or
+				returned or
+				thrown or
+				forSubject or
+				matchBinding or
+				ifBinding or
+				message or
+				spawned or
+				staticValue or
+				lazyArgument or
+				setsArgument or
+				genericCode gives diag.errLentToCoroutine.clone() if held == HeldKind.promise else diag.errExclusivity.clone()
 				coroutine gives diag.errExclusivity.clone() if source == HeldOrigin.walked else diag.errLentToCoroutine.clone()
 			end 'destination'
 		end 'conflict'
@@ -913,6 +1272,7 @@ type HeldCell
 
 	// endedCode: a member of a temporary that owns storage is moved out of it where it is kept by itself.
 	function endedCode() returns String
+		if destination == HeldDestination.returned and self.isLentPlace() then return diag.errBorrowedReturn.clone()
 		if source != HeldOrigin.tupleMember or not self.ownsTuple() then return diag.errBorrowEscapes.clone()
 		return match destination 'destination'
 			bound or
@@ -920,21 +1280,38 @@ type HeldCell
 			captured gives diag.errMoveOutOfField.clone()
 			assigned or
 			fieldAssigned or
-			coroutine gives diag.errBorrowEscapes.clone()
+			coroutine or
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode gives diag.errBorrowEscapes.clone()
 		end 'destination'
 	end 'endedCode'
 
 	// refusalsBeside are the codes of the refusals that another rule may make beside the cell's own.
 	function refusalsBeside(impossible bool) returns StringList
-		if impossible then return refusedBeside(self)
-		if destination == HeldDestination.coroutine and self.holdsForScope() then return [diag.errExclusivity.clone()]
-		return StringList.create(0)
+		var out = refusedBeside(self) if impossible else StringList.create(0)
+		if destination == HeldDestination.coroutine and self.holdsForScope() then out.push(diag.errExclusivity.clone())
+		// A lazy argument is refused the change beside what else refuses it.
+		if destination == HeldDestination.lazyArgument then out.push(diag.errLazyArgumentChanges.clone())
+		return out
 	end 'refusalsBeside'
 
 	// breaks is whether the read after the conflict finds freed or moved memory: a closure reads the place that it names as the
 	// change left it, and has read it when a coroutine that called it is under way. One that borrows through a binding reads what
 	// the binding was lent, which a change in place leaves where it lies.
 	function breaks() returns bool
+		if self.givesCopy() then return false
 		if not self.isFunction() or destination == HeldDestination.coroutine or conflict == HeldConflict.moved then return true
 		return self.borrowsThroughBinding() and conflict == HeldConflict.replaced
 	end 'breaks'
@@ -981,24 +1358,71 @@ typealias HeldLenders = Array with HeldLender
 
 typealias HeldBlocks = Array with HeldBlock
 
+// pushPlain adds the blocks of the later destinations and conflicts, which are crossed with one axis held still: each meets every
+// kind of what is held by one plain source, and every source by one plain kind, a view or else the kind that the source
+// gives. The lender is a variable.
+function pushPlain(mutates out HeldBlocks, consumes kinds HeldKinds, consumes sources HeldOrigins, consumes conflicts HeldConflicts)
+	let later = [HeldDestination.beside, HeldDestination.parallel, HeldDestination.payload, HeldDestination.returned, HeldDestination.thrown, HeldDestination.forSubject, HeldDestination.matchBinding, HeldDestination.ifBinding, HeldDestination.message, HeldDestination.spawned, HeldDestination.staticValue, HeldDestination.lazyArgument, HeldDestination.setsArgument, HeldDestination.genericCode]
+	let older = [HeldDestination.bound, HeldDestination.assigned, HeldDestination.fieldAssigned, HeldDestination.tupleItem, HeldDestination.captured, HeldDestination.coroutine]
+	var every = older.clone()
+	every.append(later.clone())
+	let variable = [HeldLender.variable]
+	let called = [HeldOrigin.called]
+	let started = [HeldOrigin.started]
+	var unpromised = HeldKinds.create(0)
+	for kind in kinds 'kinds'
+		if kind != HeldKind.promise then unpromised.push(kind)
+	end 'kinds'
+	let promise = [HeldKind.promise]
+	out.push(HeldBlock.make(unpromised.clone(), sources: called.clone(), destinations: later.clone(), conflicts: conflicts.clone(), lenders: variable.clone()))
+	out.push(HeldBlock.make(promise.clone(), sources: started.clone(), destinations: later.clone(), conflicts: conflicts.clone(), lenders: variable.clone()))
+	// A view by every other source of the first that gives one, and the later ones that do.
+	var viewSources = HeldOrigins.create(0)
+	for source in sources 'sources'
+		if source != HeldOrigin.called then viewSources.push(source)
+	end 'sources'
+	viewSources.append([HeldOrigin.cast, HeldOrigin.literal, HeldOrigin.clone, HeldOrigin.awaited])
+	out.push(HeldBlock.make([HeldKind.view], sources: viewSources.clone(), destinations: later.clone(), conflicts: conflicts, lenders: variable.clone()))
+	// The sources that give no view, each by a kind that it gives.
+	let plain = [HeldKind.place]
+	out.push(HeldBlock.make(plain.clone(), sources: [HeldOrigin.generic, HeldOrigin.interpolated], destinations: later.clone(), conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended], lenders: variable.clone()))
+	out.push(HeldBlock.make([HeldKind.boxed], sources: [HeldOrigin.converted], destinations: later.clone(), conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended], lenders: variable.clone()))
+	out.push(HeldBlock.make([HeldKind.holder], sources: [HeldOrigin.omittedField], destinations: later, conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended], lenders: variable.clone()))
+	// The later conflicts: an exchange with every destination, and the end of a block with those that outlive one.
+	out.push(HeldBlock.make(unpromised.clone(), sources: called.clone(), destinations: every, conflicts: [HeldConflict.exchanged], lenders: variable.clone()))
+	out.push(HeldBlock.make(promise.clone(), sources: started.clone(), destinations: older, conflicts: [HeldConflict.exchanged], lenders: variable.clone()))
+	// Neither a function value that changes its captures nor what a call of a closure that does gives ends with a block here:
+	// the var that would keep it is refused in the written text and in its neighbour by different rules.
+	var ending = HeldKinds.create(0)
+	for kind in unpromised 'ending'
+		if kind != HeldKind.mutatingFunction then ending.push(kind)
+	end 'ending'
+	var endingViews = HeldOrigins.create(0)
+	for source in viewSources 'endingViews'
+		if source != HeldOrigin.calledBorrower then endingViews.push(source)
+	end 'endingViews'
+	out.push(HeldBlock.make(ending, sources: called, destinations: [HeldDestination.assigned, HeldDestination.fieldAssigned], conflicts: [HeldConflict.scopeEnded], lenders: variable.clone()))
+	out.push(HeldBlock.make(promise, sources: started, destinations: [HeldDestination.assigned, HeldDestination.fieldAssigned], conflicts: [HeldConflict.scopeEnded], lenders: variable.clone()))
+	out.push(HeldBlock.make([HeldKind.view], sources: viewSources.clone(), destinations: [HeldDestination.bound], conflicts: [HeldConflict.exchanged], lenders: variable.clone()))
+	out.push(HeldBlock.make([HeldKind.view], sources: endingViews, destinations: [HeldDestination.assigned], conflicts: [HeldConflict.scopeEnded], lenders: variable))
+end 'pushPlain'
+
 // tableBlocks: the forms that the table began with are crossed whole, a later source with every kind of what is held, and a later
 // kind with every source that the table began with.
 function tableBlocks() returns HeldBlocks
 	let firstKinds = [HeldKind.place, HeldKind.view, HeldKind.cursor, HeldKind.holder, HeldKind.function, HeldKind.mutatingFunction]
 	let firstSources = [HeldOrigin.named, HeldOrigin.called, HeldOrigin.calledOwner, HeldOrigin.calledBorrower, HeldOrigin.conditional, HeldOrigin.matched, HeldOrigin.tryFallback, HeldOrigin.tryReturningArgument, HeldOrigin.tryLeaving, HeldOrigin.tupleMember, HeldOrigin.omittedDefault]
 	let laterSources = [HeldOrigin.started, HeldOrigin.cast, HeldOrigin.literal, HeldOrigin.converted, HeldOrigin.clone, HeldOrigin.awaited, HeldOrigin.generic, HeldOrigin.omittedField, HeldOrigin.interpolated, HeldOrigin.walked]
-	let laterKinds = [HeldKind.promise, HeldKind.boxed]
+	let laterKinds = [HeldKind.promise, HeldKind.boxed, HeldKind.element]
 	let everyKind = [HeldKind.place, HeldKind.view, HeldKind.cursor, HeldKind.holder, HeldKind.function, HeldKind.mutatingFunction, HeldKind.promise, HeldKind.boxed, HeldKind.element]
 	let firstDestinations = [HeldDestination.bound, HeldDestination.assigned, HeldDestination.fieldAssigned, HeldDestination.tupleItem, HeldDestination.captured, HeldDestination.coroutine]
 	let conflicts = [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended]
 	let lenders = [HeldLender.variable, HeldLender.parameterPart, HeldLender.localField]
 	var out = HeldBlocks.create(0)
 	out.push(HeldBlock.make(firstKinds, sources: firstSources.clone(), destinations: firstDestinations, conflicts: conflicts.clone(), lenders: lenders.clone()))
-	out.push(HeldBlock.make(everyKind, sources: laterSources, destinations: [HeldDestination.bound, HeldDestination.captured, HeldDestination.coroutine], conflicts: conflicts.clone(), lenders: [HeldLender.variable, HeldLender.parameterPart]))
+	out.push(HeldBlock.make(everyKind.clone(), sources: laterSources, destinations: [HeldDestination.bound, HeldDestination.captured, HeldDestination.coroutine], conflicts: conflicts.clone(), lenders: [HeldLender.variable, HeldLender.parameterPart]))
 	out.push(HeldBlock.make(laterKinds, sources: firstSources.clone(), destinations: [HeldDestination.bound, HeldDestination.assigned, HeldDestination.fieldAssigned, HeldDestination.coroutine], conflicts: conflicts.clone(), lenders: [HeldLender.variable, HeldLender.parameterPart]))
-	// An element is assigned to no var here: the check refuses to give a var that is bound to what a cursor lends the same again
-	// (E3927), which docs/SUBSET.md allows. The cells come with its mending.
-	out.push(HeldBlock.make([HeldKind.element], sources: firstSources.clone(), destinations: [HeldDestination.bound, HeldDestination.fieldAssigned, HeldDestination.coroutine], conflicts: conflicts, lenders: [HeldLender.variable, HeldLender.parameterPart]))
+	pushPlain(out, kinds: everyKind.clone(), sources: firstSources.clone(), conflicts: conflicts.clone())
 	return out
 end 'tableBlocks'
 
@@ -1527,6 +1951,20 @@ type HeldText
 			tupleItem gives spliced("{introducer(called)} h = (", lines: value, after: ", 1 {kwAs} Tag)")
 			captured gives self.capturing(value)
 			coroutine gives joined(spliced("{kwLet} q = {kwAsync} {helper}Read(", lines: value, after: ")"), after: ["sleep(1)"])
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode gives panic("fuzz: {cell.text()}: a later destination writes its own lines")
 		end 'destination'
 	end 'keeping'
 
@@ -1558,26 +1996,229 @@ type HeldText
 			tupleItem gives self.read("h.0")
 			captured gives printed("k()")
 			coroutine gives printed("{kwAwait} q")
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode gives panic("fuzz: {cell.text()}: a later destination writes its own lines")
 		end 'destination'
 	end 'reading'
 
-	// changing is the statement that the lender meets, or none where the statement of the value ends it.
-	function changing() returns StringList
-		let place = self.lender("b" if calm else "a")
+	// met by the conflict: the lender, or the second one of its neighbour.
+	function target() returns String
+		return self.lender("b" if calm else "a")
+	end 'target'
+
+	// changing is the statement that the lender meets at place, or none where its statement or its block ends it.
+	function changing(place String) returns StringList
 		return match cell.conflict 'conflict'
 			replaced gives ["{place} = {self.fresh()}"]
 			changed gives ["_ = {place}()"] if cell.source == HeldOrigin.calledOwner else ["{place}.clear()"]
 			moved gives ["{helper}End({place})"]
-			ended gives StringList.create(0)
+			exchanged gives ["_ = exchange({place}, value: {self.fresh()})"]
+			ended or
+			scopeEnded gives StringList.create(0)
 		end 'conflict'
 	end 'changing'
 
+	// direct are the statements of a destination that keeps the value where the lender's statements are.
+	function direct() returns StringList
+		var out = self.keeping()
+		out.append(self.changing(self.target()))
+		out.push(self.reading())
+		return out
+	end 'direct'
+
+	// placed are the statements that keep the value, change the lender and read what is held, as the destination writes them.
+	function placed() returns StringList
+		return match cell.destination 'destination'
+			bound or
+			assigned or
+			fieldAssigned or
+			tupleItem or
+			captured or
+			coroutine gives self.direct()
+			beside gives self.besideLines()
+			lazyArgument gives self.lazyLines()
+			parallel gives self.parallelLines()
+			payload gives self.payloadLines()
+			matchBinding gives self.matchLines()
+			returned gives self.keptAs("{kwLet} r = {helper}Give(a, c: c, pick: pick)")
+			thrown gives self.thrownLines()
+			forSubject gives self.walkLines()
+			ifBinding gives self.ifLines()
+			message gives self.messageLines()
+			spawned gives self.spawnedLines()
+			setsArgument gives self.setsLines()
+			genericCode gives self.genericLines()
+			staticValue gives panic("fuzz: {cell.text()}: no text writes it")
+		end 'destination'
+	end 'placed'
+
+	// keptAs are the statements of a destination that binds or writes what is read after the conflict, which keep writes.
+	function keptAs(keep String) returns StringList
+		var out = [keep.clone()]
+		out.append(self.changing(self.target()))
+		out.push(self.read("r"))
+		return out
+	end 'keptAs'
+
+	function besideLines() returns StringList
+		let second = "pick" if cell.conflict == HeldConflict.ended else "{helper}Meet({self.target()}, pick: pick)"
+		var out = spliced("{kwLet} shown = {helper}Beside(", lines: self.value(self.ends()), after: ", n: {second})")
+		out.push(printed("shown"))
+		return out
+	end 'besideLines'
+
+	function lazyLines() returns StringList
+		let second = "pick: pick" if cell.conflict == HeldConflict.ended else "a: {self.target()}, pick: pick"
+		var out = spliced("{kwLet} shown = {helper}Later(", lines: self.value(self.ends()), after: ", {second})")
+		out.push(printed("shown"))
+		return out
+	end 'lazyLines'
+
+	function parallelLines() returns StringList
+		var out = spliced("{kwLet} r = ", lines: self.value(self.ends()), after: "")
+		out.append(self.changing(self.target()))
+		out.append(block("{kwParallel} i {kwIn} 0 {kwUpto} 2 'p'", label: "p", body: [self.read("r")]))
+		return out
+	end 'parallelLines'
+
+	function payloadLines() returns StringList
+		var out = spliced("{kwVar} r = {helper}Case.some(", lines: self.value(self.ends()), after: ")")
+		out.append(self.changing(self.target()))
+		out.append(block("{kwMatch} r 'm'", label: "m", body: ["some(v) {kwThen} {self.read("v")}", "none {kwThen} {kwBreak}"]))
+		return out
+	end 'payloadLines'
+
+	// matchLines read what the arm binds in one statement, which is all that an arm has: the conflict is met as its first argument.
+	function matchLines() returns StringList
+		let first = "pick" if cell.conflict == HeldConflict.ended else "{helper}Meet({self.target()}, pick: pick)"
+		var out = spliced("{kwMatch} {helper}Case.some(", lines: self.value(self.ends()), after: ") 'm'")
+		out.append(indented(["some(v) {kwThen} {printed("{helper}Both({first}, v: v)")}", "none {kwThen} {kwBreak}"]))
+		out.push("{kwEnd} 'm'")
+		return out
+	end 'matchLines'
+
+	function thrownLines() returns StringList
+		var out = ["{kwTry} 't'"]
+		out.append(indented([printed("{kwTry} {helper}Fail(a, c: c, pick: pick)")]))
+		out.push("{kwEnd} 't' {kwOtherwise} (e) 'h'")
+		var handled = self.changing(self.target())
+		handled.append(block("{kwMatch} e 'm'", label: "m", body: ["failed(v) {kwThen} {self.read("v")}"]))
+		out.append(indented(handled))
+		out.push("{kwEnd} 'h'")
+		return out
+	end 'thrownLines'
+
+	// walkLines walk the value once: its loop holds what it walks while the lender meets the conflict.
+	function walkLines() returns StringList
+		var met = self.changing(self.target())
+		met.push(printed("x") if cell.held == HeldKind.place else printed("digestText(x)"))
+		met.push("{kwBreak} 'each'")
+		var out = spliced("{kwFor} x {kwIn} ", lines: self.value(self.ends()), after: " 'each'")
+		out.append(indented(met))
+		out.push("{kwEnd} 'each'")
+		return out
+	end 'walkLines'
+
+	function ifLines() returns StringList
+		var met = self.changing(self.target())
+		met.push(self.read("v"))
+		var out = spliced("{kwIf} {kwLet} v = {kwTry} {helper}Pass(", lines: self.value(self.ends()), after: ") 'i'")
+		out.append(indented(met))
+		out.push("{kwEnd} 'i'")
+		return out
+	end 'ifLines'
+
+	function messageLines() returns StringList
+		var out = ["{kwLet} s = {kwSpawn} {helper}Sink.create()"]
+		out.append(spliced("{kwLet} got = {kwTry} s.take(", lines: self.value(self.ends()), after: ") {kwOtherwise} {panicking("stopped")}"))
+		out.append(self.changing(self.target()))
+		out.push(printed("{kwAwait} got"))
+		out.push("s.stop()")
+		return out
+	end 'messageLines'
+
+	function spawnedLines() returns StringList
+		var out = spliced("{kwLet} s = {kwSpawn} {helper}Sink.over(", lines: self.value(self.ends()), after: ")")
+		out.append(self.changing(self.target()))
+		out.push(printed(tried("{kwAwait} s.said()", fallback: "0")))
+		out.push("s.stop()")
+		return out
+	end 'spawnedLines'
+
+	function setsLines() returns StringList
+		var out = ["{kwVar} r {kwAs} {self.heldType()}"]
+		out.append(spliced("{helper}Set(r, v: ", lines: self.value(self.ends()), after: ")"))
+		out.append(self.changing(self.target()))
+		out.push(self.read("r"))
+		return out
+	end 'setsLines'
+
+	function genericLines() returns StringList
+		var out = spliced("{kwLet} r = {helper}Pass(", lines: self.value(self.ends()), after: ")")
+		out.append(self.changing(self.target()))
+		out.push(self.read("r"))
+		return out
+	end 'genericLines'
+
+	// initial is a value of the type that borrows nothing of the lender of the block, which a var holds before it is given the
+	// source's: what a function value holds is made in its body.
+	function initial() returns String
+		var made = self.from(self.lender("c"))
+		if cell.isFunction() then made = self.from("textsOf(pick)")
+		if cell.held == HeldKind.element then made = "wd.current()"
+		if cell.source == HeldOrigin.calledOwner then made = "{self.lender("c")}()"
+		return "({made}, 1 {kwAs} Tag)" if cell.source == HeldOrigin.literal else made
+	end 'initial'
+
+	// outlivedLines keep the value in a var that outlives the block of its lender: the block declares the lender, gives the var
+	// the value and ends. Calmed, the block declares another and the lender outlives it too.
+	function outlivedLines() returns StringList
+		let field = cell.destination == HeldDestination.fieldAssigned
+		let place = "h.item" if field else "r"
+		var out = StringList.create(0)
+		var first = StringList.create(0)
+		if calm 'neighbour'
+			out.append(self.before())
+			first = self.carried()
+		end 'neighbour' else 'own'
+			if cell.held == HeldKind.element then out.push("{kwVar} wd = {helper}Walk.over({self.lender("c")})")
+			first = [self.initial()]
+		end 'own'
+		out.append(spliced("{kwVar} h = {helper}Slot.make(", lines: first, after: ")") if field else spliced("{kwVar} r = ", lines: first, after: ""))
+		out.push(self.read(place))
+		var inside = StringList.create(0)
+		if calm 'other'
+			inside.push("{kwVar} d = {self.fresh()}")
+			inside.push("{helper}End(d)")
+		end 'other' else 'ending'
+			inside.push("{kwVar} a = {self.fresh()}")
+			inside.append(self.before())
+		end 'ending'
+		inside.append(spliced("{place} = ", lines: self.value(false), after: ""))
+		out.append(block("{kwIf} formYes() 'scope'", label: "scope", body: inside))
+		out.push(self.read(place))
+		return out
+	end 'outlivedLines'
+
 	// lines are the statements of the case over the lenders a, b and c.
 	function lines() returns StringList
+		if cell.conflict == HeldConflict.scopeEnded then return self.outlivedLines()
+		// A function that gives or throws the value binds what the source names itself.
+		if cell.destination == HeldDestination.returned or cell.destination == HeldDestination.thrown then return self.placed()
 		var out = self.before()
-		var met = self.keeping()
-		met.append(self.changing())
-		met.push(self.reading())
+		var met = self.placed()
 		if cell.source != HeldOrigin.walked 'straight'
 			out.append(met)
 			return out
@@ -1605,6 +2246,8 @@ type HeldText
 	function body() returns StringList
 		var out = StringList.create(0)
 		for name in ["a", "b", "c"] 'lenders'
+			// The block of a case whose lender ends with it declares that lender.
+			if name == "a" and cell.conflict == HeldConflict.scopeEnded and not calm then continue 'lenders'
 			let held = "{helper}Row.make({self.fresh()})" if self.inRow() else self.fresh()
 			out.push("{introducer(name != "c")} {name} = {held}")
 		end 'lenders'
@@ -1692,9 +2335,127 @@ type HeldText
 		if self.inRow() then all.push(fieldRecord("{helper}Row", field: "cells", kind: lent))
 		// The lender that is moved is the field itself, but for a parameter's, which is refused.
 		all.push(block("{kwFunction} {helper}End({kwConsumes} gone {lent})", label: "{helper}End", body: ["{kwLet} last = gone"]))
+		all.append(self.destinationTypes())
 		if self.lentToRun() then all.push(block("{kwFunction} {helper}Run({kwMutates} a {self.ownerType()}, {kwMutates} b {self.ownerType()}, c {self.ownerType()}, pick Tag)", label: "{helper}Run", body: self.lines()))
 		return namedBlocks(all, by: self.body())
 	end 'helpers'
+
+	// destinationTypes are the declarations that a destination alone names.
+	function destinationTypes() returns Blocks
+		return match cell.destination 'destination'
+			bound or
+			assigned or
+			fieldAssigned or
+			tupleItem or
+			captured or
+			coroutine or
+			parallel or
+			forSubject or
+			staticValue gives Blocks.create(0)
+			beside gives self.besideTypes()
+			lazyArgument gives self.lazyTypes()
+			payload gives [self.caseType()]
+			matchBinding gives self.matchTypes()
+			returned gives [self.giving()]
+			thrown gives self.throwing()
+			ifBinding gives [self.failing()]
+			message or
+			spawned gives [self.sink()]
+			setsArgument gives [block("{kwFunction} {helper}Set({kwSets} out {self.heldType()}, {kwConsumes} v {self.heldType()})", label: "{helper}Set", body: ["out = v"])]
+			genericCode gives [self.passing()]
+		end 'destination'
+	end 'destinationTypes'
+
+	function caseType() returns StringList
+		return ["{kwUnion} {helper}Case", "\tsome(v {self.heldType()})", "\tnone", "{kwEnd} '{helper}Case'"]
+	end 'caseType'
+
+	function matchTypes() returns Blocks
+		var all = [self.caseType()]
+		all.push(block("{kwFunction} {helper}Both(n Tag, {self.taken("v")}) {kwReturns} Tag", label: "{helper}Both", body: ["{kwReturn} {helper}Read(v)"]))
+		if cell.conflict != HeldConflict.ended then all.push(self.meeting("{kwFunction} {helper}Meet({self.takenToMeet()}) {kwReturns} Tag", label: "{helper}Meet", last: "1"))
+		return all
+	end 'matchTypes'
+
+	// meeting is a function of the conflict's lender, which it takes as the conflict needs, whose body meets it and ends in last.
+	function meeting(header String, label String, last String) returns StringList
+		var body = self.changing(self.lender("a"))
+		body.push("{kwReturn} {last}")
+		return block(header, label: label, body: body)
+	end 'meeting'
+
+	// takenToMeet is the parameter by which a function takes the owner of the lender to meet the conflict.
+	function takenToMeet() returns String
+		let convention = kwConsumes if cell.conflict == HeldConflict.moved else kwMutates
+		return "{convention} a {self.ownerType()}, pick Tag"
+	end 'takenToMeet'
+
+	function besideTypes() returns Blocks
+		var all = Blocks.create(0)
+		all.push(block("{kwFunction} {helper}Beside({self.taken("v")}, n Tag) {kwReturns} Tag", label: "{helper}Beside", body: ["{kwReturn} {helper}Read(v)"]))
+		if cell.conflict != HeldConflict.ended then all.push(self.meeting("{kwFunction} {helper}Meet({self.takenToMeet()}) {kwReturns} Tag", label: "{helper}Meet", last: "1"))
+		return all
+	end 'besideTypes'
+
+	function lazyTypes() returns Blocks
+		let second = "pick Tag" if cell.conflict == HeldConflict.ended else self.takenToMeet()
+		return [self.meeting("{kwFunction} {helper}Later({kwLazy} v {self.heldType()}, {second}) {kwReturns} Tag", label: "{helper}Later", last: "{helper}Read(v)")]
+	end 'lazyTypes'
+
+	// taker are the parameters of a function that makes the value of lenders of its own names.
+	function taker() returns String
+		let convention = "{kwMutates} " if cell.ownerChanges() else ""
+		return "{convention}a {self.ownerType()}, c {self.ownerType()}, pick Tag"
+	end 'taker'
+
+	function giving() returns StringList
+		var body = self.before()
+		body.append(spliced("{kwReturn} ", lines: self.value(self.ends()), after: ""))
+		let given = "{kwBorrowed} {self.heldType()}" if cell.isLentPlace() and not cell.givesCopy() else self.heldType()
+		return block("{kwFunction} {helper}Give({self.taker()}) {kwReturns} {given}", label: "{helper}Give", body: body)
+	end 'giving'
+
+	function throwing() returns Blocks
+		var body = self.before()
+		body.append(spliced("{kwThrow} {helper}Err.failed(", lines: self.value(self.ends()), after: ")"))
+		var all = Blocks.create(0)
+		all.push(["{kwUnion} {helper}Err {kwImplements} Error", "\tfailed(v {self.heldType()})", "{kwEnd} '{helper}Err'"])
+		all.push(block("{kwFunction} {helper}Fail({self.taker()}) {kwReturns} Tag {kwThrows} {helper}Err", label: "{helper}Fail", body: body))
+		return all
+	end 'throwing'
+
+	// failing is a function that may fail, of what it takes over: it cancels a promise where it does, which it would drop else.
+	function failing() returns StringList
+		let name = "{helper}Pass"
+		let throwing = "{kwThrow} Boom.bang"
+		var body = ["{kwIf} formNo() {kwThen} {throwing}"]
+		if cell.held == HeldKind.promise then body = block("{kwIf} formNo() 'no'", label: "no", body: ["v.cancel()", throwing.clone()])
+		body.push("{kwReturn} v")
+		return block("{kwFunction} {name}({kwConsumes} v {self.heldType()}) {kwReturns} {self.heldType()} {kwThrows} Boom", label: name, body: body)
+	end 'failing'
+
+	// passing is code over a type parameter: a lent place is lent back, and what owns its value is given back.
+	function passing() returns StringList
+		let name = "{helper}Pass"
+		if cell.isLentPlace() and not cell.givesCopy() then return block("{kwFunction} {name}(v T) {kwUses} T {kwReturns} {kwBorrowed} T", label: name, body: ["{kwReturn} v"])
+		return block("{kwFunction} {name}({kwConsumes} v T) {kwUses} T {kwReturns} T {kwWhere} T {kwImplements} Droppable", label: name, body: ["{kwReturn} v"])
+	end 'passing'
+
+	// sink is a service that is sent the value, or spawned with it.
+	function sink() returns StringList
+		let name = "{helper}Sink"
+		let held = self.heldType()
+		let worth = "digestText(v)" if cell.held == HeldKind.place else "1"
+		var body = ["{kwVar} total {kwAs} Tag", ""]
+		body.append(block("{kwStatic} {kwFunction} create() {kwReturns} Self", label: "create", body: ["{kwReturn} Self{braced("total: 0")}"]))
+		if cell.destination == HeldDestination.spawned 'given'
+			body.append(block("{kwStatic} {kwFunction} over(v {held}) {kwReturns} Self", label: "over", body: ["{kwReturn} Self{braced("total: {worth}")}"]))
+			body.append(block("{kwExport} {kwFunction} said() {kwReturns} Tag", label: "said", body: ["{kwReturn} total"]))
+		end 'given' else 'sent'
+			body.append(block("{kwExport} {kwFunction} take(v {held}) {kwReturns} Tag", label: "take", body: ["{kwReturn} {worth}"]))
+		end 'sent'
+		return block("{kwService} {name} has stopPolicy Drain", label: name, body: body)
+	end 'sink'
 
 	// kindTypes are the types that what is held is of.
 	function kindTypes() returns Blocks
@@ -1856,11 +2617,20 @@ function refusedBeside(cell HeldCell) returns StringList
 		out.push(diag.errPromiseDropped.clone())
 		out.push(diag.errMoveOutOfField.clone())
 		out.push(diag.errTiedPromise.clone())
+		out.push(diag.errPromiseConsumed.clone())
+		out.push(diag.errNotSendable.clone())
 	end 'promise'
 	// What moves an element moves what holds a borrow, which no name and no closure then takes over.
 	if cell.held == HeldKind.element then out.push(diag.errBorrowEscapes.clone())
 	if cell.held == HeldKind.mutatingFunction then out.push(diag.errAssignToImmutable.clone())
-	if cell.source == HeldOrigin.omittedField then out.push(diag.errMoveOutOfField.clone())
+	if cell.held == HeldKind.function or cell.held == HeldKind.mutatingFunction then out.push(diag.errClosureBorrow.clone())
+	if cell.source == HeldOrigin.omittedField 'default'
+		out.push(diag.errMoveOutOfField.clone())
+		out.push(diag.errNotSendable.clone())
+	end 'default'
+	if cell.held == HeldKind.element then out.push(diag.errMoveOutOfField.clone())
+	// What holds a borrow crosses into no service, and no arm or lazy argument gives what it made.
+	if cell.destination == HeldDestination.message or cell.destination == HeldDestination.spawned or cell.destination == HeldDestination.lazyArgument then out.push(diag.errBorrowEscapes.clone())
 	return out
 end 'refusedBeside'
 
