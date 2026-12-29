@@ -26,7 +26,10 @@ test 'the parts of a large file are whole lines, and have their numbers'
 		next = part.last
 	end 'parts'
 	Expect.equal(next, expected: text.count())
-	let searcher = search.Searcher.make(freeze(chosen.clone()), pattern: patternOf(chosen))
+	let asked = freeze(chosen.clone())
+	var searcher = search.Searcher.make(asked, pattern: patternOf(chosen))
+	// A run on one file has a searcher that writes: what its threads find must still come back to be written in turn.
+	searcher.writer = Option.some(search.Writer.make(asked))
 	var workers = PartWorkers.create(0)
 	for _ in 0 upto 2 'workers'
 		workers.push(spawn PartWorker.create(searcher.clone(), path: path.clone(), shown: "x", terminator: 0x0A))
@@ -34,10 +37,12 @@ test 'the parts of a large file are whole lines, and have their numbers'
 	number(parts, workers: workers)
 	var found = ByteArray.create(0)
 	var tally = search.Tally.empty()
+	var room = ByteArray.create(0)
 	for part in parts.clone() 'searches'
-		let partial = await workerAt(workers, place: 0).search(part.clone())
+		var partial = await workerAt(workers, place: 0).search(part.clone(), output: exchange(room, value: ByteArray.create(0)))
 		found.append(partial.output.clone())
 		tally.add(partial.tally)
+		room = exchange(partial.output, value: ByteArray.create(0))
 	end 'searches'
 	for worker in workers.drain() 'stopped'
 		worker.stop()

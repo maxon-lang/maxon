@@ -4,12 +4,15 @@
 // partLeast is the fewest bytes of a part, and splitLeast those of a file that it is worth to split.
 let partLeast = 1048576 as Count
 
-let partMost = 16777216 as Count
+let partMost = 4194304 as Count
 
 let splitLeast = 4194304 as Count
 
 // partsOfWorker is how many parts of a file there are for each worker, so that a worker that is slowed holds none of the others up.
 let partsOfWorker = 4 as Count
+
+// partsAhead is how many parts each worker is given before the first of them is written, which bounds what a run holds of its output.
+let partsAhead = 2 as Count
 
 // lineProbe is how many bytes are read at a time where the end of a line is looked for.
 let lineProbe = 4096 as Count
@@ -79,13 +82,13 @@ service PartWorker has stopPolicy Drain
 	var room as ByteArray
 
 	static function create(consumes searcher search.Searcher, path FilePath, shown String, terminator Byte) returns Self
-		return Self{searcher: searcher, path: path.clone(), shown: shown.clone(), terminator: terminator, room: ByteArray.create(0)}
+		return Self{searcher: search.Searcher.apart(searcher), path: path.clone(), shown: shown.clone(), terminator: terminator, room: ByteArray.create(0)}
 	end 'create'
 
 	export function count(mutates self, part Part) returns Count
 		var lines = 0 as Count
 		var feed = try PartFeed.open(path, part: part) otherwise return 0
-		if room.isEmpty() then room.reserve(262144)
+		if room.isEmpty() then room.reserve(search.roomAtFirst)
 		while true 'reads'
 			room.clear()
 			let read = try feed.feed(room) otherwise break 'reads'
@@ -96,12 +99,15 @@ service PartWorker has stopPolicy Drain
 		return lines
 	end 'count'
 
-	export function search(mutates self, part Part) returns Partial
+	// search writes what it finds into an output that was used before, for its room.
+	export function search(mutates self, part Part, consumes output ByteArray) returns Partial
 		var found = Partial.empty()
 		var feed = try PartFeed.open(path, part: part) otherwise (error) 'unopened'
 			found.trouble = Option.some(error.name)
 			return found
 		end 'unopened'
+		searcher.printer.out = output
+		searcher.printer.out.clear()
 		found.tally = searcher.searchPart(feed, shown: shown, offset: part.first, firstNumber: part.number)
 		feed.close()
 		found.output = exchange(searcher.printer.out, value: ByteArray.create(0))
@@ -177,20 +183,31 @@ function searchParts(mutates searcher search.Searcher, path FilePath, shown Stri
 	writer.begin()
 	var tally = search.Tally.empty()
 	var replies = Partials.create(0)
+	var rooms = Rooms.create(0)
+	let mostAhead = workers.count() * partsAhead
 	for (i, part) in parts.enumerated() 'sent'
-		replies.push(try workerAt(workers, place: i as Count).search(part.clone()) otherwise panic("searchParts: a worker runs until the last part is back"))
+		if replies.count() >= mostAhead then takePart(replies, writer: writer, tally: tally, rooms: rooms, shown: shown, problems: problems)
+		let room = ByteArray.create(0) if rooms.isEmpty() else rooms.pop()
+		replies.push(try workerAt(workers, place: i as Count).search(part.clone(), output: room) otherwise panic("searchParts: a worker runs until the last part is back"))
 	end 'sent'
-	for reply in replies.drain() 'replies'
-		let found = await reply
-		writer.write(found.output)
-		tally.add(found.tally)
-		if found.trouble.isSome() then problems.tell("{shown}: {found.trouble.clone().unwrap()}")
+	while not replies.isEmpty() 'replies'
+		takePart(replies, writer: writer, tally: tally, rooms: rooms, shown: shown, problems: problems)
 	end 'replies'
 	for worker in workers.drain() 'stopped'
 		worker.stop()
 	end 'stopped'
 	return searcher.closeParts(tally, shown: shown)
 end 'searchParts'
+
+// takePart waits for the first part that is not written yet, writes what was found in it and keeps its room.
+function takePart(mutates replies Partials, mutates writer search.Writer, mutates tally search.Tally, mutates rooms Rooms, shown String, mutates problems Problems)
+	let reply = try replies.remove(0) otherwise return
+	var found = await reply
+	writer.write(found.output)
+	tally.add(found.tally)
+	if found.trouble.isSome() then problems.tell("{shown}: {found.trouble.clone().unwrap()}")
+	rooms.push(exchange(found.output, value: ByteArray.create(0)))
+end 'takePart'
 
 // number gives each part the number of its first line.
 function number(mutates parts Parts, workers PartWorkers)
