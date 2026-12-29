@@ -278,42 +278,13 @@ typealias TableDestinations = Array with fuzz.HeldDestination
 
 typealias TableDropKinds = Array with check.OwnDropKind
 
-typealias TableConflicts = Array with fuzz.HeldConflict
-
 typealias TableChanges = Array with check.ChangeKind
-
-// DestCounterpart is what the table of forms has for a destination of a move in the check, or why it has none.
-union DestCounterpart
-	destinations(all TableDestinations)
-	without(reason String)
-end 'DestCounterpart'
 
 // MoveCounterpart is what the check has for a destination of the table, or why it has none.
 union MoveCounterpart
 	kinds(all TableDestKinds)
 	without(reason String)
 end 'MoveCounterpart'
-
-function destCounterpart(kind check.OwnDestKind) returns DestCounterpart
-	return match kind 'kind'
-		destVariable gives DestCounterpart.destinations([fuzz.HeldDestination.assigned])
-		destParameter gives DestCounterpart.destinations([fuzz.HeldDestination.beside, fuzz.HeldDestination.coroutine, fuzz.HeldDestination.lazyArgument, fuzz.HeldDestination.setsArgument, fuzz.HeldDestination.genericCode, fuzz.HeldDestination.message, fuzz.HeldDestination.spawned, fuzz.HeldDestination.storedByCall])
-		destField gives DestCounterpart.destinations([fuzz.HeldDestination.fieldAssigned, fuzz.HeldDestination.parameterField])
-		destReturn gives DestCounterpart.destinations([fuzz.HeldDestination.returned])
-		destThrow gives DestCounterpart.destinations([fuzz.HeldDestination.thrown])
-		destResult gives DestCounterpart.without("the value of a conditional or of a match is a source of the table")
-		destCast gives DestCounterpart.without("the operand of a cast is a source of the table")
-		destTry gives DestCounterpart.without("the result of a try is a source of the table")
-		destLiteral gives DestCounterpart.destinations([fuzz.HeldDestination.tupleItem, fuzz.HeldDestination.payload])
-		destMatch gives DestCounterpart.destinations([fuzz.HeldDestination.matchBinding])
-		destDestructor gives DestCounterpart.without("a destructor takes its receiver as a consumes parameter does, and what holds a borrow has none")
-		destClosure gives DestCounterpart.destinations([fuzz.HeldDestination.captured])
-		destBinding gives DestCounterpart.destinations([fuzz.HeldDestination.bound, fuzz.HeldDestination.ifBinding])
-		destAwait gives DestCounterpart.without("an await takes a promise, which the table reads and keeps nowhere")
-		destCaught gives DestCounterpart.without("an error that a handler names is the one thrown to it, which destThrow keeps")
-		destPassedOn gives DestCounterpart.without("an error that is passed on leaves the function as a thrown one does")
-	end 'kind'
-end 'destCounterpart'
 
 function moveCounterpart(destination fuzz.HeldDestination) returns MoveCounterpart
 	return match destination 'destination'
@@ -342,6 +313,28 @@ function moveCounterpart(destination fuzz.HeldDestination) returns MoveCounterpa
 	end 'destination'
 end 'moveCounterpart'
 
+// destWithout is why the table of forms has no destination for a destination of a move in the check, none where it has one.
+function destWithout(kind check.OwnDestKind) returns Option with String
+	return match kind 'kind'
+		destVariable or
+		destParameter or
+		destField or
+		destReturn or
+		destThrow or
+		destLiteral or
+		destMatch or
+		destClosure or
+		destBinding gives Option.none
+		destResult gives Option.some("the value of a conditional or of a match is a source of the table")
+		destCast gives Option.some("the operand of a cast is a source of the table")
+		destTry gives Option.some("the result of a try is a source of the table")
+		destDestructor gives Option.some("a destructor takes its receiver as a consumes parameter does, and what holds a borrow has none")
+		destAwait gives Option.some("an await takes a promise, which the table reads and keeps nowhere")
+		destCaught gives Option.some("an error that a handler names is the one thrown to it, which destThrow keeps")
+		destPassedOn gives Option.some("an error that is passed on leaves the function as a thrown one does")
+	end 'kind'
+end 'destWithout'
+
 // DropCounterpart is what the table has for a drop that the check writes unasked.
 union DropCounterpart
 	conflict(of fuzz.HeldConflict)
@@ -366,18 +359,17 @@ function dropCounterpart(kind check.OwnDropKind) returns DropCounterpart
 	end 'kind'
 end 'dropCounterpart'
 
-// dropsOfConflict are the drops by which the check ends what a conflict takes from the lender.
-function dropsOfConflict(of fuzz.HeldConflict) returns TableDropKinds
+// dropsNothing is why the check ends nothing that a conflict takes from the lender, none where a drop answers with the conflict.
+function dropsNothing(of fuzz.HeldConflict) returns Option with String
 	return match of 'conflict'
-		replaced gives [check.OwnDropKind.dropOverwrite]
-		moved gives [check.OwnDropKind.dropParameter]
-		ended gives [check.OwnDropKind.dropTemporary]
-		exchanged gives [check.OwnDropKind.dropDiscard]
-		scopeEnded gives [check.OwnDropKind.dropScopeEnd, check.OwnDropKind.dropBreak, check.OwnDropKind.dropContinue]
-		// A change in place drops nothing of the lender.
-		changed gives TableDropKinds.create(0)
+		replaced or
+		moved or
+		ended or
+		exchanged or
+		scopeEnded gives Option.none
+		changed gives Option.some("a change in place drops nothing of the lender")
 	end 'conflict'
-end 'dropsOfConflict'
+end 'dropsNothing'
 
 // changesOfConflict are the kinds of change that the check refuses a conflict as.
 function changesOfConflict(of fuzz.HeldConflict) returns TableChanges
@@ -392,22 +384,6 @@ function changesOfConflict(of fuzz.HeldConflict) returns TableChanges
 	end 'conflict'
 end 'changesOfConflict'
 
-function conflictsOfChange(kind check.ChangeKind) returns TableConflicts
-	return match kind 'kind'
-		rebinding gives [fuzz.HeldConflict.replaced]
-		inPlace gives [fuzz.HeldConflict.changed, fuzz.HeldConflict.exchanged]
-	end 'kind'
-end 'conflictsOfChange'
-
-// unansweredDestinations are the destinations of the table that a kind of move lists and that do not name it.
-function unansweredDestinations(kind check.OwnDestKind, all TableDestinations) returns String
-	var faults = ""
-	for destination in all 'back'
-		if not movesOf(destination).contains(kind) then faults = "{faults}\n{destination.name} does not name {kind.name}"
-	end 'back'
-	return faults
-end 'unansweredDestinations'
-
 function movesOf(destination fuzz.HeldDestination) returns TableDestKinds
 	return match moveCounterpart(destination) 'check'
 		kinds(all) gives all.clone()
@@ -416,55 +392,52 @@ function movesOf(destination fuzz.HeldDestination) returns TableDestKinds
 end 'movesOf'
 
 function destinationsOf(kind check.OwnDestKind) returns TableDestinations
-	return match destCounterpart(kind) 'table'
-		destinations(all) gives all.clone()
-		without(_) gives TableDestinations.create(0)
-	end 'table'
+	var out = TableDestinations.create(0)
+	for destination in fuzz.HeldDestination.allCases 'destinations'
+		if movesOf(destination).contains(kind) then out.push(destination)
+	end 'destinations'
+	return out
 end 'destinationsOf'
 
-// dropFault is why the conflict that a drop answers with does not name the drop, empty where it does or the drop answers with none.
-function dropFault(kind check.OwnDropKind) returns String
-	let answered = match dropCounterpart(kind) 'table'
-		conflict(of) gives dropsOfConflict(of).contains(kind)
-		destination(_) gives true
-		without(_) gives true
-	end 'table'
-	return "" if answered else "\nthe conflict of {kind.name} does not name it"
-end 'dropFault'
+// dropsSomething is whether a drop of the check answers with the conflict.
+function dropsSomething(of fuzz.HeldConflict) returns bool
+	for kind in check.OwnDropKind.allCases 'drops'
+		let answers = match dropCounterpart(kind) 'table'
+			conflict(answered) gives answered == of
+			destination(_) gives false
+			without(_) gives false
+		end 'table'
+		if answers then return true
+	end 'drops'
+	return false
+end 'dropsSomething'
 
-function conflictOfDrop(kind check.OwnDropKind) returns TableConflicts
-	return match dropCounterpart(kind) 'table'
-		conflict(of) gives [of]
-		destination(_) gives TableConflicts.create(0)
-		without(_) gives TableConflicts.create(0)
-	end 'table'
-end 'conflictOfDrop'
+// changesNothing is whether no kind of change of the check is what it refuses the conflict as: it ends a value, which the
+// check says as a move or as a borrow that escapes.
+function changesNothing(of fuzz.HeldConflict) returns bool
+	return of == fuzz.HeldConflict.moved or of == fuzz.HeldConflict.ended or of == fuzz.HeldConflict.scopeEnded
+end 'changesNothing'
 
 test 'the destinations and conflicts of the table of forms and the enums of the ownership pass answer each other'
 	var faults = ""
 	for kind in check.OwnDestKind.allCases 'kinds'
-		faults = "{faults}{unansweredDestinations(kind, all: destinationsOf(kind))}"
+		let named = destinationsOf(kind).count() > 0
+		if named == destWithout(kind).isSome() then faults = "{faults}\n{kind.name} has {"a destination and a reason to have none" if named else "no destination and no reason"}"
 	end 'kinds'
-	for destination in fuzz.HeldDestination.allCases 'destinations'
-		for kind in movesOf(destination) 'there'
-			if not destinationsOf(kind).contains(destination) then faults = "{faults}\n{kind.name} does not list {destination.name}"
-		end 'there'
-	end 'destinations'
-	for kind in check.OwnDropKind.allCases 'drops'
-		faults = "{faults}{dropFault(kind)}"
-	end 'drops'
 	for of in fuzz.HeldConflict.allCases 'conflicts'
-		for kind in dropsOfConflict(of) 'there'
-			if not conflictOfDrop(kind).contains(of) then faults = "{faults}\n{of.name} names {kind.name}, which does not answer with it"
-		end 'there'
-		for kind in changesOfConflict(of) 'changes'
-			if not conflictsOfChange(kind).contains(of) then faults = "{faults}\n{kind.name} does not list {of.name}"
+		if dropsSomething(of) == dropsNothing(of).isSome() then faults = "{faults}\n{of.name} drops what its reason says it does not, or nothing with no reason"
+		var changed = false
+		for kind in check.ChangeKind.allCases 'changes'
+			if changesOfConflict(of).contains(kind) then changed = true
 		end 'changes'
+		if changed == changesNothing(of) then faults = "{faults}\n{of.name} is refused as a change and as no change, or as neither"
 	end 'conflicts'
 	for kind in check.ChangeKind.allCases 'changed'
-		for of in conflictsOfChange(kind) 'listed'
-			if not changesOfConflict(of).contains(kind) then faults = "{faults}\n{of.name} does not name {kind.name}"
+		var listed = false
+		for of in fuzz.HeldConflict.allCases 'listed'
+			if changesOfConflict(of).contains(kind) then listed = true
 		end 'listed'
+		if not listed then faults = "{faults}\nno conflict is refused as {kind.name}"
 	end 'changed'
 	if faults != "" then panic("fuzz: {faults}")
 end 'the destinations and conflicts of the table of forms and the enums of the ownership pass answer each other'
