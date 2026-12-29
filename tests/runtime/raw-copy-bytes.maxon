@@ -1,10 +1,13 @@
-// __Raw.copyBytes, the copy routines' copy that rt.copyBytes calls: every count from 1 to testSmallest and some past the
-// routine's loop, from a source at each offset of a word into a target at each, so that every size class of the copy
-// and every alignment of its ends is met. The byte before the target and the one after it hold a guard that the copy
-// leaves as it was, so a byte written outside the target is seen too.
-//> copied 25600 runs of 1 to 400 bytes and 384 of 4096 to 70001, every byte in place and no guard changed
+// __Raw.copyBytes, the copy routines' copy, and copyBytes, which calls it for a long copy and has a way of its own for each size
+// below: every count from 1 to testSmallest and some past the loops of both, from a source at each offset of a word into a target
+// at each, so that every size class of the copy and every alignment of its ends is met. The byte before the target and the one after
+// it hold a guard that the copy leaves as it was, so a byte written outside the target is seen too.
+//> copied 25600 runs of 1 to 400 bytes and 384 of 4096 to 70001, and 4800 of 1 to 600 by size, every byte in place and no guard changed
 
 let testSmallest = 400 as Count
+
+// testSized is the most bytes copied by size, past the most that copyBytes copies itself.
+let testSized = 600 as Count
 
 let testOffsets = 8 as Count
 
@@ -20,23 +23,27 @@ function main() returns ExitCode
 	var runs = 0 as Count
 	var bad = 0 as Count
 	for count in 1 upto __Raw.wrappingAdd(testSmallest, right: 1) 'small'
-		runs = __Raw.wrappingAdd(runs, right: testCopies(count, bad: bad))
+		runs = __Raw.wrappingAdd(runs, right: testCopies(count, isRoutine: true, bad: bad))
 	end 'small'
+	var sized = 0 as Count
+	for count in 1 upto __Raw.wrappingAdd(testSized, right: 1) 'sized'
+		sized = __Raw.wrappingAdd(sized, right: testCopies(count, isRoutine: false, bad: bad))
+	end 'sized'
 	var large = 0 as Count
 	for count in testLarge 'large'
-		large = __Raw.wrappingAdd(large, right: testCopies(count as Count, bad: bad))
+		large = __Raw.wrappingAdd(large, right: testCopies(count as Count, isRoutine: true, bad: bad))
 	end 'large'
 	if bad != 0 'wrong'
 		print("{bad} runs copied wrong\n")
 		return 1
 	end 'wrong'
-	print("copied {runs} runs of 1 to {testSmallest} bytes and {large} of 4096 to 70001, every byte in place and no guard changed\n")
+	print("copied {runs} runs of 1 to {testSmallest} bytes and {large} of 4096 to 70001, and {sized} of 1 to {testSized} by size, every byte in place and no guard changed\n")
 	return 0
 end 'main'
 
-// testCopies copies count bytes from every offset of a word into every offset of a word, adds each run that went wrong to
+// testCopies copies count bytes from every offset of a word into every offset of a word, by size into the same offset alone, adds each run that went wrong to
 // bad, and gives how many runs it made.
-function testCopies(count Count, mutates bad Count) returns Count
+function testCopies(count Count, isRoutine bool, mutates bad Count) returns Count
 	var runs = 0 as Count
 	let room = __Raw.wrappingAdd(count, right: testRoomPast)
 	let source = alloc(room)
@@ -46,7 +53,8 @@ function testCopies(count Count, mutates bad Count) returns Count
 	end 'fill'
 	for from in 0 upto testOffsets 'from'
 		for to in 0 upto testOffsets 'to'
-			if not testCopyOnce(source, from: from, target: target, to: to, count: count, room: room) 'wrong'
+			if not isRoutine and from != to then continue 'to'
+			if not testCopyOnce(source, from: from, target: target, to: to, count: count, room: room, isRoutine: isRoutine) 'wrong'
 				bad = __Raw.wrappingAdd(bad, right: 1)
 			end 'wrong'
 			runs = __Raw.wrappingAdd(runs, right: 1)
@@ -57,12 +65,18 @@ function testCopies(count Count, mutates bad Count) returns Count
 	return runs
 end 'testCopies'
 
-function testCopyOnce(source Count, from Count, target Count, to Count, count Count, room Count) returns bool
+function testCopyOnce(source Count, from Count, target Count, to Count, count Count, room Count, isRoutine bool) returns bool
 	for i in 0 upto room 'clear'
 		__Raw.storeByte(target, offset: i, value: testGuard)
 	end 'clear'
 	let at = __Raw.wrappingAdd(to, right: 1)
-	__Raw.copyBytes(__Raw.wrappingAdd(source, right: from), target: __Raw.wrappingAdd(target, right: at), count: count)
+	let start = __Raw.wrappingAdd(source, right: from)
+	let place = __Raw.wrappingAdd(target, right: at)
+	if isRoutine 'routine'
+		__Raw.copyBytes(start, target: place, count: count)
+	end 'routine' else 'sized'
+		copyBytes(start, target: place, count: count)
+	end 'sized'
 	for i in 0 upto room 'check'
 		var want = testGuard
 		if i >= at and i < __Raw.wrappingAdd(at, right: count) 'inside'

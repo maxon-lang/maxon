@@ -377,21 +377,54 @@ function checkSimpleBytes(bytes Count, length Count)
 	end 'wrong'
 end 'checkSimpleBytes'
 
-// longCopyBytes is the count above which copyBytes calls the copy routines' copy rather than run its loop, whose short copies a
-// call would only slow.
-let longCopyBytes = 64 as Count
+// longCopyBytes is the count above which copyBytes calls the copy routines' copy rather than run its loop, whose shorter copies the
+// start of a call would only slow.
+let longCopyBytes = 512 as Count
 
 // copyBytes copies count bytes from source to target, places that do not overlap: a long copy with the copy routines' copy
-// (__Raw.copyBytes), a short one with copyForward. The count is above 0: a caller that may have nothing to copy decides so
-// with an if of its own and skips the whole step, and copyBytes does not test it.
+// (__Raw.copyBytes), a shorter one two vectors at a time. What is left over is copied as a last piece that ends with the bytes and
+// may write some of them again. The count is above 0: a caller that may have nothing to copy decides so with an if of its own and
+// skips the whole step, and copyBytes does not test it.
 function copyBytes(source Count, target Count, count Count)
+	sanitizeRange("rt.copyBytes", address: source, count: count)
 	if count > longCopyBytes 'long'
-		sanitizeRange("rt.copyBytes", address: source, count: count)
 		__Raw.copyBytes(source, target: target, count: count)
 		return
 	end 'long'
-	copyForward(source, target: target, count: count)
+	if count < spanVectorBytes 'short'
+		copyShort(source, target: target, count: count)
+		return
+	end 'short'
+	var at = 0 as Count
+	while __Raw.wrappingAdd(at, right: spanTripBytes) <= count 'trips'
+		let next = __Raw.wrappingAdd(at, right: spanVectorBytes)
+		__Raw.vectorStore(target, offset: at, value: __Raw.vectorLoad(source, offset: at))
+		__Raw.vectorStore(target, offset: next, value: __Raw.vectorLoad(source, offset: next))
+		at = __Raw.wrappingAdd(at, right: spanTripBytes)
+	end 'trips'
+	if __Raw.wrappingSub(count, right: at) > spanVectorBytes then __Raw.vectorStore(target, offset: at, value: __Raw.vectorLoad(source, offset: at))
+	let last = __Raw.wrappingSub(count, right: spanVectorBytes)
+	__Raw.vectorStore(target, offset: last, value: __Raw.vectorLoad(source, offset: last))
 end 'copyBytes'
+
+// copyShort is copyBytes of fewer bytes than a vector has: a first and a last piece, which may write the same bytes.
+function copyShort(source Count, target Count, count Count)
+	if count >= wordBytes 'words'
+		let last = __Raw.wrappingSub(count, right: wordBytes)
+		__Raw.storeWord(target, offset: 0, value: __Raw.loadWord(source, offset: 0))
+		__Raw.storeWord(target, offset: last, value: __Raw.loadWord(source, offset: last))
+		return
+	end 'words'
+	if count >= halfWordBytes 'halves'
+		let last = __Raw.wrappingSub(count, right: halfWordBytes)
+		__Raw.storeWord32(target, offset: 0, value: __Raw.loadWord32(source, offset: 0))
+		__Raw.storeWord32(target, offset: last, value: __Raw.loadWord32(source, offset: last))
+		return
+	end 'halves'
+	for at in 0 upto count 'bytes'
+		__Raw.storeByte(target, offset: at, value: __Raw.loadByte(source, offset: at))
+	end 'bytes'
+end 'copyShort'
 
 // copyForward copies a word at a time and then the bytes left over, first first, so that a target below the source may
 // overlap it: each word is read before the target that overlaps it is written.
