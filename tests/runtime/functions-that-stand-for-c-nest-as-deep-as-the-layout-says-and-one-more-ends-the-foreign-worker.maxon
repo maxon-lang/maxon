@@ -1,0 +1,122 @@
+// Functions of a test that stand for C may be called in callbacks of each other as deep as the layout says (standInLevels), each with a room of its
+// own, all of them together more than any one area has. One more call is refused: the worker ends and says why, which the call that was
+// refused tells, and those around it that the worker has ended. Such a call writes over nothing and never comes to the end of the stack.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// deadline-ms: 30000
+// expect-stderr: maxon: a function that stands for C is called in more callbacks of its thread than a test may nest (standInLevels)
+//> as deep as the layout says: each room kept its words: true
+//> one deeper: the call that was refused: exited 127
+//> one deeper: the first call: ended
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let roomBytes = 2048 as Count
+
+	// What the program keeps for the test, which the callbacks get as the library value: the worker, the record of the callback type, how many more
+	// calls the callback is to make in others, and the result of the last call.
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchLevel = 16 as Count
+
+	let benchResult = 24 as Count
+
+	let benchBytes = 32 as Count
+
+	let functionIndex = 0 as Count
+
+	// The argument words of the C function: the callback's address, and how many more calls are to be made in it.
+	let addressArgument = 0 as Count
+
+	let deeperArgument = 1 as Count
+
+	let argumentCount = 2 as Count
+
+	// filled writes words of a key all over a room, and isFilled is whether they are there.
+	function filled(room Count, key Count)
+		for i in 0 upto roomBytes / wordBytes 'words'
+			__Raw.storeWord(room, offset: servedEntries(i, each: wordBytes), value: __Raw.wrappingAdd(servedEntries(key, each: roomBytes), right: i))
+		end 'words'
+	end 'filled'
+
+	function isFilled(room Count, key Count) returns bool
+		for i in 0 upto roomBytes / wordBytes 'words'
+			if wordAt(room, offset: servedEntries(i, each: wordBytes)) != __Raw.wrappingAdd(servedEntries(key, each: roomBytes), right: i) then return false
+		end 'words'
+		return true
+	end 'isFilled'
+
+	// fills is the C function. It gives how many calls lay in it with a room that kept its words, itself among them.
+	function fills(call Count) returns Count
+		__Raw.standsForC()
+		let room = __Raw.frameBuffer(roomBytes)
+		let deeper = handArgument(call, index: deeperArgument)
+		filled(room, key: deeper)
+		let given = 0 if deeper == 0 else handCalled(handArgument(call, index: addressArgument), words: 0, count: 0)
+		return __Raw.wrappingAdd(given, right: 1) if isFilled(room, key: deeper) else given
+	end 'fills'
+
+	// deeperThunk is the function that C calls: it calls the library again, and tells how the call ended that is the first to end otherwise than by its
+	// result.
+	function deeperThunk(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let deeper = __Raw.wrappingSub(wordAt(bench, offset: benchLevel), right: 1)
+		__Raw.storeWord(bench, offset: benchLevel, value: deeper)
+		let outcome = called(bench, deeper: deeper)
+		if deeper == 0 and not says(outcome, part: "returned") then print("one deeper: the call that was refused: {outcome}\n")
+		gives(area, result: wordAt(bench, offset: benchResult))
+		return foreignOk
+	end 'deeperThunk'
+
+	// called makes a call of the C function in which deeper more are made, and gives how it ended.
+	function called(bench Count, deeper Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(addressArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		foreignWord(worker, at: foreignArgumentOffset(deeperArgument), value: deeper)
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: functionIndex, givesText: 0))
+		__Raw.storeWord(bench, offset: benchResult, value: foreignResult(worker))
+		foreignLeave(worker)
+		freeUncounted(box)
+		return outcome
+	end 'called'
+
+	function benchOf() returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		handKnown(worker, index: functionIndex, code: __Raw.codeAddress("fills"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: threadCallbackTypeOf(__Raw.codeAddress("deeperThunk"), name: "Deeper"))
+		return bench
+	end 'benchOf'
+
+	// calledAround makes so many calls in each other.
+	function calledAround(bench Count, calls Count) returns String
+		let deeper = __Raw.wrappingSub(calls, right: 1)
+		__Raw.storeWord(bench, offset: benchLevel, value: deeper)
+		return called(bench, deeper: deeper)
+	end 'calledAround'
+
+	function harness() returns ExitCode
+		let bench = benchOf()
+		print("as deep as the layout says: each room kept its words: {calledAround(bench, calls: standInLevels) == "returned {standInLevels}"}\n")
+		print("one deeper: the first call: {calledAround(bench, calls: standInLevels + 1)}\n")
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

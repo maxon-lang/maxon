@@ -241,15 +241,27 @@ export function keyedSwaps(countsBoundsTests bool, covers bool) returns LinkSwap
 	return swaps
 end 'keyedSwaps'
 
-// LinkSwapOption is a part of the runtime that a link takes only where its live code reaches witness: until then each of
+// LinkWitness is what the link looks for in the live code to take a part of the runtime: the code or the data of an entry, or a function that
+// stands for C (__Raw.standsForC).
+export union LinkWitness
+	entry(reached Rt)
+	standIn
+end 'LinkWitness'
+
+// LinkSwapOption is a part of the runtime that a link takes only where its live code has witness: until then each of
 // swaps stands in place of its runtime function (maxon-bin/backend/linker.maxon, LinkOption).
 export type LinkSwapOption
-	export var witness as Rt
+	export var witness as LinkWitness
 	export var swaps as LinkSwapList
 
 	export static function make(witness Rt, consumes swaps LinkSwapList) returns LinkSwapOption
-		return LinkSwapOption{witness: witness, swaps: swaps}
+		return LinkSwapOption{witness: LinkWitness.entry(witness), swaps: swaps}
 	end 'make'
+
+	// ofStandIns is the option of what only functions that stand for C need.
+	static function ofStandIns(consumes swaps LinkSwapList) returns LinkSwapOption
+		return LinkSwapOption{witness: LinkWitness.standIn, swaps: swaps}
+	end 'ofStandIns'
 end 'LinkSwapOption'
 
 export typealias LinkSwapOptionList = Array with LinkSwapOption
@@ -283,6 +295,8 @@ export typealias LinkSwapOptionList = Array with LinkSwapOption
 //   of a worker and the serve of a program that gives C a function reach);
 // - the end of a foreign library's worker by its number, without which its close takes it off no list and a call that the worker ended in
 //   asks nothing of who ended it, until the live code makes an ender (rt.foreign.enderOf);
+// - the block and the depth of each call of a function of a test that stands for C, which such a worker calls as any other until the live code
+//   has one;
 // - what a Linux run's reaper does more for a foreign library's worker, whose end the end of the thread that serves is, which does nothing until
 //   the live code opens a library (rt.foreign.open).
 // The start that dispatches to these lives (rt.reaperAtStart) is no option: it refuses the marker of a life the image does not
@@ -302,6 +316,7 @@ export function linkOptions() returns LinkSwapOptionList
 	options.push(LinkSwapOption.make(Rt.rtForeignBudgetOf, swaps: foreignDeadlineSwaps()))
 	options.push(LinkSwapOption.make(Rt.rtForeignEnderOf, swaps: foreignEnderSwaps()))
 	options.push(LinkSwapOption.make(Rt.rtForeignPartOpen, swaps: foreignPartSwaps()))
+	options.push(LinkSwapOption.ofStandIns([LinkSwap.ofSymbols(standInCaller.clone(), alone: foreignStubCaller.clone())] as LinkSwapList))
 	options.push(LinkSwapOption.make(Rt.rtForeignOpen, swaps: [LinkSwap.make(Rt.rtForeignServerWatched, alone: unbracketedSymbol), LinkSwap.make(Rt.rtForeignServerLooked, alone: unbracketedSymbol)] as LinkSwapList))
 	return options
 end 'linkOptions'
@@ -338,6 +353,10 @@ end 'emptiedUntil'
 // foreignStubCaller is the function of the runtime that calls the stub of a C function by its address, by its link name.
 export let foreignStubCaller = "runtime::stubCalledPlain"
 
+// standInCaller is the function of the runtime that has foreignStubCaller call a function that stands for C on a block of the call's own, in the
+// worker of a foreign library that C calls back in, by its link name.
+export let standInCaller = "runtime::stubCalledApart"
+
 // The function by which the worker of a foreign library writes the line of a refusal itself, by its link name.
 export let foreignRefusalWriter = "runtime::servedRefusalWritten"
 
@@ -361,7 +380,10 @@ function symbolsFoundByName(countsBoundsTests bool, covers bool) returns ast.Str
 	addReplaced(symbols, swaps: hashEnvironmentSwaps())
 	addReplaced(symbols, swaps: keyedSwaps(countsBoundsTests, covers: covers))
 	for option in linkOptions() 'options'
-		symbols.push(rtSymbol(option.witness))
+		match option.witness 'witness'
+			entry(reached) then symbols.push(rtSymbol(reached))
+			standIn then break 'witness'
+		end 'witness'
 		addReplaced(symbols, swaps: option.swaps)
 	end 'options'
 	symbols.push(rtSymbol(Rt.rtForeignEntered))

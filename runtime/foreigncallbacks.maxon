@@ -702,7 +702,7 @@
 			turnLeft(served)
 			__Raw.storeRelease(level, offset: levelInC, value: 1)
 		end 'calls'
-		let result = stubCalledPlain(served, stub: stub, call: call, address: address)
+		let result = stubCalledApart(served, stub: stub, call: call, address: address)
 		if foreignThread() != wordAt(row, offset: rowThread) or wordAt(row, offset: rowDepth) != depth then servedEnded(served, reason: foreignEndingBroken)
 		if number != 0 'back'
 			__Raw.storeWord(level, offset: levelInC, value: 0)
@@ -712,6 +712,31 @@
 		end 'back'
 		return result
 	end 'stubCalled'
+
+	let standInsTooDeep = "maxon: a function that stands for C is called in more callbacks of its thread than a test may nest (standInLevels)\n"
+
+	// stubCalledApart is stubCalledPlain where functions of a test stand for C (__Raw.standsForC): the link has the plain one in its place in every
+	// other program. C has no area, but such a function has, as all code of the image, and calls the code of an entry as C would. So each call has a
+	// block of its own, up to the next call in a callback of it: what an entry of C's has, or what is left of the thread's own, holds one more
+	// only by chance, and where the thread has no context nothing gives them more. The stack is one for all of them, which bounds how deep they go.
+	// Go's tests have C itself in this place, which leaves cgocallback nothing to give room to.
+	function stubCalledApart(served Count, stub Count, call Count, address Count) returns Count
+		if wordAt(threadRow(served, number: foreignThread()), offset: rowDepth) >= standInLevels then servedRefusalWritten(standInsTooDeep)
+		let apart = servedPages(standInBlockBytes)
+		if apart == 0 then servedRefused(foreignEndingNoMemory)
+		__Raw.storeWord(apart, offset: stackRecordAreaTopOffset, value: fieldAt(apart, offset: stackRecordBytes))
+		// Where a thread has a context, the slow path of an area that is spent has the reserve.
+		__Raw.storeWord(apart, offset: stackRecordAreaEndOffset, value: fieldAt(apart, offset: standInBlockBytes - areaReserveBytes))
+		let record = __Raw.runningStackRecord()
+		_ = __Raw.useStackRecord(apart)
+		let result = stubCalledPlain(served, stub: stub, call: call, address: address)
+		_ = __Raw.useStackRecord(record)
+		#if os(Windows) or os(macOS)
+			if not keptBlockFreed(apart) then servedRefused(foreignEndingSystemRefused)
+		#endif
+		if not servedPagesFreed(apart, bytes: standInBlockBytes) then servedRefused(foreignEndingSystemRefused)
+		return result
+	end 'stubCalledApart'
 
 	// foreignEntered is what the stub of a slot calls, on C's stack: it gives the program C's arguments and gives C the answer. frame is the record of
 	// C's registers, which the entry made on the stack.

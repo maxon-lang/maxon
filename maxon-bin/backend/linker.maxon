@@ -396,13 +396,13 @@ type SchedulerChoice
 	end 'make'
 end 'SchedulerChoice'
 
-// LinkOption is a part of the runtime that a program links only when its live code reaches witness: until then each of the
+// LinkOption is a part of the runtime that a program links only when its live code has witness: until then each of the
 // substitutes stands in place of its symbol.
 type LinkOption
-	var witness as String
+	var witness as ir.LinkWitness
 	var substitutes as SubstituteList
 
-	static function make(consumes witness String, consumes substitutes SubstituteList) returns LinkOption
+	static function make(consumes witness ir.LinkWitness, consumes substitutes SubstituteList) returns LinkOption
 		return LinkOption{witness: witness, substitutes: substitutes}
 	end 'make'
 end 'LinkOption'
@@ -411,10 +411,10 @@ typealias LinkOptionList = Array with LinkOption
 
 // PendingOption is an option whose witness the live code has not reached yet, with the definitions its substitutes stand in for.
 type PendingOption
-	var witness as String
+	var witness as ir.LinkWitness
 	var saved as SavedTargetList
 
-	static function make(consumes witness String, consumes saved SavedTargetList) returns PendingOption
+	static function make(consumes witness ir.LinkWitness, consumes saved SavedTargetList) returns PendingOption
 		return PendingOption{witness: witness, saved: saved}
 	end 'make'
 end 'PendingOption'
@@ -456,6 +456,24 @@ function restore(mutates defined LinkTargetList, saved SavedTargetList)
 		try defined.set(saved.get(i).id, value: saved.get(i).target.clone()) otherwise panic("defined: index out of range")
 	end 'saved'
 end 'restore'
+
+// hasWitness is whether the mark found the witness of an option live.
+function hasWitness(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, witness ir.LinkWitness) returns bool
+	return match witness 'witness'
+		entry(reached) gives reaches(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(reached))
+		standIn gives holdsStandIn(links)
+	end 'witness'
+end 'hasWitness'
+
+// holdsStandIn is whether a live function stands for C.
+function holdsStandIn(links LinkUnitList) returns bool
+	for l in links 'units'
+		for s in 0 upto l.liveCode.count() 'sections'
+			if l.sectionAt(s).standsForC and l.liveCodeAt(s) then return true
+		end 'sections'
+	end 'units'
+	return false
+end 'holdsStandIn'
 
 // reaches is whether the mark found the code or the data that a symbol names live.
 function reaches(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns bool
@@ -642,7 +660,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		var waiting = PendingOptionList.create(0)
 		while pending.count() > 0 'options'
 			let option = pending.pop()
-			if reaches(links, symbols: symbols, defined: defined, symbol: option.witness) 'taken'
+			if hasWitness(links, symbols: symbols, defined: defined, witness: option.witness) 'taken'
 				restore(defined, saved: option.saved)
 				marking = true
 			end 'taken' else 'waits'

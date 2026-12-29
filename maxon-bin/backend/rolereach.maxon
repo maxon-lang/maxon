@@ -82,10 +82,9 @@ type RoleReach
 		return RoleReach.make("the foreign worker's role", roots: roots, calls: calls, stops: contextlessStops(), areaBytes: Option.some(blockReach(systemAreaBytes)), stackBytes: Option.some(workerStackRoom()))
 	end 'ofForeignWorker'
 
-	// ofStandIns is the role of the functions of a test that stand in the place of a stub in the worker (__Raw.standsForC): the worker calls them as it
-	// calls a stub, on its own stack record, so they have what its chain down to that call leaves of its areas and of its stack (RoomLeft). Such a
-	// function may call the code of an entry from C as C would, which then runs on the same record. That a request made meanwhile may have
-	// the worker call another of these functions there, or on the record of an entry that C made, no call names, and the walk does not count it.
+	// ofStandIns is the role of the functions of a test that stand in the place of a stub in the worker (__Raw.standsForC), which have left of the
+	// areas and of the stack (standInRoom). Such a function may call the code of an entry from C as C would, which then runs on the same record,
+	// down to where the worker calls the next of these functions for a request made meanwhile. That call no fixup names, and the room is one call's.
 	// The one address that such a function calls by itself is that of the routine that starts a thread which waits for another's end: a library has
 	// threads of its own, and that one needs no stack.
 	static function ofStandIns(functions ast.StringList, routines ast.StringList, signatures ast.ForeignSignatures, left RoomLeft) returns RoleReach
@@ -95,6 +94,11 @@ type RoleReach
 		end 'functions'
 		return RoleReach.make("a function that stands for C", roots: functions.clone(), calls: calls, stops: contextlessStops(), areaBytes: Option.some(left.areas), stackBytes: Option.some(left.stack))
 	end 'ofStandIns'
+
+	// ofStandInCall is the role of the one call of a function that stands for C on a block of its own, from where that block is in use.
+	static function ofStandInCall(signatures ast.ForeignSignatures) returns RoleReach
+		return RoleReach.make("the call of a function that stands for C", roots: foreignStubCallers.clone(), calls: foreignStubCalls(foreignStubSymbolsOf(signatures)), stops: contextlessStops(), areaBytes: Option.some(standInBlockReach()), stackBytes: Option.some(workerStackRoom()))
+	end 'ofStandInCall'
 
 	// ofThreadEnd is the role of the function that macOS calls as C ends the serving thread of a worker, by rt.calledByC: the system has taken the
 	// thread's context by then. The door of a call into the system calls where it stands on such a thread, so the walk ends there.
@@ -117,6 +121,11 @@ let argumentsShare = 4 as Count
 function workerStackRoom() returns Count
 	return try linuxStackLimit - linuxStackLimit / argumentsShare - ownAreasBytes() otherwise panic("link: the areas of a worker's stack take all of it")
 end 'workerStackRoom'
+
+// standInBlockReach is what the block of a call of a function that stands for C has for areas, behind the stack record that it starts with.
+function standInBlockReach() returns Count
+	return try blockReach(standInBlockBytes) - stackRecordBytes otherwise panic("link: the block of a function that stands for C has no room for its record")
+end 'standInBlockReach'
 
 // RoomLeft is what the chains of a role leave at a call of the areas and of the stack that the role has.
 type RoomLeft
@@ -467,13 +476,28 @@ function foreignRoleProblems(links LinkUnitList, units LinkUnits, symbols Symbol
 	let problems = roleReachProblems(links, units: units, symbols: symbols, defined: defined, role: worker)
 	let functions = standInSymbols(links, units: units)
 	if problems.count() > 0 or functions.isEmpty() then return problems
-	// The role has no problem, so the walk finds none again.
-	var none = ast.StringList.create(0)
-	let walk = roleWalked(links, units: units, symbols: symbols, defined: defined, role: worker, problems: none)
-	let left = roomLeftAt(walk, links: links, symbols: symbols, defined: defined, role: worker, callers: foreignStubCallers)
+	let left = standInRoom(links, units: units, symbols: symbols, defined: defined, worker: worker, signatures: signatures)
 	let routines = callbackRoutines(links, units: units, symbols: symbols, defined: defined)
 	return roleReachProblems(links, units: units, symbols: symbols, defined: defined, role: RoleReach.ofStandIns(functions, routines: routines, signatures: signatures, left: left))
 end 'foreignRoleProblems'
+
+// standInRoom is what a function that stands for C has. Where C calls the program back, that is a block of the call's own and one part in
+// standInLevels of the stack, since each call may lie in a callback of the one before, and the worker refuses one more (stubCalledApart). A thread
+// of C's has the stack of the process's limit too (pthread_create(3)), and what the worker's chain takes of it stands for the entry's there.
+// Without callbacks there is one call at a time, on the worker's own stack and areas.
+function standInRoom(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, worker RoleReach, signatures ast.ForeignSignatures) returns RoomLeft
+	let left = roomLeftIn(links, units: units, symbols: symbols, defined: defined, role: worker)
+	if not liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.standInCaller).isSome() then return left
+	return RoomLeft.make(roomLeftIn(links, units: units, symbols: symbols, defined: defined, role: RoleReach.ofStandInCall(signatures)).areas, stack: left.stack / standInLevels)
+end 'standInRoom'
+
+// roomLeftIn is roomLeftAt of a role that has no problem, where the worker calls a stub.
+function roomLeftIn(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, role RoleReach) returns RoomLeft
+	var problems = ast.StringList.create(0)
+	let walk = roleWalked(links, units: units, symbols: symbols, defined: defined, role: role, problems: problems)
+	requireNoProblem(problems)
+	return roomLeftAt(walk, links: links, symbols: symbols, defined: defined, role: role, callers: foreignStubCallers)
+end 'roomLeftIn'
 
 // standInSymbols are the live functions that stand for C, by the first name of each.
 function standInSymbols(links LinkUnitList, units LinkUnits) returns ast.StringList

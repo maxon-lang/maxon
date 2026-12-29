@@ -490,14 +490,16 @@ let wayArea = 32 as Count
 
 let wayStack = 48 as Count
 
-// workerOfTest is the image of a Linux worker and of a function that takes so much, says notes and names the functions given.
-function workerOfTest(area Count, stack Count, notes SectionNotes, named StringArray = StringArray.create(0)) returns CodeUnit
+// workerOfTest is the image of a Linux worker and of a function that takes so much, says notes and names the functions given. Where C calls the
+// program of the worker back, the call of a stub is in a function that gives it a block of its own.
+function workerOfTest(area Count, stack Count, notes SectionNotes, named StringArray = StringArray.create(0), callsBack bool = false) returns CodeUnit
 	var u = CodeUnit.new()
 	addSection(u, symbol: roleEntry, stack: 0, returns: true, calls: [foreignRoleSymbol.clone(), standIn])
 	addSection(u, symbol: foreignRoleSymbol, stack: 0, returns: true, calls: [foreignRoleMainSymbol.clone()])
 	addSection(u, symbol: foreignRoleMainSymbol, stack: 0, returns: true, calls: [workerMiddle, workerAside])
-	addSection(u, symbol: workerMiddle, stack: wayStack, returns: true, calls: [ir.foreignStubCaller.clone()])
+	addSection(u, symbol: workerMiddle, stack: wayStack, returns: true, calls: [ir.standInCaller.clone() if callsBack else ir.foreignStubCaller.clone()])
 	u.setSectionArea(wayArea)
+	if callsBack then addSection(u, symbol: ir.standInCaller, stack: 0, returns: true, calls: [ir.foreignStubCaller.clone()])
 	addSection(u, symbol: ir.foreignStubCaller, stack: wayStack, returns: true, calls: StringArray.create(0))
 	u.setSectionArea(wayArea)
 	u.noteSection(SectionNote.callsRegister)
@@ -536,6 +538,15 @@ test 'a function that stands for C has what the worker leaves of its areas and o
 	expectWorker(0, stack: stack + 16, notes: marked, expected: "a function that stands for C takes {stack + 16} bytes of stack from {standIn}, past the {stack} that it has", label: "16 bytes of stack more")
 	expectWorker(areas + 16, stack: stack + 16, notes: SectionNotes.create(0), expected: "", label: "a function that does not say it")
 end 'a function that stands for C has what the worker leaves of its areas and of its stack where it calls a stub, and no more'
+
+test 'where C calls back a function that stands for C has a block of its own and one level of the stack, and no more'
+	let marked = [SectionNote.standsForC] as SectionNotes
+	let areas = try standInBlockReach() - wayArea otherwise panic("the call of a stub takes all of a block")
+	let stack = lessTheWay(workerStackRoom(), each: wayStack) / standInLevels
+	for (area, frames, expected) in [(areas, stack, ""), ((areas + 16) as Count, 0 as Count, "a function that stands for C takes {areas + 16} bytes of areas from {standIn}, past the {areas} that it has"), (0 as Count, (stack + 16) as Count, "a function that stands for C takes {stack + 16} bytes of stack from {standIn}, past the {stack} that it has")] 'rooms'
+		table.assertEqStr(workerProblems(workerOfTest(area, stack: frames, notes: marked, callsBack: true)), expected: expected, label: "{area} bytes of areas and {frames} of stack")
+	end 'rooms'
+end 'where C calls back a function that stands for C has a block of its own and one level of the stack, and no more'
 
 test 'a function that stands for C may start the thread that waits for the end of another, which is held to what a worker has'
 	for reads in [false, true] 'routines'

@@ -7828,8 +7828,13 @@ A test of the runtime has C played by functions of its own, whose addresses the 
 `__Raw.standsForC()`, which its section notes (`CodeSection.standsForC`), and the link for Linux walks all of them as a role of their own
 (`RoleReach.ofStandIns`), held to the same: no panic, no trap, no allocation, no text. The worker calls one on its own stack, so the role has what is left
 where the worker calls a stub: of the areas, the first block less the longest chain from the role's entry or its main to that call, and of the stack, the
-8 MiB that Linux starts a process with, less the quarter that arguments and environment may take, the thread's own areas and the longest such chain. The
-walk does not count that C may call the program back and a request made meanwhile then has the worker call another of them further down. On Windows and macOS
+8 MiB that Linux starts a process with, less the quarter that arguments and environment may take, the thread's own areas and the longest such chain.
+In a program that C calls back, a request made in a callback has the worker call another of them further down, on a thread of C's too, whose entry has
+only `entryAreaBytes`. There each call has a stack record and a block of its own (`stubCalledApart`, `standInBlockBytes`), which hold all that runs
+up to the next one, and a thread may be in `standInLevels` of them: the worker refuses one more by a line, and the walk gives each that part of the stack.
+That part assumes that a thread of C's has a stack of the process's limit, as glibc gives one by default: on a smaller one, as musl's default is, the walk
+does not show that so many calls fit. The link
+takes `stubCalledApart` only where a live function has the mark, and else has `stubCalledPlain` in its place. On Windows and macOS
 the worker's thread has a context, where such a function may do what any may, so no walk is made there. The address of a function comes to the worker at
 run time, so what says nothing is found there: every look up of a test goes through one function (`stubPlaced`, `tests/support/runtime/foreigners.maxon`),
 which ends the test at code of the image whose row in the map of the code lacks the mark (`codeRowStandsForC`).
@@ -12212,7 +12217,8 @@ the plain forms of the request, of each message of the program's and of the wait
 worker by its number is linked only where live code makes an ender (`rt.foreign.enderOf`): until then the close takes the worker off no list, and
 a call that the worker ended in does not ask who ended it. The worker opens a part of static libraries, and finds its functions before a dynamic
 library's, only where live code asks it to (`rt.foreign.partOpen`). What a Linux run's reaper does more for a foreign library's worker (`rt.foreign.serverWatched`, `rt.foreign.serverLooked`) does nothing
-until live code opens a library (`rt.foreign.open`).
+until live code opens a library (`rt.foreign.open`). One part has no function for a witness but a mark: the block of a call of a function that stands for C is
+linked where a live section says `standsForC` (`LinkWitness.standIn`).
 
 **Main with or without the scheduler** (`maxon-bin/backend/start.maxon`). The link decides by reachability, with no flag,
 whether a program runs the scheduler (`SchedulerChoice`): it marks the live code from the entry as for a program of one

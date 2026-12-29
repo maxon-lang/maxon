@@ -1,0 +1,121 @@
+// A function of a test that stands for C has an area that holds its objects also where the worker calls it for a request that the program makes in a
+// callback of a thread that C made. The code of such a thread's entry has a few hundred bytes for areas, on C's stack, and the worker on Linux
+// has nothing to get more by. Seven calls lie in each other, every other one on a thread that the one around it starts, each with a room of 4,096 bytes:
+// the room lies in the first block of the stack record in use, and has its words once the calls in it are done.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: processes foreign
+// deadline-ms: 30000
+//> seven calls in each other, half of them on threads of C's: returned 6
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let deepest = 6 as Count
+
+	let roomBytes = 4096 as Count
+
+	// What a call gives whose room is not as it should be, more than any other call does.
+	let spoilt = 1000 as Count
+
+	// What the program keeps for the test, which the callbacks get as the library value: the worker, the record of the callback type, how many more
+	// calls the callback is to make in others, and the result of the last call.
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchLevel = 16 as Count
+
+	let benchResult = 24 as Count
+
+	let benchBytes = 32 as Count
+
+	let functionIndex = 0 as Count
+
+	// The argument words of the C function: the callback's address, and how many more calls are to be made in it.
+	let addressArgument = 0 as Count
+
+	let deeperArgument = 1 as Count
+
+	let argumentCount = 2 as Count
+
+	// filled writes words of a key all over a room, and isFilled is whether they are there.
+	function filled(room Count, key Count)
+		for i in 0 upto roomBytes / wordBytes 'words'
+			__Raw.storeWord(room, offset: servedEntries(i, each: wordBytes), value: __Raw.wrappingAdd(servedEntries(key, each: roomBytes), right: i))
+		end 'words'
+	end 'filled'
+
+	function isFilled(room Count, key Count) returns bool
+		for i in 0 upto roomBytes / wordBytes 'words'
+			if wordAt(room, offset: servedEntries(i, each: wordBytes)) != __Raw.wrappingAdd(servedEntries(key, each: roomBytes), right: i) then return false
+		end 'words'
+		return true
+	end 'isFilled'
+
+	// fills is the C function. It gives one more than the callback did, which is what the call in it gave.
+	function fills(call Count) returns Count
+		__Raw.standsForC()
+		let room = __Raw.frameBuffer(roomBytes)
+		let deeper = handArgument(call, index: deeperArgument)
+		let address = handArgument(call, index: addressArgument)
+		filled(room, key: deeper)
+		if __Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordAreaBlockOffset) != 0 then return spoilt
+		if deeper == 0 then return 0
+		let given = handCalledOnThread(address) if deeper mod 2 == 0 else handCalled(address, words: 0, count: 0)
+		return __Raw.wrappingAdd(given, right: 1) if isFilled(room, key: deeper) else spoilt
+	end 'fills'
+
+	// deeperThunk is the function that C calls: it calls the library again, and gives what that call gave.
+	function deeperThunk(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let deeper = __Raw.wrappingSub(wordAt(bench, offset: benchLevel), right: 1)
+		__Raw.storeWord(bench, offset: benchLevel, value: deeper)
+		let outcome = called(bench, deeper: deeper)
+		if outcome != "returned {wordAt(bench, offset: benchResult)}" then print("a call with {deeper} in it: {outcome}\n")
+		gives(area, result: wordAt(bench, offset: benchResult))
+		return foreignOk
+	end 'deeperThunk'
+
+	// called makes a call of the C function in which deeper more are made, and gives how it ended.
+	function called(bench Count, deeper Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(addressArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		foreignWord(worker, at: foreignArgumentOffset(deeperArgument), value: deeper)
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: functionIndex, givesText: 0))
+		__Raw.storeWord(bench, offset: benchResult, value: foreignResult(worker))
+		foreignLeave(worker)
+		freeUncounted(box)
+		return outcome
+	end 'called'
+
+	function benchOf() returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		handKnown(worker, index: functionIndex, code: __Raw.codeAddress("fills"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: threadCallbackTypeOf(__Raw.codeAddress("deeperThunk"), name: "Deeper"))
+		return bench
+	end 'benchOf'
+
+	function harness() returns ExitCode
+		let bench = benchOf()
+		__Raw.storeWord(bench, offset: benchLevel, value: deepest)
+		print("seven calls in each other, half of them on threads of C's: {called(bench, deeper: deepest)}\n")
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'
