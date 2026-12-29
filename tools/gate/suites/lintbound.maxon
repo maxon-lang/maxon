@@ -8,6 +8,8 @@ let lintBoundSource = "tools/gate/suites/lintbound.maxon"
 
 let lintTestlessRow = "testless"
 
+let lintTestlessCollisionRow = "testless_collision"
+
 let lintLaterTargetRow = "later_target"
 
 let lintLaterRemadeRow = "later_remade"
@@ -80,6 +82,9 @@ end 'remadeModuleLines'
 
 function checkCompilerLintMetrics(metricsText String) throws sys.Failure
 	var sawTestless = false
+	// What the second pass ran for, and the lines that name what made it of the whole program.
+	var testlessRanFor = Option.none as Option with String
+	var causes = StringArray.create(0)
 	var targets = LaterTargetMetrics.create(0)
 	var remades = LaterRemadeMetrics.create(0)
 	for rawLine in metricsText.lines() 'lines'
@@ -88,7 +93,7 @@ function checkCompilerLintMetrics(metricsText String) throws sys.Failure
 		let cols = line.split("\t")
 		if cols.isEmpty() then continue 'lines'
 		let kind = cols.get(0)
-		if kind != lintTestlessRow and kind != lintLaterTargetRow and kind != lintLaterRemadeRow then continue 'lines'
+		if kind != lintTestlessRow and kind != lintTestlessCollisionRow and kind != lintLaterTargetRow and kind != lintLaterRemadeRow then continue 'lines'
 		if cols.count() != lintMetricsColumns then throw sys.fail("lint {compilerRoot}: malformed metrics row ({cols.count()} columns, expected {lintMetricsColumns}): {line}")
 		if kind == lintTestlessRow 'testless'
 			sawTestless = true
@@ -96,12 +101,13 @@ function checkCompilerLintMetrics(metricsText String) throws sys.Failure
 			let scope = cols.get(2)
 			let modules = cols.get(3)
 			if status == lintTestlessRan 'ran'
-				let detail = "{scope}: {modules}" if modules != "" else scope.clone()
-				throw sys.fail("lint {compilerRoot}: testless pass ran ({detail}); a .maxtest declaration collided with non-test code and forced a second full pass")
+				testlessRanFor = Option.some("{scope}: {modules}" if modules != "" else scope.clone())
 			end 'ran' else if status != lintTestlessSkipped 'unknownStatus'
 				throw sys.fail("lint {compilerRoot}: unknown testless status `{status}` in metrics row: {line}")
 			end 'unknownStatus'
-		end 'testless' else if kind == lintLaterTargetRow 'laterTarget'
+		end 'testless' else if kind == lintTestlessCollisionRow 'collision'
+			causes.push("\n  {cols.get(1)} {cols.get(2)}: {cols.get(3)}")
+		end 'collision' else if kind == lintLaterTargetRow 'laterTarget'
 			let target = cols.get(1).clone()
 			let mode = cols.get(2).clone()
 			let countText = cols.get(3)
@@ -112,6 +118,10 @@ function checkCompilerLintMetrics(metricsText String) throws sys.Failure
 		end 'laterRemade'
 	end 'lines'
 	if not sawTestless then throw sys.fail("lint {compilerRoot}: metrics output is missing a `{lintTestlessRow}` row")
+	match consumes testlessRanFor 'ran'
+		some(detail) then throw sys.fail("lint {compilerRoot}: testless pass ran ({detail}); a .maxtest declaration collided with non-test code and forced a second full pass{causes.joined(separator: "")}")
+		none then break
+	end 'ran'
 	for entry in targets 'targets'
 		if entry.mode == lintModeWhole then throw sys.fail("lint {compilerRoot}: later target {entry.target} fell back to a {lintModeWhole} compile ({entry.remadeCount} modules)")
 		if entry.mode != lintModeIncremental then throw sys.fail("lint {compilerRoot}: unknown {lintLaterTargetRow} mode `{entry.mode}` for target {entry.target}")

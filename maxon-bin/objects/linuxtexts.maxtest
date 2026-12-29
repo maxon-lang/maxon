@@ -1,0 +1,354 @@
+// What a user is told of the static libraries of a foreign type for x64 and arm64 Linux.
+
+function linuxArchive(name String, consumes file ByteArray) returns NamedArchive
+	return NamedArchive.make(name.clone(), path: "/app/{name}", content: ArchiveContent.read(file))
+end 'linuxArchive'
+
+function linuxFixture(name String, arch ast.TargetArch) returns NamedArchive
+	return linuxArchive("{name}.a", file: staticFixture("{elfFixture(arch, name: name)}.a"))
+end 'linuxFixture'
+
+// linuxOwnFile is a file that the compiler holds for a processor's parts.
+function linuxOwnFile(rest String, arch ast.TargetArch) returns NamedArchive
+	let path = "../../runtime/foreign/{ast.archName(arch)}-linux-{rest}"
+	return linuxArchive(rest, file: try File.readBinary(FilePath.init(path.clone())) otherwise panic("linux texts: {path} cannot be read"))
+end 'linuxOwnFile'
+
+function machineOf(arch ast.TargetArch) returns Count
+	return target.elfMachineX64 if arch == ast.TargetArch.x64 else target.elfMachineArm64
+end 'machineOf'
+
+function linuxFindings(consumes archives NamedArchives, functions ast.StringList, arch ast.TargetArch, consumes support NamedArchive) returns String
+	return match consumes foreignPartOf(functions.clone(), archives: archives, opensLibraries: false, support: support, systemNames: linuxOwnFile("system-names.txt", arch: arch), platform: linuxTargetOf(arch)) 'part'
+		laid(_) gives "laid"
+		refused(findings) gives findingLines(findings)
+	end 'part'
+end 'linuxFindings'
+
+// linuxSaid is what is said of a type for a processor that names archives and declares functions, and `laid` where they make a
+// part.
+function linuxSaid(consumes archives NamedArchives, functions ast.StringList, arch ast.TargetArch) returns String
+	return linuxFindings(archives, functions: functions, arch: arch, support: linuxOwnFile("support.a", arch: arch))
+end 'linuxSaid'
+
+// The advice that ends the text of what another compile may not mend.
+let endOfDynamic = ", or name a dynamic library made of it"
+
+// RefusedText is a reason to refuse a member, and its text after "it is".
+type RefusedText
+	var why as MemberRefusal
+	var text as String
+
+	static function make(consumes why MemberRefusal, consumes text String) returns RefusedText
+		return RefusedText{why: why, text: text}
+	end 'make'
+
+	static function orDynamic(consumes why MemberRefusal, text String) returns RefusedText
+		return RefusedText.make(why, text: "{text}{endOfDynamic}")
+	end 'orDynamic'
+end 'RefusedText'
+
+typealias RefusedTexts = Array with RefusedText
+
+// elfRefusals are the reasons to refuse a member that the reader of ELF objects has for a processor.
+function elfRefusals(arch ast.TargetArch) returns RefusedTexts
+	let isX64 = arch == ast.TargetArch.x64
+	let processor = ast.archName(arch)
+	let other = "arm64" if isX64 else "x64"
+	var texts = RefusedTexts.create(0)
+	texts.push(RefusedText.make(MemberRefusal.damaged(target.FieldError.impossible("the symbol table", at: 64)), text: "damaged: {target.FieldError.impossible("the symbol table", at: 64).describe()}: make the library again"))
+	texts.push(RefusedText.make(MemberRefusal.otherProcessor(other.clone()), text: "an object for {other}: compile it for {processor}"))
+	texts.push(RefusedText.make(MemberRefusal.otherFormat("an object for {processor} Windows"), text: "an object for {processor} Windows: a static library for {processor}-linux holds ELF objects for Linux alone"))
+	texts.push(RefusedText.make(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc), text: "an object that GCC compiled for link-time optimisation: compile it without `-flto`"))
+	texts.push(RefusedText.make(MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm), text: "LLVM bitcode, an object for link-time optimisation: compile it without `-flto`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.threadLocal("counter"), text: "an object with thread-local storage (counter), which is not linked so far: compile it without `thread_local`, `_Thread_local` and `__thread`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.threadLocal("__msan_param_tls"), text: "an object with thread-local storage (__msan_param_tls), which is not linked: compile without `-fsanitize=memory`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unknownRelocation(262, section: ".data"), text: "an object with a relocation of type 262 in .data, which is not known: compile it with GCC or clang and their default switches"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unknownSection(1879048193, section: ".odd"), text: "an object whose section .odd has the type 1879048193, which is not known: compile it with GCC or clang and their default switches"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.symbolOutside("past", section: ".data"), text: "an object whose symbol past stands outside its section .data: compile it without `-fsanitize=hwaddress`, in assembly define the symbol inside the section"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.writableCode(".wtext"), text: "an object whose code in .wtext may be written to: make the section read-only"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unboundFrame(".eh_frame", at: 24), text: "an object whose unwind entry at byte 24 of .eh_frame is for no code of its own: compile it again, and leave its sections as the compiler wrote them"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.indirectFunction("pick"), text: "an object whose function pick is chosen when the program starts, which is not linked: compile it without the attributes `target_clones` and `ifunc`"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.executableStack, text: "an object that asks for a stack that runs code, as a nested function whose address is taken does, and no stack of a worker runs any: take the address of no nested function"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.startFragment(".init"), text: "an object with a piece of C's own start or end in .init, which no other completes: give the function the attribute `constructor` or `destructor` in place of the section"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.unreadRelocations(".text"), text: "an object whose relocations of .text are in a form that is not read, as REL, RELR and CREL are: have them written in the form RELA, as GCC and clang do unasked"))
+	texts.push(RefusedText.orDynamic(MemberRefusal.compressedContents(".data"), text: "an object whose section .data is compressed, which only one of debug information may be: leave the section as the compiler wrote it"))
+	if isX64 'x64'
+		texts.push(RefusedText.orDynamic(MemberRefusal.absolute32(".text", symbol: "table"), text: "an object with a 32-bit address of table in .text, which an image that moves cannot hold: compile it with `-fPIC`, in assembly give the address 64 bits"))
+		texts.push(RefusedText.orDynamic(MemberRefusal.absoluteInCode(".text", symbol: "table"), text: "an object with an absolute address of table in the code of .text: compile it with `-fPIC` and without `-mcmodel=medium` and `-mcmodel=large`, in assembly take the address with `lea`"))
+		texts.push(RefusedText.orDynamic(MemberRefusal.largeModel(".text", symbol: "table"), text: "an object of the medium or large code model, whose reference to table in .text is not linked: compile it without `-mcmodel=medium` and `-mcmodel=large`"))
+	end 'x64' else 'arm64'
+		texts.push(RefusedText.orDynamic(MemberRefusal.absolute32(".data", symbol: "table"), text: "an object with a 32-bit address of table in .data, which an image that moves cannot hold: give the address 64 bits"))
+		texts.push(RefusedText.orDynamic(MemberRefusal.absoluteInCode(".text", symbol: "table"), text: "an object with an absolute address of table in the code of .text: compile it without `-mcmodel=large`, in assembly take the address with `adrp`"))
+		texts.push(RefusedText.orDynamic(MemberRefusal.smallGot(".text", symbol: "table"), text: "an object that reaches table in .text by the small table of addresses of `-fpic`, which is not made: compile it with `-fPIC` in place of `-fpic`"))
+	end 'arm64'
+	return texts
+end 'elfRefusals'
+
+// linuxRefusal is the finding of a refusal of a type that names a.a and b.a.
+function linuxRefusal(refusal PartRefusal, arch ast.TargetArch) returns String
+	return findingLines([refusalFinding(refusal, archives: ["a.a", "b.a"], platform: linuxTargetOf(arch))])
+end 'linuxRefusal'
+
+function ofMember(archive String, member String = "one.o") returns MemberPlace
+	return MemberPlace.make(archive.clone(), member: member.clone())
+end 'ofMember'
+
+test 'each reason to refuse a member of a library for Linux says what is wrong and what to change'
+	for arch in elfArches 'processors'
+		for refused in elfRefusals(arch) 'texts'
+			let refusal = PartRefusal.archive("b.a", why: ObjectRefusal.member("one.o", why: refused.why.clone()))
+			Expect.equal(linuxRefusal(refusal, arch: arch), expected: "1 E3913: the member 'one.o' of 'b.a' cannot be linked: it is {refused.text}")
+		end 'texts'
+	end 'processors'
+end 'each reason to refuse a member of a library for Linux says what is wrong and what to change'
+
+// FaultText is what a member asks that a part cannot give, and its text.
+type FaultText
+	var why as PartFault
+	var text as String
+
+	static function make(consumes why PartFault, consumes text String) returns FaultText
+		return FaultText{why: why, text: text}
+	end 'make'
+
+	static function orDynamic(consumes why PartFault, text String) returns FaultText
+		return FaultText.make(why, text: "{text}{endOfDynamic}")
+	end 'orDynamic'
+end 'FaultText'
+
+typealias FaultTexts = Array with FaultText
+
+// linuxFaults are all that a member of ELF's can ask in vain: only COFF's measures from itself to a fixed address in vain.
+function linuxFaults(past String) returns FaultTexts
+	var texts = FaultTexts.create(0)
+	texts.push(FaultText.orDynamic(PartFault.misshapen(".init_array"), text: "its section '.init_array' is a table that the system reads, and is not one of whole entries: compile it again"))
+	texts.push(FaultText.make(PartFault.importedData(".text", name: "stdout", dll: "libc.so.6"), text: "its section '.text' uses the variable 'stdout' of libc.so.6 as if it were its own: declare it as a variable, as its header does"))
+	texts.push(FaultText.orDynamic(PartFault.importedDirectly(".text", name: "stdout"), text: "its section '.text' uses 'stdout' of a dynamic library as if the program itself held it: compile it with `-fPIC`"))
+	texts.push(FaultText.orDynamic(PartFault.unplaced(".data", symbol: "note"), text: "its section '.data' refers to 'note' in a section that no image holds: compile it again"))
+	texts.push(FaultText.make(PartFault.alignment(".data", bytes: 8192), text: "'.data' is to start at a multiple of 8192 bytes, and 4096 is the most that a part of the image gives: ask for less"))
+	texts.push(FaultText.make(PartFault.tooLarge, text: "it makes more than the 1 GiB of memory that a program's static libraries may take: name a dynamic library in its place"))
+	texts.push(FaultText.orDynamic(PartFault.pastReach(".text", symbol: "far"), text: "its section '.text' refers to 'far' {past}"))
+	return texts
+end 'linuxFaults'
+
+test 'what a part for Linux cannot give a member says what to change'
+	let x64Past = "farther off than 32 bits reach: compile it with `-fPIC`"
+	let arm64Past = "where its instruction does not reach, too far off or at no multiple of the bytes that it loads: compile it without `-mcmodel=tiny`, in assembly align what it names"
+	for (arch, past) in [(ast.TargetArch.x64, x64Past), (ast.TargetArch.arm64, arm64Past)] 'processors'
+		for fault in linuxFaults(past) 'faults'
+			let refusal = PartRefusal.member(ofMember("a.a"), why: fault.why.clone())
+			Expect.equal(linuxRefusal(refusal, arch: arch), expected: "0 E3913: the member 'one.o' of 'a.a' cannot be linked: {fault.text}")
+		end 'faults'
+	end 'processors'
+end 'what a part for Linux cannot give a member says what to change'
+
+test 'what a whole part for Linux is refused for names both members and says what to change'
+	let first = ofMember("a.a")
+	let second = ofMember("b.a", member: "two.o")
+	let named = "the member 'one.o' of 'a.a'"
+	let other = "the member 'two.o' of 'b.a'"
+	for arch in elfArches 'processors'
+		Expect.equal(linuxRefusal(PartRefusal.duplicate("twice", first: first.clone(), second: second.clone()), arch: arch), expected: "1 E3915: 'twice' is defined twice, by {named} and by {other}: take one of them out of its library")
+		for name in ["__maxon_part_start", "__maxon_past_end", "__maxon_without_mode"] 'reserved'
+			Expect.equal(linuxRefusal(PartRefusal.reserved(name.clone(), by: second.clone()), arch: arch), expected: "1 E3915: {other} defines '{name}', a name that is reserved for Maxon: give what it defines another name")
+		end 'reserved'
+		Expect.equal(linuxRefusal(PartRefusal.splitSet("rows", first: first.clone(), second: second.clone()), arch: arch), expected: "1 E3913: the sections 'rows', whose start or end C asks for, are of two kinds, one in {named} and one in {other}, and so do not stand side by side: make all of them constants, or all of them data")
+		Expect.equal(linuxRefusal(PartRefusal.notCode("total"), arch: arch), expected: "0 E3914: the C function 'total' that the foreign type declares is data in its static library, and no function: take its declaration out")
+		Expect.equal(linuxRefusal(PartRefusal.tooLarge, arch: arch), expected: "0 E3913: with the static libraries of this foreign type those of the program make more than the 1 GiB of memory that a program's static libraries may take: name a dynamic library in their place")
+		Expect.equal(linuxRefusal(PartRefusal.codeTooLarge, arch: arch), expected: "0 E3913: the static libraries of this foreign type have more code than a branch of arm64 reaches across, which is 128 MiB: name a dynamic library in their place")
+	end 'processors'
+end 'what a whole part for Linux is refused for names both members and says what to change'
+
+// SourceText is names that C code for Linux needs for one reason, and what is advised for each.
+type SourceText
+	var names as String
+	var advice as String
+
+	static function make(consumes names String, consumes advice String) returns SourceText
+		return SourceText{names: names, advice: advice}
+	end 'make'
+end 'SourceText'
+
+typealias SourceTexts = Array with SourceText
+
+// linuxSources has a row for each source of names of Linux's, in their order.
+function linuxSources() returns SourceTexts
+	var texts = SourceTexts.create(0)
+	texts.push(SourceText.make("memcpy@GLIBC_2.2.5", advice: "take the `.symver` that asks for one version of it out of the C"))
+	texts.push(SourceText.make("__asan_report_load4", advice: "compile without `-fsanitize=address`"))
+	texts.push(SourceText.make("__hwasan_load4", advice: "compile without `-fsanitize=hwaddress`"))
+	texts.push(SourceText.make("__tsan_read4", advice: "compile without `-fsanitize=thread`"))
+	texts.push(SourceText.make("__msan_init", advice: "compile without `-fsanitize=memory`"))
+	texts.push(SourceText.make("__safestack_init", advice: "compile without `-fsanitize=safe-stack`"))
+	texts.push(SourceText.make("__ubsan_handle_add_overflow", advice: "compile without `-fsanitize=undefined`"))
+	texts.push(SourceText.make("__sanitizer_cov_trace_pc", advice: "compile without `-fsanitize=fuzzer` and `-fsanitize-coverage`"))
+	texts.push(SourceText.make("llvm_gcda_start_file", advice: "compile without `--coverage`"))
+	texts.push(SourceText.make("__gcov_init", advice: "compile without `--coverage` and `-fprofile-generate`"))
+	texts.push(SourceText.make("__llvm_profile_instrument_target", advice: "compile without `-fprofile-generate` and `-fprofile-instr-generate`"))
+	texts.push(SourceText.make("mcount _mcount __fentry__", advice: "compile without `-pg`"))
+	texts.push(SourceText.make("__cyg_profile_func_enter", advice: "compile without `-finstrument-functions`"))
+	texts.push(SourceText.make("__morestack", advice: "compile without `-fsplit-stack`"))
+	texts.push(SourceText.make("__longjmp_chk __obstack_printf_chk", advice: "compile with `-U_FORTIFY_SOURCE`, or name `libc.so.6` too"))
+	texts.push(SourceText.make("__pthread_register_cancel __pthread_unwind_next", advice: "compile with `-fexceptions`, or name `libpthread.so.0` too"))
+	texts.push(SourceText.make("GOMP_parallel omp_get_num_threads __kmpc_fork_call", advice: "compile without `-fopenmp`, or name the OpenMP library of its compiler too, `libgomp.so.1` for GCC and `libomp.so.5` for clang"))
+	texts.push(SourceText.make("_Znwm _ZdlPvm __cxa_throw __cxa_guard_acquire __gxx_personality_v0 __dynamic_cast _ZSt4cout _ZNSolsEi _ZNSt6vectorIiE _ZNSt3__16vectorIiE _ZTVN10__cxxabiv117__class_type_infoE _ZTISt9exception _ZTIi _ZTIPKc", advice: "C++'s runtime is not supplied: name `libstdc++.so.6` too, or `libc++.so.1` for a library that is compiled with `-stdlib=libc++`"))
+	texts.push(SourceText.make("__atomic_fetch_add_16 __atomic_load", advice: "name `libatomic.so.1` too"))
+	texts.push(SourceText.make("__cpu_model __cpu_indicator_init __aarch64_have_lse_atomics", advice: "name the compiler's `libgcc.a` too, by the path that `gcc -print-file-name=libgcc.a` says"))
+	texts.push(SourceText.make("__bid_adddd3", advice: "take `_Decimal32`, `_Decimal64` and `_Decimal128` out of the C, whose arithmetic has thread-local storage, or name a dynamic library made of it"))
+	texts.push(SourceText.make("_Unwind_Resume __gcc_personality_v0 __multf3 __extenddftf2 __addvsi3 __truncdfhf2 __emutls_get_address", advice: "name `libgcc_s.so.1` too"))
+	texts.push(SourceText.make("pthread_atfork at_quick_exit", advice: "name glibc's `libc_nonshared.a` too, by the path that `gcc -print-file-name=libc_nonshared.a` says"))
+	texts.push(SourceText.make("__start_rows __stop_rows", advice: "put something in the section whose start or end it is, which no member that is taken has, or declare the name `weak`"))
+	texts.push(SourceText.make("_end __init_array_start _GLOBAL_OFFSET_TABLE_", advice: "take its use out of the C: it is a place in the file of a whole C program, which this is not"))
+	return texts
+end 'linuxSources'
+
+// linuxMissing is what is said of a name that a member of a.a wants and nobody has, after who wants it.
+function linuxMissing(consumes missing MissingName, arch ast.TargetArch) returns String
+	let start = "0 E3914: nothing defines '{missing.name}', which the member 'one.o' of 'a.a' uses: "
+	let said = linuxRefusal(PartRefusal.missing([missing], count: 1, unread: UnreadMembers.create(0), unreadCount: 0), arch: arch)
+	return (try said.cutPrefix(start) otherwise return said).clone()
+end 'linuxMissing'
+
+function wantedInLinux(name String, isInner bool = false, listedIn Option with String = Option.none) returns MissingName
+	return MissingName.make(name.clone(), wantedBy: Option.some(ofMember("a.a")), wishes: ast.StringList.create(0), isInner: isInner, listedIn: listedIn.clone())
+end 'wantedInLinux'
+
+test 'a name that a switch or a library of a compiler for Linux makes is told of with what to leave out or to name'
+	for (at, source) in linuxSources().enumerated() 'sources'
+		for name in source.names.split(" ") 'names'
+			for arch in elfArches 'processors'
+				let words = LibraryWords.of(linuxTargetOf(arch))
+				Expect.equal(linuxMissing(wantedInLinux(name), arch: arch), expected: "for '{name}', {source.advice}")
+				Expect.isTrue(sourceOf(name, words: words).holds(table.itemAt(words.sources(), at: at as Count)), message: "'{name}' is of another source than the one in its place")
+			end 'processors'
+		end 'names'
+	end 'sources'
+	for arch in elfArches 'counted'
+		Expect.equal(LibraryWords.of(linuxTargetOf(arch)).sources().count(), expected: linuxSources().count())
+	end 'counted'
+end 'a name that a switch or a library of a compiler for Linux makes is told of with what to leave out or to name'
+
+test 'every source of names is one of some system, and no name of C++ of the library itself has one'
+	for source in NameSource.allCases 'sources'
+		Expect.isTrue(LibraryWords.windowsX64.sources().contains(source) or LibraryWords.linuxX64.sources().contains(source), message: "no system has a source of {source.patterns().joined(separator: " ")}")
+	end 'sources'
+	for name in ["_Z5totalii", "_ZN4rows5totalEii", "_ZTI4Rows", "_ZTIN4rows3RowE", "_ZTIP4Rows", "_ZTV4Rows", "total", "omplete", "end"] 'own'
+		Expect.isTrue(not sourceOf(name, words: LibraryWords.linuxX64).isSome(), message: "'{name}' is the library's own")
+	end 'own'
+end 'every source of names is one of some system, and no name of C++ of the library itself has one'
+
+test 'a name that only glibc or a library beside it has is told of with that library'
+	for (name, library) in [("error", "libc.so.6"), ("fts64_open", "libc.so.6"), ("__cxa_at_quick_exit", "libc.so.6"), ("crypt", "libcrypt.so.1"), ("ns_initparse", "libresolv.so.2")] 'names'
+		for arch in elfArches 'processors'
+			let caller = linuxArchive("a.a", file: craftedArchive([elfCaller("main", calls: [name.clone()], number: callOf(machineOf(arch))).file(machineOf(arch))]))
+			Expect.equal(linuxSaid([caller], functions: ["main"], arch: arch), expected: "0 E3914: nothing defines '{name}', which the member '0.obj' of 'a.a' uses: for '{name}', name `{library}` too, and the program then runs only where that library has the name")
+		end 'processors'
+	end 'names'
+end 'a name that only glibc or a library beside it has is told of with that library'
+
+test 'a library of the names that nobody has is said once, and a hidden name asks for a static one'
+	let listed = Option.some("libc.so.6") as Option with String
+	let said = linuxRefusal(PartRefusal.missing([wantedInLinux("error", listedIn: listed), wantedInLinux("getwd", listedIn: listed), wantedInLinux("own")], count: 3, unread: UnreadMembers.create(0), unreadCount: 0), arch: ast.TargetArch.x64)
+	Expect.equal(said, expected: "0 E3914: nothing defines 'error', 'getwd' and 'own', which the member 'one.o' of 'a.a' uses: name the library that has them; for 'error', name `libc.so.6` too, and the program then runs only where that library has the name")
+	Expect.equal(linuxMissing(wantedInLinux("error", isInner: true, listedIn: listed), arch: ast.TargetArch.x64), expected: "for 'error', name the static library that has it, or declare it without hidden visibility, which keeps every dynamic library from giving it")
+end 'a library of the names that nobody has is said once, and a hidden name asks for a static one'
+
+// LinuxCase is an archive that a compiler made, a function of it, and what is said of a type that names the two.
+type LinuxCase
+	var name as String
+	var declared as String
+	var said as String
+
+	static function make(consumes name String, consumes declared String, consumes said String) returns LinuxCase
+		return LinuxCase{name: name, declared: declared, said: said}
+	end 'make'
+
+	// ofObject is a case whose member is refused for what it is.
+	static function ofObject(name String, declared String, member String, text String) returns LinuxCase
+		return LinuxCase.make(name.clone(), declared: declared.clone(), said: "0 E3913: the member '{member}' of '{name}.a' cannot be linked: {text}")
+	end 'ofObject'
+
+	static function ofMissing(declared String, member String, name String, advice String) returns LinuxCase
+		return LinuxCase.make("missing", declared: declared.clone(), said: "0 E3914: nothing defines {name}, which the member '{member}' of 'missing.a' uses: {advice}")
+	end 'ofMissing'
+end 'LinuxCase'
+
+typealias LinuxCases = Array with LinuxCase
+
+// linuxCases are the archives of a processor that hold what no part takes.
+function linuxCases(arch ast.TargetArch) returns LinuxCases
+	var cases = LinuxCases.create(0)
+	cases.push(LinuxCase.ofObject("direct", declared: "direct_flush_gcc", member: "direct_gcc.o", text: "its section '.text' uses 'stdout' of a dynamic library as if the program itself held it: compile it with `-fPIC`{endOfDynamic}"))
+	cases.push(LinuxCase.ofObject("tls", declared: "tls_ld_gcc", member: "tls_ld_gcc.o", text: "it is an object with thread-local storage (.tbss), which is not linked so far: compile it without `thread_local`, `_Thread_local` and `__thread`{endOfDynamic}"))
+	cases.push(LinuxCase.ofObject("tls", declared: "tls_ie_clang", member: "tls_ie_clang.o", text: "it is an object with thread-local storage (tls_counter_clang), which is not linked so far: compile it without `thread_local`, `_Thread_local` and `__thread`{endOfDynamic}"))
+	cases.push(LinuxCase.ofObject("ifunc", declared: "ifunc_ask_gcc", member: "ifunc_gcc.o", text: "it is an object whose function hidden_pick is chosen when the program starts, which is not linked: compile it without the attributes `target_clones` and `ifunc`{endOfDynamic}"))
+	cases.push(LinuxCase.ofObject("trampoline", declared: "trampoline_sort_gcc", member: "trampoline_gcc.o", text: "it is an object that asks for a stack that runs code, as a nested function whose address is taken does, and no stack of a worker runs any: take the address of no nested function{endOfDynamic}"))
+	cases.push(LinuxCase.ofObject("lto_gcc", declared: "lto_add_gcc", member: "lto_gcc.o", text: "it is an object that GCC compiled for link-time optimisation: compile it without `-flto`"))
+	cases.push(LinuxCase.ofObject("lto_llvm", declared: "lto_add_clang", member: "lto_clang.o", text: "it is LLVM bitcode, an object for link-time optimisation: compile it without `-flto`"))
+	cases.push(LinuxCase.ofObject("refused", declared: "refused_init", member: "refused_init_gcc.o", text: "it is an object with a piece of C's own start or end in .init, which no other completes: give the function the attribute `constructor` or `destructor` in place of the section{endOfDynamic}"))
+	cases.push(LinuxCase.ofObject("refused", declared: "refused_writable", member: "refused_writable_code_gcc.o", text: "it is an object whose code in .wtext may be written to: make the section read-only{endOfDynamic}"))
+	cases.push(LinuxCase.ofObject("refused", declared: "refused_frame_code", member: "refused_unbound_frame_gcc.o", text: "it is an object whose unwind entry at byte 24 of .eh_frame is for no code of its own: compile it again, and leave its sections as the compiler wrote them{endOfDynamic}"))
+	cases.push(LinuxCase.ofMissing("missing_nobody_gcc", member: "missing_nobody_gcc.o", name: "'nobody_has_this_gcc'", advice: "name the library that has it"))
+	cases.push(LinuxCase.ofMissing("missing_hidden_clang", member: "missing_hidden_clang.o", name: "'hidden_elsewhere_clang'", advice: "for 'hidden_elsewhere_clang', name the static library that has it, or declare it without hidden visibility, which keeps every dynamic library from giving it"))
+	cases.push(LinuxCase.ofMissing("missing_image_gcc", member: "missing_image_gcc.o", name: "'__init_array_start' and '_end'", advice: "for '__init_array_start', take its use out of the C: it is a place in the file of a whole C program, which this is not"))
+	cases.push(LinuxCase.ofMissing("missing_libraries_gcc", member: "missing_libraries_gcc.o", name: "'_Unwind_Backtrace', 'at_quick_exit' and '_Znwm'", advice: "for '_Unwind_Backtrace', name `libgcc_s.so.1` too; for 'at_quick_exit', name glibc's `libc_nonshared.a` too, by the path that `gcc -print-file-name=libc_nonshared.a` says; for '_Znwm', C++'s runtime is not supplied: name `libstdc++.so.6` too, or `libc++.so.1` for a library that is compiled with `-stdlib=libc++`"))
+	if arch == ast.TargetArch.x64 'x64'
+		cases.push(LinuxCase.ofObject("nopic", declared: "nopic_address_gcc", member: "nopic_gcc.o", text: "it is an object with a 32-bit address of .rodata in .text, which an image that moves cannot hold: compile it with `-fPIC`, in assembly give the address 64 bits{endOfDynamic}"))
+		cases.push(LinuxCase.ofObject("large", declared: "large_value_clang", member: "large_clang.o", text: "it is an object with an absolute address of strtol in the code of .ltext: compile it with `-fPIC` and without `-mcmodel=medium` and `-mcmodel=large`, in assembly take the address with `lea`{endOfDynamic}"))
+		cases.push(LinuxCase.ofObject("large_pic", declared: "large_pic_got32", member: "large_pic_got32_gcc.o", text: "it is an object of the medium or large code model, whose reference to large_pic_target in .text is not linked: compile it without `-mcmodel=medium` and `-mcmodel=large`{endOfDynamic}"))
+		cases.push(LinuxCase.ofObject("refused", declared: "refused_pc16", member: "refused_pc16_gcc.o", text: "it is an object with a relocation of type 13 in .data, which is not known: compile it with GCC or clang and their default switches{endOfDynamic}"))
+		cases.push(LinuxCase.ofMissing("missing_versioned_gcc", member: "missing_versioned_gcc.o", name: "'memcpy@GLIBC_2.2.5'", advice: "for 'memcpy@GLIBC_2.2.5', take the `.symver` that asks for one version of it out of the C"))
+		cases.push(LinuxCase.ofMissing("missing_quad_gcc", member: "missing_runtime_gcc.o", name: "'__extenddftf2', '__multf3', '__trunctfdf2', '__atomic_fetch_add_16' and '__cpu_model'", advice: "for '__extenddftf2', name `libgcc_s.so.1` too; for '__atomic_fetch_add_16', name `libatomic.so.1` too; for '__cpu_model', name the compiler's `libgcc.a` too, by the path that `gcc -print-file-name=libgcc.a` says"))
+	end 'x64' else 'arm64'
+		cases.push(LinuxCase.ofObject("nopic", declared: "nopic_address_gcc", member: "nopic_gcc.o", text: "its section '.text' uses 'stdout' of a dynamic library as if the program itself held it: compile it with `-fPIC`{endOfDynamic}"))
+		cases.push(LinuxCase.ofObject("nopic", declared: "nopic_word32", member: "nopic_word32_gcc.o", text: "it is an object with a 32-bit address of nopic_target in .data, which an image that moves cannot hold: give the address 64 bits{endOfDynamic}"))
+		cases.push(LinuxCase.ofObject("large", declared: "large_movw_signed", member: "large_movw_signed_gcc.o", text: "it is an object with an absolute address of large_target in the code of .text: compile it without `-mcmodel=large`, in assembly take the address with `adrp`{endOfDynamic}"))
+		cases.push(LinuxCase.ofObject("fpic", declared: "fpic_length_gcc", member: "fpic_gcc.o", text: "it is an object that reaches stdout in .text by the small table of addresses of `-fpic`, which is not made: compile it with `-fPIC` in place of `-fpic`{endOfDynamic}"))
+		cases.push(LinuxCase.ofObject("refused", declared: "refused_movw_prel", member: "refused_movw_prel_gcc.o", text: "it is an object with a relocation of type 287 in .text, which is not known: compile it with GCC or clang and their default switches{endOfDynamic}"))
+		cases.push(LinuxCase.ofMissing("missing_versioned_gcc", member: "missing_versioned_gcc.o", name: "'memcpy@GLIBC_2.17'", advice: "for 'memcpy@GLIBC_2.17', take the `.symver` that asks for one version of it out of the C"))
+		cases.push(LinuxCase.ofMissing("missing_quad_gcc", member: "missing_runtime_gcc.o", name: "'__extenddftf2', '__multf3', '__trunctfdf2' and '__atomic_fetch_add_16'", advice: "for '__extenddftf2', name `libgcc_s.so.1` too; for '__atomic_fetch_add_16', name `libatomic.so.1` too"))
+	end 'arm64'
+	return cases
+end 'linuxCases'
+
+test 'what a compiler for Linux makes and no part takes is told of with its switch'
+	for arch in elfArches 'processors'
+		for held in linuxCases(arch) 'cases'
+			Expect.equal(linuxSaid([linuxFixture(held.name, arch: arch)], functions: [held.declared.clone()], arch: arch), expected: held.said)
+		end 'cases'
+		Expect.equal(linuxSaid([linuxFixture("glue", arch: arch), linuxFixture("legacy", arch: arch)], functions: ["glue_sort_gcc"], arch: arch), expected: "laid")
+	end 'processors'
+end 'what a compiler for Linux makes and no part takes is told of with its switch'
+
+test 'a file that is no static library for Linux is told of with what to name'
+	let text = "/* GNU ld script */\nGROUP ( /usr/lib/one.a /usr/lib/two.a )\n".toByteArray()
+	for arch in elfArches 'processors'
+		let files = [linuxArchive("libone.a", file: text.clone()), linuxArchive("libm.a", file: text.clone()), linuxArchive("one.o.a", file: "one".toByteArray()), linuxArchive("thin.a", file: staticFixture("thin.a")), linuxArchive("libc.a", file: craftedArchive([elfDefiner(["__libc_start_main"]).file(machineOf(arch))]))] as NamedArchives
+		let whose = "the C library is the system's own, and a compiler's is never started here"
+		Expect.equal(linuxSaid(files, functions: ["main"], arch: arch), expected: ["0 E3912: 'libone.a' cannot be linked: it is a linker script, which holds no members but names other libraries: name the archives that it lists in its place", "1 E3912: 'libm.a' cannot be linked: it is a linker script, which holds no members but names other libraries: take 'libm.a' out of the type's libraries: {whose}", "2 E3912: 'one.o.a' cannot be linked: it is not an archive: name a static library, as `ar rcs` or `llvm-ar rcs` makes one, or, for a dynamic library, the '.so' itself", "3 E3912: 'thin.a' cannot be linked: it is a thin archive, which holds no members but names their files: make it with `ar rcs`, without `T` and `--thin`", "4 E3912: 'libc.a' cannot be linked: it is a whole C library: take 'libc.a' out of the type's libraries: {whose}"].joined(separator: "\n"))
+	end 'processors'
+end 'a file that is no static library for Linux is told of with what to name'
+
+test 'a member of a library of the C library of a compiler is not to be made another way'
+	let refusal = PartRefusal.archive("lib/libm-2.39.a", why: ObjectRefusal.member("s_sin.o", why: MemberRefusal.threadLocal("errno")))
+	let finding = refusalFinding(refusal, archives: ["lib/libm-2.39.a"], platform: ast.Target.linuxX64())
+	Expect.equal(finding.message, expected: "the member 's_sin.o' of 'lib/libm-2.39.a' cannot be linked: it is an object with thread-local storage (errno), which is not linked: take 'lib/libm-2.39.a' out of the type's libraries: the C library is the system's own, and a compiler's is never started here")
+	Expect.isTrue(not isCompilerRuntime("lib/libutil.a", words: LibraryWords.linuxX64), message: "a program may have a libutil.a of its own")
+end 'a member of a library of the C library of a compiler is not to be made another way'
+
+test 'an object for another system or processor says which it is for'
+	for (arch, other) in [(ast.TargetArch.x64, ast.TargetArch.arm64), (ast.TargetArch.arm64, ast.TargetArch.x64)] 'processors'
+		let name = ast.archName(arch)
+		let elsewhere = linuxSaid([linuxFixture("lto_gcc", arch: arch), linuxFixture("glue", arch: other)], functions: ["glue_sort_gcc"], arch: arch)
+		Expect.contains(elsewhere, needle: "of 'glue.a' cannot be linked: it is an object for {ast.archName(other)}: compile it for {name}")
+		let windows = linuxSaid([linuxArchive("glue_md.a", file: staticFixture("glue_md.lib"))], functions: ["glue_sort"], arch: arch)
+		Expect.contains(windows, needle: "it is an object for x64 Windows: a static library for {name}-linux holds ELF objects for Linux alone")
+	end 'processors'
+	Expect.contains(saidOf([linuxFixture("glue", arch: ast.TargetArch.x64)], functions: ["glue_sort_gcc"]), needle: "it is an ELF object: a static library for x64-windows holds COFF objects alone")
+end 'an object for another system or processor says which it is for'
+
+test 'a support archive that is damaged is told of as no file of the program'
+	let said = linuxFindings([linuxFixture("glue", arch: ast.TargetArch.x64)], functions: ["glue_sort_gcc"], arch: ast.TargetArch.x64, support: linuxArchive("support.a", file: "none".toByteArray()))
+	Expect.equal(said, expected: "0 E3912: 'support.a' is not used: it is not an archive; it is a file of the compiler's own: install Maxon again")
+end 'a support archive that is damaged is told of as no file of the program'

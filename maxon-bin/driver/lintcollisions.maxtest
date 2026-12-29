@@ -1,0 +1,112 @@
+// A lint of a program with files of tests that has it checked a second time, of the whole of it, says in its metrics which
+// declaration of those files did that, where it stands and why, or which error of a target that the tests alone raise.
+
+let collisionsMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let collisionsBox = "export type Box\n\texport var n as Count\n\n\texport static function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\nend 'Box'\n"
+
+let collisionsBoxTest = "test 'one'\n\tif Box.create().n != 1 then panic(\"one\")\nend 'one'\n"
+
+// CollisionRows are the rows of a lint's metrics that say what its second check was made for, with the paths below the
+// program's root written from it.
+type CollisionRows
+	var testless as String
+	var collisions as ast.StringList
+
+	static function of(metrics FilePath, root String) returns CollisionRows
+		let testless = metricsRest(metrics, prefix: "{metricsTestlessRow}{metricsColumnSeparator}")
+		if testless.count() != 1 then panic("the metrics hold {testless.count()} rows of the check without files of tests")
+		var collisions = ast.StringList.create(0)
+		for row in metricsRest(metrics, prefix: "{metricsTestlessCollisionRow}{metricsColumnSeparator}") 'rows'
+			collisions.push(row.split("{root}/").joined(separator: ""))
+		end 'rows'
+		return CollisionRows{testless: testless.get(0).clone(), collisions: collisions}
+	end 'of'
+end 'CollisionRows'
+
+// lintedCollisions lints the program whose files are files, each a path below its root and its text, with its files of tests.
+function lintedCollisions(of String, files LaterFiles) returns CollisionRows
+	var made = TestDirectory.make("lint-collisions", of: of)
+	let root = madeIn(made.path, name: "program")
+	for file in files 'files'
+		var dir = root.clone()
+		var parts = file.module.split("/")
+		let name = try parts.pop() otherwise panic("a file with no name")
+		for part in parts 'parts'
+			dir = madeIn(dir, name: part)
+		end 'parts'
+		writeTestFile(FilePath.joinedSpelling(dir, name: name), text: file.text)
+	end 'files'
+	let metrics = FilePath.joinedSpelling(made.path, name: "metrics.tsv")
+	var options = made.process.options(checkoutHome())
+	options.checkedTier = diag.CodeTier.lint
+	options.metrics = metrics.clone()
+	var prog = match consumes placedProgramAt(root, options: options, readsTests: true) 'program'
+		read(found) gives found
+		refused(_) panic("the program at {root} was refused")
+	end 'program'
+	prog.checkedTier = options.checkedTier
+	prog.base.reportsAs(options)
+	_ = checkFixing(prog, libraries: noFixLibraries(), lanes: CheckLanes.everyCore, checked: FixTargets.whereVerdictsDiffer)
+	let rows = CollisionRows.of(try FilePath.from(metrics) otherwise panic("{metrics} is not a path"), root: root)
+	made.ended()
+	return rows
+end 'lintedCollisions'
+
+function requireCollisions(of String, files LaterFiles, collisions ast.StringList)
+	let rows = lintedCollisions(of, files: files)
+	if not rows.testless.startsWith("ran{metricsColumnSeparator}anywhere{metricsColumnSeparator}") then panic("{of}: the check without files of tests: {rows.testless}")
+	if not ast.sameStrings(rows.collisions, b: collisions) then panic("{of}: the causes are\n{rows.collisions.joined(separator: "\n")}\nand not\n{collisions.joined(separator: "\n")}")
+end 'requireCollisions'
+
+function collisionRow(place String, name String, words String) returns String
+	return "{place}{metricsColumnSeparator}{name}{metricsColumnSeparator}{words}"
+end 'collisionRow'
+
+function programOfBox(tests String) returns LaterFiles
+	return [LaterFile.of("main.maxon", text: collisionsMain), LaterFile.of("box/Box.maxon", text: collisionsBox), LaterFile.of("box/Box.maxtest", text: tests)]
+end 'programOfBox'
+
+test 'a lint names an extension of a file of tests that has the whole program checked again'
+	requireCollisions("extension", files: programOfBox("{collisionsBoxTest}\nextension Box\n\tfunction twice() returns Count\n\t\treturn n\n\tend 'twice'\nend 'Box'\n"), collisions: [collisionRow("box/Box.maxtest:5", name: "extension Box", words: "an extension")])
+end 'a lint names an extension of a file of tests that has the whole program checked again'
+
+test 'a lint names a declaration of a file of tests that other modules see'
+	requireCollisions("seen", files: programOfBox("{collisionsBoxTest}\nexport function spare() returns Count\n\treturn Box.create().n\nend 'spare'\n"), collisions: [collisionRow("box/Box.maxtest:5", name: "spare", words: "a declaration that other modules see")])
+end 'a lint names a declaration of a file of tests that other modules see'
+
+test 'a lint gives every reason of a declaration of a file of tests, in one order'
+	requireCollisions("both", files: programOfBox("{collisionsBoxTest}\nexport extension Box\n\texport function twice() returns Count\n\t\treturn n\n\tend 'twice'\nend 'Box'\n"), collisions: [collisionRow("box/Box.maxtest:5", name: "extension Box", words: "an extension"), collisionRow("box/Box.maxtest:5", name: "extension Box", words: "a declaration that other modules see")])
+end 'a lint gives every reason of a declaration of a file of tests, in one order'
+
+test 'a lint names a nested name of a file of tests whose owner another module declares, and where'
+	let holder = "export type Holder\n\texport var n as Count\n\n\texport static function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\nend 'Holder'\n"
+	let held = "type Holder\n\ttypealias Inner = int(0 to 9)\n\n\tvar n as Inner\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\nend 'Holder'\n"
+	var files = programOfBox("{collisionsBoxTest}\n{held}")
+	files.push(LaterFile.of("wide/Wide.maxon", text: holder))
+	requireCollisions("nested", files: files, collisions: [collisionRow("box/Box.maxtest:6", name: "Holder.Inner", words: "a nested name whose owner's name Holder is also declared in wide/Wide.maxon:1")])
+end 'a lint names a nested name of a file of tests whose owner another module declares, and where'
+
+test 'a lint names the error of a target that files of tests alone raise'
+	let spawns = "service Echo has stopPolicy Drain\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\ntest 'one'\n\tlet echo = spawn Echo.create()\n\techo.stop()\nend 'one'\n"
+	let lacking = "errors of a target raised by tests alone: "
+	let entry = " lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation"
+	requireCollisions("target", files: [LaterFile.of("main.maxon", text: collisionsMain), LaterFile.of("main.maxtest", text: spawns)], collisions: [collisionRow("main.maxtest:1", name: "E3104", words: "{lacking}a service{entry}"), collisionRow("main.maxtest:14", name: "E3104", words: "{lacking}'spawn'{entry}"), collisionRow("main.maxtest:15", name: "E3104", words: "{lacking}'echo.stop' lowers to the runtime entry 'rt.service.shutdown', which has no wasm32-wasi implementation")])
+end 'a lint names the error of a target that files of tests alone raise'
+
+test 'a lint of a program whose files of tests declare nothing that others may see names no cause'
+	let rows = lintedCollisions("quiet", files: programOfBox("{collisionsBoxTest}\nfunction spare() returns Count\n\treturn Box.create().n\nend 'spare'\n\ntest 'two'\n\tif spare() != 1 then panic(\"two\")\nend 'two'\n"))
+	if not rows.collisions.isEmpty() then panic("causes are named: {rows.collisions.joined(separator: "\n")}")
+	if rows.testless.startsWith("ran{metricsColumnSeparator}anywhere") then panic("the whole program is checked again: {rows.testless}")
+end 'a lint of a program whose files of tests declare nothing that others may see names no cause'
+
+test 'a lint names no more causes than its bound, the first in the order of their places'
+	var tests = ast.StringList.create(0)
+	tests.push(collisionsBoxTest.clone())
+	var expected = ast.StringList.create(0)
+	for i in 0 upto testsCollisionsNamed + 2 'declarations'
+		tests.push("export function spare{i}() returns Count\n\treturn 1\nend 'spare{i}'\n")
+		if i < testsCollisionsNamed then expected.push(collisionRow("box/Box.maxtest:{4 * i + 5}", name: "spare{i}", words: "a declaration that other modules see"))
+	end 'declarations'
+	requireCollisions("bound", files: programOfBox(tests.joined(separator: "\n")), collisions: expected)
+end 'a lint names no more causes than its bound, the first in the order of their places'

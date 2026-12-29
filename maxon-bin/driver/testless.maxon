@@ -2,18 +2,49 @@
 // build reads the program, to find. Each stage of the first notes in its module what it met of files of tests where it judged what
 // a build reads (ast.TestsMet), so that the second runs only where it may differ, and only for the modules it may differ in.
 
-// MetTests is what a compile met of files of tests: a declaration of one that may change what any module means (anywhere), and
-// the modules, by path, that met something.
+// testsCollisionsNamed is how many causes of a check of the whole program the metrics name.
+let testsCollisionsNamed = 8 as Count
+
+// TestsCause is one thing that has the check without files of tests made of the whole program, as the metrics name it: a
+// declaration of a file of tests, or an error that the tests alone raise, at its line of its file, and why in words. rank
+// orders the causes of one line.
+type TestsCause
+	var place as ast.ErrorLocation
+	var rank as Count
+	var name as String
+	var words as String
+
+	static function make(consumes place ast.ErrorLocation, rank Count, consumes name String, consumes words String) returns TestsCause
+		return TestsCause{place: place, rank: rank, name: name, words: words}
+	end 'make'
+
+	function ordering(other TestsCause) returns Ordering
+		let byFile = place.file.compare(other.place.file)
+		if byFile != Ordering.equalTo then return byFile
+		let byRank = table.countOrderAfter(table.countOrder(place.line, b: other.place.line), a: rank, b: other.rank)
+		if byRank != Ordering.equalTo then return byRank
+		return words.compare(other.words)
+	end 'ordering'
+end 'TestsCause'
+
+typealias TestsCauses = Array with TestsCause
+
+// refusedByTestsRank places an error of a target after the reasons of a declaration (ast.TestsCollision.rank).
+let refusedByTestsRank = 3 as Count
+
+// MetTests is what a compile met of files of tests: something that may change what any module means (anywhere), with its causes
+// where the metrics are asked for, and the modules, by path, that met something.
 type MetTests
 	var anywhere as bool
 	var modules as ast.StringList
+	var causes as TestsCauses
 
 	static function none() returns MetTests
-		return MetTests{anywhere: false, modules: ast.StringList.create(0)}
+		return MetTests{anywhere: false, modules: ast.StringList.create(0), causes: TestsCauses.create(0)}
 	end 'none'
 
-	// of is what the modules of p met whose stages the compile ran.
-	static function of(p ast.Project) returns MetTests
+	// of is what the modules of p met whose stages the compile ran. metrics is the compile's metrics file (Options.metrics).
+	static function of(p ast.Project, metrics String) returns MetTests
 		var met = MetTests.none()
 		for m in 0 upto p.moduleCount() 'modules'
 			match p.moduleAt(m).testsMet 'met'
@@ -21,17 +52,88 @@ type MetTests
 				here then addOnce(met.modules, word: p.moduleAt(m).path)
 				anywhere then met.anywhere = true
 			end 'met'
+			if metrics == "" then continue 'modules'
+			for collision in p.moduleAt(m).testsCollisions 'collisions'
+				met.causes.push(causeOf(p, m: m, collision: collision))
+			end 'collisions'
 		end 'modules'
 		return met
 	end 'of'
+
+	// noteRefusedByTests is anywhere for errs, which refuse a target at calls that files of tests alone make.
+	function noteRefusedByTests(mutates self, errs diag.ErrorList, metrics String)
+		anywhere = true
+		if metrics == "" then return
+		for e in errs 'errors'
+			if e.cause != diag.ErrorCause.targetLacksEntry then continue 'errors'
+			let message = (try e.message.lines().get(0) otherwise panic("testless: an error with no message")).clone()
+			causes.push(TestsCause.make(ast.ErrorLocation.make(e.file.clone(), line: e.line, col: e.col), rank: refusedByTestsRank, name: e.code.clone(), words: "errors of a target raised by tests alone: {message}"))
+		end 'errors'
+	end 'noteRefusedByTests'
 
 	function merge(mutates self, other MetTests)
 		anywhere = anywhere or other.anywhere
 		for path in other.modules 'modules'
 			addOnce(modules, word: path)
 		end 'modules'
+		causes.append(other.causes.clone())
 	end 'merge'
+
+	// causeRows are the rows of the metrics that name the first causes, in the order of their places, each once.
+	function causeRows() returns ast.StringList
+		var ordered = causes.clone()
+		ordered.sortBy(function(a TestsCause, b TestsCause) gives a.ordering(b))
+		var rows = ast.StringList.create(0)
+		for cause in ordered 'causes'
+			if rows.count() == testsCollisionsNamed then break 'causes'
+			let row = metricsRow(metricsTestlessCollisionRow, columns: [placeWords(cause.place), cause.name.clone(), cause.words.clone()])
+			if not rows.contains(row) then rows.push(row)
+		end 'causes'
+		return rows
+	end 'causeRows'
 end 'MetTests'
+
+// causeOf is the cause that collision, of module m, is.
+function causeOf(p ast.Project, m Count, collision ast.TestsCollision) returns TestsCause
+	let d = p.moduleAt(m).declAt(collision.declared() as Count)
+	let name = match d 'declaration'
+		extensionDecl(xd) gives "extension {ast.extensionOwnerName(p.moduleAt(m).tree, xd: xd)}"
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl or
+		funcDecl or
+		constDecl or
+		aliasDecl gives d.name()
+	end 'declaration'
+	let words = match collision 'why'
+		declaresExtension(_) gives "an extension"
+		seenByOthers(_) gives "a declaration that other modules see"
+		hidesNested(_, otherOwner) gives nestedWords(p, name: d.name(), otherOwner: otherOwner)
+	end 'why'
+	let place = ast.locateModuleOffset(p.moduleAt(m), offset: d.offset(p.moduleAt(m).tree))
+	return TestsCause.make(place, rank: collision.rank(), name: name, words: words)
+end 'causeOf'
+
+// nestedWords says of name, a member's that hides another's, where else its owner's name is declared: in otherOwner, or by the
+// built-ins (diag.stdlibID). A library module that the compile did not parse gives its path alone.
+function nestedWords(p ast.Project, name String, otherOwner diag.ModuleID) returns String
+	let owner = match consumes ast.nestedAliasOwner(name) 'owner'
+		some(found) gives found
+		none panic("testless: '{name}' is no member's name")
+	end 'owner'
+	let words = "a nested name whose owner's name {owner} is also declared"
+	if otherOwner == diag.stdlibID then return "{words} by the built-ins"
+	let other = p.moduleAt(ast.modIndex(otherOwner))
+	match consumes ast.declarationNamed(p, module: otherOwner, name: owner) 'declared'
+		some(ref) then return "{words} in {placeWords(ast.locateModuleOffset(other, offset: ast.moduleDecl(p, ref: ref).offset(other.tree)))}"
+		none then return "{words} in {other.path}"
+	end 'declared'
+end 'nestedWords'
+
+function placeWords(at ast.ErrorLocation) returns String
+	return "{at.file}:{at.line}"
+end 'placeWords'
 
 // TestlessScope is what the check without files of tests is made for, after the check with them.
 union TestlessScope

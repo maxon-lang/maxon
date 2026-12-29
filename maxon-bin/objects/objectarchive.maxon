@@ -25,6 +25,9 @@ type Definer
 	end 'make'
 end 'Definer'
 
+// What calls `main` in the C libraries of Linux, and is in no other library.
+let cStartRoutine = "__libc_start_main"
+
 export type ObjectArchive
 	var file as ByteArray
 	var platform as ast.Target
@@ -90,7 +93,7 @@ end 'ObjectArchive'
 export function readObjectArchive(consumes file ByteArray, platform ast.Target) returns ObjectArchive throws ObjectRefusal
 	let whole = target.wholeFile(file)
 	if startsAt(file, span: whole, at: 0, prefix: thinArchiveMagic) then throw ObjectRefusal.thinArchive
-	if not isArchive(file, image: whole) then throw ObjectRefusal.notAnArchive
+	if not isArchive(file, image: whole) then throw ObjectRefusal.linkerScript if isLinkerScript(file) else ObjectRefusal.notAnArchive
 	var budget = NameBudget.forObjects(file.count())
 	let members = try archiveMembersOf(file, image: whole, budget: budget) otherwise (fault) 'damaged'
 		throw ObjectRefusal.damaged(fault)
@@ -130,6 +133,7 @@ export function readObjectArchive(consumes file ByteArray, platform ast.Target) 
 			definers.insert(defined.name.clone(), value: Definer.make(i, rank: defined.rank))
 		end 'defines'
 	end 'members'
+	if definers.has(cStartRoutine) then throw ObjectRefusal.cLibrary
 	return ObjectArchive.make(file, platform: platform, members: members, definers: definers, unread: unread)
 end 'readObjectArchive'
 

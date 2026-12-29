@@ -107,6 +107,8 @@ type Resolver
 	// standsAlone is whether the code being resolved is an expression that no function holds (resolveStandaloneExpr).
 	var standsAlone as bool
 	var met as ast.TestsMet
+	// collisions are why met is anywhere (ast.Module.testsCollisions).
+	var collisions as ast.TestsCollisions
 	// closureDepth is how many bodies of closures enclose the code being resolved, each of which captures the
 	// names it uses from the one around it.
 	export var closureDepth as Count
@@ -129,7 +131,7 @@ type Resolver
 	export var declMembers as ast.DeclMembersByDecl
 
 	static function make(p ast.Project, modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, compilerWritten: false, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new(), foreignCalls: false}
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, compilerWritten: false, inTests: false, testNames: BoolStrMap.new(), siblings: BoolStrMap.new(), isCallee: false, standsAlone: false, met: ast.TestsMet.nothing, collisions: ast.TestsCollisions.create(0), closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), surfaces: ast.SurfaceWalk.of(p, modID: modID), declMembers: ast.DeclMembersByDecl.new(), streamNames: BoolStrMap.new(), foreignCalls: false}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -335,14 +337,21 @@ end 'enterSiblings'
 // enterTestNames files the names that the module's files of tests declare, those of the typealiases and static lets of their
 // types among them, which a bare name may find (ast.indexFileScopeMembers). One that another module sees, an extension,
 // whose members and conformances code finds without naming it, but one of a type of its own file (extendsTypeOfItsFile), and a member
-// that hides another type's (nestsUnderOther) may change what any module means.
+// that hides another type's (nestsUnderOther) may change what any module means, which the module's record keeps the reasons of
+// (ast.TestsCollision).
 function enterTestNames(mutates r Resolver, p ast.Project)
 	let own = ast.modIndex(r.modID)
 	if not ast.holdsTests(p.moduleAt(own)) then return
-	for d in p.moduleAt(own).decls 'decls'
+	for i in 0 upto p.moduleAt(own).decls.count() 'decls'
+		let d = p.moduleAt(own).declAt(i)
 		if not ast.isInTests(p.moduleAt(own), offset: d.offset(r.tree)) then continue 'decls'
 		if extendsTypeOfItsFile(r, p: p, d: d) then continue 'decls'
-		if d.isExtension() or d.level() != ast.Visibility.unexported or nestsUnderOther(p, name: d.name()) 'shown'
+		let before = r.collisions.count()
+		let at = try i as ast.DeclOrdinal otherwise panic("resolve: more declarations than an ordinal holds")
+		if d.isExtension() then r.collisions.push(ast.TestsCollision.declaresExtension(at))
+		if d.level() != ast.Visibility.unexported then r.collisions.push(ast.TestsCollision.seenByOthers(at))
+		if nestsUnderOther(p, name: d.name()) then r.collisions.push(ast.TestsCollision.hidesNested(at, otherOwner: otherOwnerOf(p, module: r.modID, name: d.name())))
+		if r.collisions.count() > before 'shown'
 			r.met = ast.TestsMet.anywhere
 			continue 'decls'
 		end 'shown'
@@ -407,6 +416,21 @@ function nestsUnderOther(p ast.Project, name String) returns bool
 		none gives false
 	end 'owner'
 end 'nestsUnderOther'
+
+// otherOwnerOf is a module other than module that declares the owner of the member's name (nestsUnderOther), the program's
+// first, or diag.stdlibID where the built-ins alone do.
+function otherOwnerOf(p ast.Project, module diag.ModuleID, name String) returns diag.ModuleID
+	let owner = match consumes ast.nestedAliasOwner(name) 'owner'
+		some(found) gives found
+		none panic("resolve: '{name}' is no member's name")
+	end 'owner'
+	for declarers in [p.names().programDeclarers(owner).clone(), p.names().scriptlibDeclarers(owner).clone(), p.names().libraryDeclarers(owner).clone()] 'layers'
+		for other in declarers 'declarers'
+			if other != module then return other
+		end 'declarers'
+	end 'layers'
+	return diag.stdlibID
+end 'otherOwnerOf'
 
 // inProgramLayer is whether the resolver's module is one of the program's, above the library and the scriptlib packages: the
 // one layer that sees the declarations of the program's other modules and the packages' public ones bare.
@@ -2583,6 +2607,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	if p.moduleAt(modIdx).tier.isScriptlib then refuseLayerCollisions(r, p: p, layer: scriptlibLayerWord, errs: errs)
 	noteDeclaredNeeds(r, p: p)
 	ms.testsMet = r.met
+	ms.testsCollisions = exchange(r.collisions, value: ast.TestsCollisions.create(0))
 	ms.ownTree = exchange(r.tree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty()))
 	ms.resolution = exchange(r.res, value: ast.Resolution.new(modID))
 	// The resolve goes on past every error it finds, so each breaks its module alone (diag.CompileError.recovered).

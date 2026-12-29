@@ -1,40 +1,85 @@
 // What a user is told of the names that the static libraries of a foreign type lack.
 
-// NameSource is what makes C code need a name that no library of the system has: a switch of its compiler, or C++. Each is
-// known by the starts of its names and says what does without them.
+// NameSource is what makes C code need a name that no library of the system has: a switch of its compiler, a library of the
+// compiler's own, or C++. Each is known by the patterns of its names and says what does without them, or what to name.
 enum NameSource
 	vectorMath
 	runtimeChecks
 	debugRuntime
 	addressSanitizer
+	gnuAddressSanitizer
+	hardwareAddressSanitizer
+	threadSanitizer
+	memorySanitizer
+	safeStack
 	undefinedSanitizer
 	fuzzer
+	gnuFuzzer
 	coverage
+	gnuProfile
+	llvmProfile
+	timeProfile
 	instrumentedFunctions
 	hookedFunctions
+	splitStack
+	fortified
+	cancellation
 	openMp
 	llvmOpenMp
+	gnuOpenMp
 	threadSafeStatics
 	cppRuntime
+	gnuCppRuntime
+	wideAtomics
+	compilerArchive
+	decimalNumbers
+	compilerHelpers
+	unsharedLibrary
+	sectionEnds
+	imagePlaces
+	versionedName
 
-	function prefixes() returns ast.StringList
+	function patterns() returns ast.StringList
 		return match self 'source'
-			vectorMath gives ["__vdecl_", "__libm_"] as ast.StringList
-			runtimeChecks gives ["_RTC_"] as ast.StringList
-			debugRuntime gives ["_CrtDbgReport"] as ast.StringList
-			addressSanitizer gives ["__asan_"] as ast.StringList
-			undefinedSanitizer gives ["__ubsan_"] as ast.StringList
-			fuzzer gives ["__sanitizer_cov_", "__start___sancov_", "__stop___sancov_"] as ast.StringList
-			coverage gives ["llvm_gcov_", "llvm_gcda_"] as ast.StringList
-			instrumentedFunctions gives ["__cyg_profile_func_"] as ast.StringList
-			hookedFunctions gives ["_penter", "_pexit"] as ast.StringList
-			openMp gives ["_vcomp_"] as ast.StringList
-			llvmOpenMp gives ["__kmpc_"] as ast.StringList
-			threadSafeStatics gives ["_Init_thread_"] as ast.StringList
-			// `new`, `new[]`, `delete`, `delete[]`, the tables of types, and what a `throw` and its handlers call.
-			cppRuntime gives ["??2@", "??3@", "??_U@", "??_V@", "??_7type_info@@", "_CxxThrowException", "__CxxFrameHandler"] as ast.StringList
+			vectorMath gives ["__vdecl_*", "__libm_*"] as ast.StringList
+			runtimeChecks gives ["_RTC_*"] as ast.StringList
+			debugRuntime gives ["_CrtDbgReport*"] as ast.StringList
+			addressSanitizer or
+			gnuAddressSanitizer gives ["__asan_*"] as ast.StringList
+			hardwareAddressSanitizer gives ["__hwasan_*", "__start_hwasan_*", "__stop_hwasan_*"] as ast.StringList
+			threadSanitizer gives ["__tsan_*"] as ast.StringList
+			memorySanitizer gives ["__msan_*"] as ast.StringList
+			safeStack gives ["__safestack_*"] as ast.StringList
+			undefinedSanitizer gives ["__ubsan_*"] as ast.StringList
+			fuzzer or
+			gnuFuzzer gives ["__sanitizer_cov_*", "__sancov_*", "__start___sancov_*", "__stop___sancov_*"] as ast.StringList
+			coverage gives ["llvm_gcov_*", "llvm_gcda_*"] as ast.StringList
+			gnuProfile gives ["__gcov_*"] as ast.StringList
+			llvmProfile gives ["__llvm_profile_*"] as ast.StringList
+			timeProfile gives ["mcount", "_mcount", "__fentry__"] as ast.StringList
+			instrumentedFunctions gives ["__cyg_profile_func_*"] as ast.StringList
+			hookedFunctions gives ["_penter*", "_pexit*"] as ast.StringList
+			splitStack gives ["__morestack*", "__splitstack_*"] as ast.StringList
+			fortified gives ["__*_chk"] as ast.StringList
+			cancellation gives ["__pthread_register_cancel*", "__pthread_unregister_cancel*", "__pthread_unwind_next"] as ast.StringList
+			openMp gives ["_vcomp_*"] as ast.StringList
+			llvmOpenMp gives ["__kmpc_*"] as ast.StringList
+			gnuOpenMp gives ["GOMP_*", "GOACC_*", "omp_*", "__kmpc_*"] as ast.StringList
+			threadSafeStatics gives ["_Init_thread_*"] as ast.StringList
+			// `new`, `new[]`, `delete`, `delete[]`, the tables of types, what a `throw` and its handlers call, and the scope of C++'s
+			// standard library.
+			cppRuntime gives ["??2@*", "??3@*", "??_U@*", "??_V@*", "??_7type_info@@*", "_CxxThrowException*", "__CxxFrameHandler*", "?*@std@@*"] as ast.StringList
+			gnuCppRuntime gives gnuCppPatterns()
+			wideAtomics gives ["__atomic_*"] as ast.StringList
+			compilerArchive gives ["__cpu_model", "__cpu_features2", "__cpu_indicator_init", "__aarch64_*"] as ast.StringList
+			decimalNumbers gives ["__bid_*", "__bid32_*", "__bid64_*", "__bid128_*", "__dfp_*"] as ast.StringList
+			compilerHelpers gives helperPatterns.clone()
+			unsharedLibrary gives ["at_quick_exit", "pthread_atfork"] as ast.StringList
+			sectionEnds gives ["__start_*", "__stop_*"] as ast.StringList
+			imagePlaces gives ["_end", "etext", "_etext", "edata", "_edata", "__bss_start", "_DYNAMIC", "_GLOBAL_OFFSET_TABLE_", "__ehdr_start", "__executable_start", "__preinit_array_*", "__init_array_*", "__fini_array_*"] as ast.StringList
+			versionedName gives ["*@*"] as ast.StringList
 		end 'source'
-	end 'prefixes'
+	end 'patterns'
 
 	function advice() returns String
 		return match self 'source'
@@ -42,47 +87,96 @@ enum NameSource
 			runtimeChecks gives "compile without `/RTC1`, `/RTCs` and `/RTCc`"
 			debugRuntime gives "compile without `/MDd`, `/MTd` and `/D_DEBUG`"
 			addressSanitizer gives "compile without `/fsanitize=address`"
+			gnuAddressSanitizer gives "compile without `-fsanitize=address`"
+			hardwareAddressSanitizer gives "compile without `-fsanitize=hwaddress`"
+			threadSanitizer gives "compile without `-fsanitize=thread`"
+			memorySanitizer gives "compile without `-fsanitize=memory`"
+			safeStack gives "compile without `-fsanitize=safe-stack`"
 			undefinedSanitizer gives "compile without `-fsanitize=undefined`"
 			fuzzer gives "compile without `/fsanitize=fuzzer`"
+			gnuFuzzer gives "compile without `-fsanitize=fuzzer` and `-fsanitize-coverage`"
 			coverage gives "compile without `--coverage`"
+			gnuProfile gives "compile without `--coverage` and `-fprofile-generate`"
+			llvmProfile gives "compile without `-fprofile-generate` and `-fprofile-instr-generate`"
+			timeProfile gives "compile without `-pg`"
 			instrumentedFunctions gives "compile without `-finstrument-functions`"
 			hookedFunctions gives "compile without `/Gh` and `/GH`"
+			splitStack gives "compile without `-fsplit-stack`"
+			fortified gives "compile with `-U_FORTIFY_SOURCE`, or name `libc.so.6` too"
+			cancellation gives "compile with `-fexceptions`, or name `libpthread.so.0` too"
 			openMp gives "compile without `/openmp`, or name `vcomp140.dll` too"
 			llvmOpenMp gives "compile without `/openmp`"
+			gnuOpenMp gives "compile without `-fopenmp`, or name the OpenMP library of its compiler too, `libgomp.so.1` for GCC and `libomp.so.5` for clang"
 			threadSafeStatics gives "compile with `/Zc:threadSafeInit-`"
 			cppRuntime gives "C++'s runtime is not supplied: keep the library to C, or name a dynamic library made of it"
+			gnuCppRuntime gives "C++'s runtime is not supplied: name `libstdc++.so.6` too, or `libc++.so.1` for a library that is compiled with `-stdlib=libc++`"
+			wideAtomics gives "name `libatomic.so.1` too"
+			compilerArchive gives "name the compiler's `libgcc.a` too, by the path that `gcc -print-file-name=libgcc.a` says"
+			decimalNumbers gives "take `_Decimal32`, `_Decimal64` and `_Decimal128` out of the C, whose arithmetic has thread-local storage, or name a dynamic library made of it"
+			compilerHelpers gives "name `libgcc_s.so.1` too"
+			unsharedLibrary gives "name glibc's `libc_nonshared.a` too, by the path that `gcc -print-file-name=libc_nonshared.a` says"
+			sectionEnds gives "put something in the section whose start or end it is, which no member that is taken has, or declare the name `weak`"
+			imagePlaces gives "take its use out of the C: it is a place in the file of a whole C program, which this is not"
+			versionedName gives "take the `.symver` that asks for one version of it out of the C"
 		end 'source'
 	end 'advice'
 end 'NameSource'
 
-// What every name of C++'s standard library holds, which its prefix does not tell.
-let cppStandardScope = "@std@@"
+typealias NameSources = Array with NameSource
+
+// What the C compilers of Linux call of their shared library: the unwinder, whole numbers that trap or are of 128 bits, and numbers
+// with a point that no register of the processor holds.
+let helperPatterns = ["_Unwind_*", "__gcc_personality_*", "__register_frame*", "__deregister_frame*", "__emutls_*", "__absv*", "__addv*", "__subv*", "__mulv*", "__negv*", "__multi3", "__ashlti3", "__ashrti3", "__lshrti3", "__*si2", "__*di2", "__*ti2", "__*tf2", "__*tf3", "__*tc3", "__trunctf*", "__fixtf*", "__fixunstf*", "__float*tf", "__*hf2", "__*hc3", "__extendhf*", "__fixhf*", "__fixunshf*", "__float*hf", "__*bf2", "__extendbf*", "__float*bf", "__*bitint*", "__arm_*"] as ast.StringList
+
+// The types of C++ that the ABI writes with one letter.
+let fundamentalCppTypes = "vwbcahstijlmxynofdegz"
+
+// gnuCppPatterns are the names of C++'s runtime as GCC and clang write them: `new` and `delete`, what a `throw`, its handlers, a
+// cast and a local `static` call, the scopes of the runtime, and what tells of the types of the language itself.
+function gnuCppPatterns() returns ast.StringList
+	var patterns = ["_Znw*", "_Zna*", "_ZdlPv*", "_ZdaPv*", "__cxa_allocate_*", "__cxa_bad_*", "__cxa_begin_catch", "__cxa_call_*", "__cxa_current_*", "__cxa_deleted_virtual", "__cxa_demangle", "__cxa_end_*", "__cxa_free_*", "__cxa_get_*", "__cxa_guard_*", "__cxa_init_*", "__cxa_pure_virtual", "__cxa_rethrow*", "__cxa_thread_atexit", "__cxa_throw*", "__cxa_vec_*", "__gxx_*", "__dynamic_cast", "_ZS*", "_ZNS*", "_ZNKS*", "_ZNOS*", "_ZNKRS*", "_ZTVS*", "_ZTIS*", "_ZTSS*", "_ZTTS*", "_ZTVNS*", "_ZTINS*", "_ZTSNS*", "_ZTTNS*", "_ZGVNS*", "_ZGTtNS*", "_ZGTtNKS*", "_ZN9__gnu_cxx*", "_ZNK9__gnu_cxx*", "_ZTVN9__gnu_cxx*", "_ZTIN9__gnu_cxx*", "_ZN11__gnu_debug*", "_ZNK11__gnu_debug*", "_ZN10__cxxabiv1*", "_ZNK10__cxxabiv1*", "_ZTVN10__cxxabiv1*", "_ZTIN10__cxxabiv1*", "_ZTID*"] as ast.StringList
+	for at in 0 upto fundamentalCppTypes.byteLength() 'types'
+		let letter = fundamentalCppTypes.sliceBytes(at, endPos: table.successor(at))
+		for start in ["_ZTI", "_ZTIP", "_ZTIPK"] 'starts'
+			patterns.push("{start}{letter}")
+		end 'starts'
+	end 'types'
+	return patterns
+end 'gnuCppPatterns'
+
+function matchesAny(name String, patterns ast.StringList) returns bool
+	for pattern in patterns 'patterns'
+		if table.matchesPattern(name, pattern: pattern) then return true
+	end 'patterns'
+	return false
+end 'matchesAny'
 
 // sourceOf is what makes code need name, none for a name of the library's own.
-function sourceOf(name String) returns Option with NameSource
-	if name.startsWith("?") and name.contains(cppStandardScope) then return Option.some(NameSource.cppRuntime)
-	for source in NameSource.allCases 'sources'
-		for prefix in source.prefixes() 'prefixes'
-			if name.startsWith(prefix) then return Option.some(source)
-		end 'prefixes'
+function sourceOf(name String, words LibraryWords) returns Option with NameSource
+	for source in words.sources() 'sources'
+		if matchesAny(name, patterns: source.patterns()) then return Option.some(source)
 	end 'sources'
 	return Option.none
 end 'sourceOf'
 
-// The libraries of a compiler's C runtime, by their names. Their start never runs in a part of an image, so a program that
-// names one breaks where the C uses what that start sets up.
-let compilerRuntimes = ["msvcrt", "msvcrtd", "libcmt", "libcmtd", "ucrt", "ucrtd", "libucrt", "libucrtd", "vcruntime", "vcruntimed", "libvcruntime", "libvcruntimed"] as ast.StringList
-
-let staticLibraryEnd = ".lib"
-
 // The words of a COFF object that ask a linker for a library start with this, behind a slash or a dash.
 let defaultLibraryOption = "defaultlib:"
 
-function isCompilerRuntime(library String) returns bool
-	var name = ast.lastComponent(library).toLower()
-	if name.endsWith(staticLibraryEnd) then name = name.sliceBytes(0, endPos: try name.byteLength() - staticLibraryEnd.byteLength() otherwise panic("objects: a name shorter than its own end")).clone()
-	return compilerRuntimes.contains(name)
+// isCompilerRuntime is whether a library is one of a compiler's for the runtime of C, by its name.
+function isCompilerRuntime(library String, words LibraryWords) returns bool
+	let name = ast.lastComponent(library).toLower()
+	let bare = try name.cutSuffix(words.libraryEnd()) otherwise name
+	return matchesAny(bare, patterns: words.cRuntimePatterns())
 end 'isCompilerRuntime'
+
+// runtimeFix is what to do about a library of a compiler's for the runtime of C, none for any other.
+function runtimeFix(library String, words LibraryWords) returns Option with String
+	return Option.some(takenOut(library, words: words)) if isCompilerRuntime(library, words: words) else Option.none
+end 'runtimeFix'
+
+function takenOut(library String, words LibraryWords) returns String
+	return "take '{shownPath(library)}' out of the type's libraries: {words.cRuntime()}, and a compiler's is never started here"
+end 'takenOut'
 
 // askedLibrary is the library that a word of a member's directives asks for, none for one that asks for no library.
 function askedLibrary(wish String) returns Option with String
@@ -93,49 +187,71 @@ function askedLibrary(wish String) returns Option with String
 	return Option.some(option.sliceBytes(defaultLibraryOption.byteLength(), endPos: option.byteLength()).clone())
 end 'askedLibrary'
 
-function asksForCompilerRuntime(wish String) returns bool
+function asksForCompilerRuntime(wish String, words LibraryWords) returns bool
 	return match consumes askedLibrary(wish) 'asked'
-		some(library) gives isCompilerRuntime(library)
+		some(library) gives isCompilerRuntime(library, words: words)
 		none gives false
 	end 'asked'
 end 'asksForCompilerRuntime'
 
-// compilerArchiveWanting is the library of a compiler's C runtime whose member wants the name, none for any other.
-function compilerArchiveWanting(missing MissingName) returns Option with String
+// wantingRuntimeFix is what to do about the library whose member wants the name, where that is a compiler's for the runtime of C.
+function wantingRuntimeFix(missing MissingName, words LibraryWords) returns Option with String
 	return match missing.wantedBy 'by'
-		some(place) gives Option.some(place.archive.clone()) if isCompilerRuntime(place.archive) else Option.none
+		some(place) gives runtimeFix(place.archive, words: words)
 		none gives Option.none
 	end 'by'
-end 'compilerArchiveWanting'
+end 'wantingRuntimeFix'
 
 // Remedies are what a finding of missing names says to do.
 type Remedies
+	var words as LibraryWords
 	var texts as ast.StringList
 	// unexplained is whether some name is left that only another library can give.
 	var unexplained as bool
 	var sourcesSaid as NameSources
+	// librariesSaid are those of the system's own that were said to be the ones to name.
+	var librariesSaid as ast.StringList
 	var runtimeAsked as bool
 
-	static function new() returns Self
-		return Self{texts: ast.StringList.create(0), unexplained: false, sourcesSaid: NameSources.create(0), runtimeAsked: false}
-	end 'new'
+	static function make(words LibraryWords) returns Self
+		return Self{words: words, texts: ast.StringList.create(0), unexplained: false, sourcesSaid: NameSources.create(0), librariesSaid: ast.StringList.create(0), runtimeAsked: false}
+	end 'make'
 
 	function note(mutates self, missing MissingName, defined ast.StringList)
 		for wish in missing.wishes 'wishes'
-			runtimeAsked = runtimeAsked or asksForCompilerRuntime(wish)
+			runtimeAsked = runtimeAsked or asksForCompilerRuntime(wish, words: words)
 		end 'wishes'
-		match consumes compilerArchiveWanting(missing) 'runtime'
-			some(archive) then texts.push("for '{shownName(missing.name)}', take '{shownPath(archive)}' out of the type's libraries: the C runtime is Windows' own, and a compiler's is never started here")
-			none then self.sayOfName(missing.name, defined: defined)
+		match consumes wantingRuntimeFix(missing, words: words) 'runtime'
+			some(fix) then texts.push("for '{shownName(missing.name)}', {fix}")
+			none then self.sayOfName(missing, defined: defined)
 		end 'runtime'
 	end 'note'
 
-	function sayOfName(mutates self, name String, defined ast.StringList)
-		match sourceOf(name) 'source'
-			some(source) then self.sayOfSource(source, name: name)
-			none then self.sayNearest(name, defined: defined)
+	function sayOfName(mutates self, missing MissingName, defined ast.StringList)
+		match sourceOf(missing.name, words: words) 'source'
+			some(source) then self.sayOfSource(source, name: missing.name)
+			none then self.sayOfOthers(missing, defined: defined)
 		end 'source'
 	end 'sayOfName'
+
+	// sayOfOthers says who has a name that only a library gives. No dynamic library gives one that is the part's alone, so none is
+	// said to be its.
+	function sayOfOthers(mutates self, missing MissingName, defined ast.StringList)
+		if missing.isInner 'inner'
+			texts.push("for '{shownName(missing.name)}', name the static library that has it, or declare it without hidden visibility, which keeps every dynamic library from giving it")
+			return
+		end 'inner'
+		match missing.listedIn 'listed'
+			some(library) then self.sayOfLibrary(library, name: missing.name)
+			none then self.sayNearest(missing.name, defined: defined)
+		end 'listed'
+	end 'sayOfOthers'
+
+	function sayOfLibrary(mutates self, library String, name String)
+		if librariesSaid.contains(library) then return
+		librariesSaid.push(library.clone())
+		texts.push("for '{shownName(name)}', name `{library}` too, and the program then runs only where that library has the name")
+	end 'sayOfLibrary'
 
 	function sayOfSource(mutates self, source NameSource, name String)
 		if sourcesSaid.contains(source) then return
@@ -154,12 +270,10 @@ type Remedies
 	end 'sayNearest'
 end 'Remedies'
 
-typealias NameSources = Array with NameSource
-
 // missingNamesText is the text of the finding of the names that nobody has, the first of count, where the static libraries
 // of the type define the names defined.
-function missingNamesText(names MissingNames, count Count, unread UnreadMembers, unreadCount Count, defined ast.StringList) returns String
-	var remedies = Remedies.new()
+function missingNamesText(names MissingNames, count Count, unread UnreadMembers, unreadCount Count, defined ast.StringList, words LibraryWords) returns String
+	var remedies = Remedies.make(words)
 	for missing in names 'names'
 		remedies.note(missing, defined: defined)
 	end 'names'
@@ -167,12 +281,12 @@ function missingNamesText(names MissingNames, count Count, unread UnreadMembers,
 	let listedNames = names.count()
 	if remedies.unexplained or count > listedNames then said.push("name the library that has {"it" if count == 1 else "them"}")
 	said.append(remedies.texts)
-	if remedies.unexplained and remedies.runtimeAsked then said.push("the C runtime is Windows' own, so name no library of a compiler's for it, as `msvcrt.lib` or `libcmt.lib`")
-	let text = "nothing defines {wantedList(names, count: count)}: {said.joined(separator: "; ")}"
+	if remedies.unexplained and remedies.runtimeAsked then said.push("{words.cRuntime()}, so name no library of a compiler's for it, as {words.cRuntimeExamples()}")
+	let text = "nothing defines {wantedList(names, count: count, words: words)}: {said.joined(separator: "; ")}"
 	if unreadCount == 0 then return text
 	var members = ast.StringList.create(0)
 	for member in unread 'members'
-		members.push("{shownPlace(member.place)} is {member.why.describe()}{memberFix(member.why)}")
+		members.push("{shownPlace(member.place)} is {member.why.describe()}{memberFix(member.why, library: member.place.archive, words: words)}")
 	end 'members'
 	return "{text}. The names of these members are not read, and may be among them: {listedText(members, more: try unreadCount - members.count() otherwise panic("objects: fewer members are counted than are listed"))}"
 end 'missingNamesText'
@@ -190,11 +304,11 @@ end 'Wanter'
 typealias Wanters = Array with Wanter
 
 // wantedList names each member once, with all the listed names that it wants.
-function wantedList(names MissingNames, count Count) returns String
+function wantedList(names MissingNames, count Count, words LibraryWords) returns String
 	var wanters = Wanters.create(0)
 	var places = table.StringMap.new() as table.StringMap with Count
 	for missing in names 'names'
-		let wanted = wantedText(missing)
+		let wanted = wantedText(missing, words: words)
 		var slot as Count
 		var wanter = wanters.count()
 		if places.find(wanted, slot: slot) 'held'
@@ -218,19 +332,19 @@ function listedText(texts ast.StringList, more Count) returns String
 	return listed if more == 0 else "{listed}; {more} more"
 end 'listedText'
 
-function wantedText(missing MissingName) returns String
+function wantedText(missing MissingName, words LibraryWords) returns String
 	return match missing.wantedBy 'by'
-		some(place) gives "{shownPlace(place)} uses{wishText(missing.wishes)}"
+		some(place) gives "{shownPlace(place)} uses{wishText(missing.wishes, words: words)}"
 		none gives "the foreign type declares"
 	end 'by'
 end 'wantedText'
 
 // wishText quotes the libraries that a member asks a linker for, which are not looked for, but those of a compiler's C
 // runtime, which are not to be named.
-function wishText(wishes ast.StringList) returns String
+function wishText(wishes ast.StringList, words LibraryWords) returns String
 	var asked = ast.StringList.create(0)
 	for wish in wishes 'wishes'
-		if askedLibrary(wish).isSome() and not asksForCompilerRuntime(wish) then asked.push(wish.clone())
+		if askedLibrary(wish).isSome() and not asksForCompilerRuntime(wish, words: words) then asked.push(wish.clone())
 	end 'wishes'
 	if asked.isEmpty() then return ""
 	return " (its library asks a linker for {table.shownText(asked.joined(separator: " "), most: mostShownListBytes)})"

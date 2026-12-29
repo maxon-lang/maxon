@@ -99,7 +99,20 @@ enum FileKeeper
 			compiler gives "; {installAgain}"
 		end 'keeper'
 	end 'unreadFix'
+
+	// refusedFinding is of an archive that is read and is not one that a link takes.
+	function refusedFinding(name String, at Count, why ObjectRefusal, words LibraryWords) returns LibraryFinding
+		return match self 'keeper'
+			program gives archiveFinding(name, at: at, why: why, words: words)
+			compiler gives ownFinding(name, why: why.describe())
+		end 'keeper'
+	end 'refusedFinding'
 end 'FileKeeper'
+
+// ownFinding is of a file of the compiler's own that is not what it is to be.
+function ownFinding(name String, why String) returns LibraryFinding
+	return LibraryFinding.make(0, code: diag.errStaticLibraryRefused, message: "'{shownPath(name)}' is not used: {why}; {installAgain}")
+end 'ownFinding'
 
 // bytesOf are the bytes of a file that was read, none with a finding at a place where it was not.
 function bytesOf(archive NamedArchive, at Count, keeper FileKeeper, mutates findings LibraryFindings) returns Option with ByteArray
@@ -118,7 +131,7 @@ end 'bytesOf'
 function archiveOpened(archive NamedArchive, at Count, keeper FileKeeper, platform ast.Target, mutates findings LibraryFindings) returns Option with LinkArchive
 	match consumes bytesOf(archive, at: at, keeper: keeper, findings: findings) 'bytes'
 		some(bytes) then return Option.some(LinkArchive.make(archive.name.clone(), archive: try readObjectArchive(bytes, platform: platform) otherwise (why) 'refused'
-			findings.push(archiveFinding(archive.name, at: at, why: why))
+			findings.push(keeper.refusedFinding(archive.name, at: at, why: why, words: LibraryWords.of(platform)))
 			return Option.none
 		end 'refused'))
 		none then return Option.none
@@ -128,7 +141,7 @@ end 'archiveOpened'
 function openedNames(list NamedArchive, mutates findings LibraryFindings) returns Option with SystemNameIndex
 	match consumes bytesOf(list, at: 0, keeper: FileKeeper.compiler, findings: findings) 'bytes'
 		some(bytes) then return Option.some(SystemNameIndex.of(try readSystemNames(String.from(bytes)) otherwise (why) 'refused'
-			findings.push(LibraryFinding.make(0, code: diag.errStaticLibraryRefused, message: "'{shownPath(list.name)}' is not used: {why.describe()}; {installAgain}"))
+			findings.push(ownFinding(list.name, why: why.describe()))
 			return Option.none
 		end 'refused'))
 		none then return Option.none
@@ -178,14 +191,15 @@ end 'definedNames'
 // refusalFinding is what a link refuses of a part whose type names the static libraries archives, in its order, which linked
 // are where the refusal can be of a name that nothing defines.
 export function refusalFinding(refusal PartRefusal, archives ast.StringList, linked NamedArchives = NamedArchives.create(0), platform ast.Target) returns LibraryFinding
+	let words = LibraryWords.of(platform)
 	return match refusal 'refusal'
-		archive(name, why) gives archiveFinding(name, at: placeAmong(archives, name: name), why: why)
-		member(place, why) gives LibraryFinding.make(placeAmong(archives, name: place.archive), code: diag.errStaticLibraryMember, message: "{shownPlace(place)} cannot be linked: {partFaultText(why)}")
+		archive(name, why) gives archiveFinding(name, at: placeAmong(archives, name: name), why: why, words: words)
+		member(place, why) gives LibraryFinding.make(placeAmong(archives, name: place.archive), code: diag.errStaticLibraryMember, message: "{shownPlace(place)} cannot be linked: {partFaultText(why, words: words)}")
 		duplicate(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "'{shownName(name)}' is defined twice, by {shownPlace(first)} and by {shownPlace(second)}: take one of them out of its library")
 		reserved(name, by) gives LibraryFinding.make(placeAmong(archives, name: by.archive), code: diag.errStaticLibraryDuplicate, message: "{shownPlace(by)} defines '{shownName(name)}', a name that is reserved for Maxon: give what it defines another name")
 		fallbacks(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "two different names stand for '{shownName(name)}', which nothing defines: {shownPlace(first)} gives one and {shownPlace(second)} the other; define it, or have both give the same name")
 		fallbackCycle(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "nothing defines '{shownName(name)}', whose own stand-in leads back to it: name the library that has it")
-		missing(names, count, unread, unreadCount) gives LibraryFinding.make(missingPlace(archives, names: names), code: diag.errStaticLibraryMissing, message: missingNamesText(names, count: count, unread: unread, unreadCount: unreadCount, defined: definedNames(linked, platform: platform)))
+		missing(names, count, unread, unreadCount) gives LibraryFinding.make(missingPlace(archives, names: names), code: diag.errStaticLibraryMissing, message: missingNamesText(names, count: count, unread: unread, unreadCount: unreadCount, defined: definedNames(linked, platform: platform), words: words))
 		notCode(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "the C function '{shownName(name)}' that the foreign type declares is data in its static library, and no function: take its declaration out")
 		splitSet(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryMember, message: "the sections '{shownName(name)}', whose start or end C asks for, are of two kinds, one in {shownPlace(first)} and one in {shownPlace(second)}, and so do not stand side by side: make all of them constants, or all of them data")
 		codeTooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "the static libraries of this foreign type have more code than a branch of arm64 reaches across, which is 128 MiB: name a dynamic library in their place")
@@ -197,11 +211,13 @@ let tooLargeText = "more than the 1 GiB of memory that a program's static librar
 
 let orDynamic = ", or name a dynamic library made of it"
 
-function archiveFinding(name String, at Count, why ObjectRefusal) returns LibraryFinding
+function archiveFinding(name String, at Count, why ObjectRefusal, words LibraryWords) returns LibraryFinding
 	return match why 'why'
-		member(member, reason) gives LibraryFinding.make(at, code: diag.errStaticLibraryMember, message: "{shownPlace(MemberPlace.make(name.clone(), member: member.clone()))} cannot be linked: it is {reason.describe()}{memberFix(reason)}")
-		notAnArchive gives fileFinding(name, at: at, why: why, fix: "name a static library, as `lib` or `llvm-lib` makes one, or, for a DLL, the '.dll' itself")
-		thinArchive gives fileFinding(name, at: at, why: why, fix: "make it without `--thin`")
+		member(member, reason) gives LibraryFinding.make(at, code: diag.errStaticLibraryMember, message: "{shownPlace(MemberPlace.make(name.clone(), member: member.clone()))} cannot be linked: it is {reason.describe()}{memberFix(reason, library: name, words: words)}")
+		notAnArchive gives fileFinding(name, at: at, why: why, fix: words.archiveFix())
+		linkerScript gives fileFinding(name, at: at, why: why, fix: scriptFix(name, words: words))
+		thinArchive gives fileFinding(name, at: at, why: why, fix: words.thinArchiveFix())
+		cLibrary gives fileFinding(name, at: at, why: why, fix: takenOut(name, words: words))
 		importLibrary(dlls) gives fileFinding(name, at: at, why: why, fix: importFix(dlls))
 		damaged gives fileFinding(name, at: at, why: why, fix: "make it again")
 		staleSymbolMap gives fileFinding(name, at: at, why: why, fix: "make it again")
@@ -212,43 +228,66 @@ function fileFinding(name String, at Count, why ObjectRefusal, fix String) retur
 	return LibraryFinding.make(at, code: diag.errStaticLibraryRefused, message: "'{shownPath(name)}' cannot be linked: {why.describe()}: {fix}")
 end 'fileFinding'
 
+function scriptFix(name String, words LibraryWords) returns String
+	return match consumes runtimeFix(name, words: words) 'runtime'
+		some(fix) gives fix
+		none gives "name the archives that it lists in its place"
+	end 'runtime'
+end 'scriptFix'
+
 function importFix(dlls ast.StringList) returns String
 	if dlls.count() == 1 then return "name '{shownName(table.itemAt(dlls, at: 0))}' in its place"
 	return "name those DLLs in its place"
 end 'importFix'
 
-// memberFix is what to do about a member that is refused, as what ends the sentence that says why.
-function memberFix(why MemberRefusal) returns String
+// memberFix is what to do about a member of a library that is refused, as what ends the sentence that says why. No member of a
+// compiler's library for the runtime of C is to be made another way: the library is not to be named.
+function memberFix(why MemberRefusal, library String, words LibraryWords) returns String
+	return match consumes runtimeFix(library, words: words) 'runtime'
+		some(fix) gives ": {fix}"
+		none gives ownMemberFix(why, words: words)
+	end 'runtime'
+end 'memberFix'
+
+function ownMemberFix(why MemberRefusal, words LibraryWords) returns String
 	return match why 'why'
 		damaged gives ": make the library again"
-		otherProcessor gives ": compile it for x64"
-		otherFormat gives ": a static library for x64-windows holds COFF objects alone"
+		otherProcessor gives ": compile it for {words.processor()}"
+		otherFormat gives ": a static library for {words.target()} holds {words.objects()} alone"
 		linkTimeCode(compiler) gives linkTimeFix(compiler)
 		dotNet gives ": compile it without `/clr`"
-		importMember gives ""
+		importMember(dll) gives ": name {shownName(dll)} instead"
 		importTable gives ": name the DLL that it is of"
-		threadLocal gives " so far: compile it without `thread_local` and `__declspec(thread)`, a local `static` of C++ with `/Zc:threadSafeInit-`{orDynamic}"
-		absolute32 gives ": give the address 64 bits, or take it with `lea`{orDynamic}"
-		absoluteInCode gives ": compile it without `-mcmodel=large`, or take the address with `lea`{orDynamic}"
+		threadLocal(what) gives threadLocalFix(what, words: words)
+		absolute32 gives ": {words.absolute32Fix()}{orDynamic}"
+		absoluteInCode gives ": {words.absoluteInCodeFix()}{orDynamic}"
 		unknownDirective(word) gives directiveFix(word)
 		writableCode gives ": make the section read-only{orDynamic}"
 		terminators gives ": register them with `atexit`{orDynamic}"
 		unboundUnwindRows gives ": compile it with MSVC or clang{orDynamic}"
-		unboundFrame gives ": compile it again{orDynamic}"
-		indirectFunction gives ": compile it without `target_clones` and the attribute `ifunc`{orDynamic}"
+		unboundFrame gives ": compile it again, and leave its sections as the compiler wrote them{orDynamic}"
+		indirectFunction gives ": compile it without the attributes `target_clones` and `ifunc`{orDynamic}"
 		executableStack gives ": take the address of no nested function{orDynamic}"
 		largeModel gives ": compile it without `-mcmodel=medium` and `-mcmodel=large`{orDynamic}"
 		smallGot gives ": compile it with `-fPIC` in place of `-fpic`{orDynamic}"
 		startFragment gives ": give the function the attribute `constructor` or `destructor` in place of the section{orDynamic}"
-		unreadRelocations gives ": compile it without `-Wa,--crel`{orDynamic}"
+		unreadRelocations gives ": have them written in the form RELA, as GCC and clang do unasked{orDynamic}"
 		compressedContents gives ": leave the section as the compiler wrote it{orDynamic}"
-		symbolOutside gives ": define the symbol at a place of its section{orDynamic}"
+		symbolOutside gives ": compile it without `-fsanitize=hwaddress`, in assembly define the symbol inside the section{orDynamic}"
 		unknownRelocation or
 		unknownSelection or
 		unknownSection or
-		unknownWeakSearch gives ": compile it with MSVC, clang or GCC{orDynamic}"
+		unknownWeakSearch gives ": {words.unknownFix()}{orDynamic}"
 	end 'why'
-end 'memberFix'
+end 'ownMemberFix'
+
+// threadLocalFix is what to do about storage of a thread's own, which a switch of the compiler may ask for and the C not.
+function threadLocalFix(what String, words LibraryWords) returns String
+	return match sourceOf(what, words: words) 'source'
+		some(source) gives ": {source.advice()}{orDynamic}"
+		none gives " so far: {words.threadLocalFix()}{orDynamic}"
+	end 'source'
+end 'threadLocalFix'
 
 // The directive that an object of `/fsanitize=address` holds.
 let addressSanitizerDirective = "/inferasanlibs"
@@ -267,15 +306,15 @@ function linkTimeFix(compiler LinkTimeCompiler) returns String
 	end 'compiler'
 end 'linkTimeFix'
 
-function partFaultText(why PartFault) returns String
+function partFaultText(why PartFault, words LibraryWords) returns String
 	return match why 'why'
 		alignment(section, bytes) gives "'{shownName(section)}' is to start at a multiple of {bytes} bytes, and {mostPartAlignment} is the most that a part of the image gives: ask for less"
 		misshapen(section) gives "its section '{shownName(section)}' is a table that the system reads, and is not one of whole entries: compile it again{orDynamic}"
-		importedData(section, name, dll) gives "its section '{shownName(section)}' uses the variable '{shownName(name)}' of {shownName(dll)} as if it were its own: declare the variable `__declspec(dllimport)`"
+		importedData(section, name, dll) gives "its section '{shownName(section)}' uses the variable '{shownName(name)}' of {shownName(dll)} as if it were its own: {words.variableFix()}"
 		importedDirectly(section, name) gives "its section '{shownName(section)}' uses '{shownName(name)}' of a dynamic library as if the program itself held it: compile it with `-fPIC`{orDynamic}"
 		unplaced(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' in a section that no image holds: compile it again{orDynamic}"
 		absoluteTarget(section, symbol) gives "its section '{shownName(section)}' measures from itself to '{shownName(symbol)}', a fixed address, and the image moves: read the address from a word of 64 bits{orDynamic}"
-		pastReach(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' farther off than 32 bits reach{orDynamic}"
+		pastReach(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' {words.pastReach()}{orDynamic}"
 		tooLarge gives "it makes {tooLargeText}: name a dynamic library in its place"
 	end 'why'
 end 'partFaultText'
