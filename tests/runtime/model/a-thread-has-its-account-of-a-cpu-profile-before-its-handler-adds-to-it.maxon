@@ -1,8 +1,10 @@
-// Threads send themselves SIGPROF over and over while profiles start and stop, with nothing that holds any of them: each signal from the one that finds the
+// Threads send themselves SIGPROF while a profile starts and stops, with nothing that holds any of them: each signal from the one that finds the
 // thread with a profile's mark on adds to the thread's account of that profile (contextSampledOffset), which the start's walk begins. The
-// account is whole before the thread has the mark, so nothing of it is written behind a handler's back. Every file ends whole.
+// account is whole before the thread has the mark, so nothing of it is written behind a handler's back. Every file ends whole. A thread sends
+// so many signals in a round and then waits for main: one that sent them until main was done would run on for as long as a schedule leaves
+// main standing.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
-// model-harness: processors 1 2 4, steps 268389
+// model-harness: processors 1 2 4, steps 212758
 //> every profile ended whole: yes
 // with: runtime/cpuprofiles
 // with: runtime/looks
@@ -16,36 +18,49 @@ let testThreads = 2 as Count
 
 let testRounds = 2 as Count
 
-// The words that all share: whether the threads are to end, how many are there and how many have ended.
-let testEndOffset = 0 as Count
+// The signals that a thread sends itself in a round.
+let testSignals = 12 as Count
 
-let testHereOffset = 8 as Count
+// The record of a thread: the note that begins a round of its, and how often it has been ready for one.
+let testBeginsOffset = 0 as Count
 
-let testDoneOffset = 16 as Count
+let testReadyOffset = 8 as Count
 
-let testWordsBytes = 24 as Count
+let testRecordBytes = 16 as Count
 
 let testSignalGapMicros = 50 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: 0, add: testWatch)
-	let words = keep(testWordsBytes)
-	fillWords(words, bytes: testWordsBytes, word: 0)
+	let records = keep(testThreads * testRecordBytes)
+	fillWords(records, bytes: testThreads * testRecordBytes, word: 0)
 	// The first start gives SIGPROF its handler, without which the first one sent would end the process.
 	var whole = testRound()
-	for _ in 0 upto testThreads 'starts'
-		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSampled"), argument: words)
+	for i in 0 upto testThreads 'starts'
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSampled"), argument: testRecord(records, index: i))
 	end 'starts'
-	awaitCount(words, offset: testHereOffset, count: testThreads)
-	for _ in 0 upto testRounds 'rounds'
+	testAwaitReady(records, times: 1)
+	for round in 0 upto testRounds 'rounds'
+		for i in 0 upto testThreads 'begins'
+			notewakeup(testRecord(records, index: i), offset: testBeginsOffset)
+		end 'begins'
 		whole = testRound() and whole
+		testAwaitReady(records, times: __Raw.wrappingAdd(round, right: 2))
 	end 'rounds'
-	__Raw.storeRelease(words, offset: testEndOffset, value: set)
-	awaitCount(words, offset: testDoneOffset, count: testThreads)
 	reportIs("every profile ended whole", ok: whole)
 	return 0
 end 'main'
+
+function testRecord(records Count, index Count) returns Count
+	return __Raw.wrappingAdd(records, right: try index * testRecordBytes otherwise panic("a thread past the records"))
+end 'testRecord'
+
+function testAwaitReady(records Count, times Count)
+	for i in 0 upto testThreads 'threads'
+		awaitCount(testRecord(records, index: i), offset: testReadyOffset, count: times)
+	end 'threads'
+end 'testAwaitReady'
 
 function testRound() returns bool
 	sourcedCpuProfileBegun(testPath)
@@ -56,14 +71,18 @@ function testRound() returns bool
 end 'testRound'
 
 function testSampled(context Count)
-	let words = testThreadArgument(context)
+	let record = testThreadArgument(context)
 	setThreadIdentity(context)
 	joinProfiles(context, scheduler: schedulerOf(context))
-	countTold(words, offset: testHereOffset)
-	while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'signals'
-		signalOwnThread(profileSignal)
-		sleepMicros(context, micros: testSignalGapMicros)
-	end 'signals'
-	countTold(words, offset: testDoneOffset)
+	countTold(record, offset: testReadyOffset)
+	for _ in 0 upto testRounds 'rounds'
+		notesleep(record, offset: testBeginsOffset)
+		noteclear(record, offset: testBeginsOffset)
+		for _ in 0 upto testSignals 'signals'
+			signalOwnThread(profileSignal)
+			sleepMicros(context, micros: testSignalGapMicros)
+		end 'signals'
+		countTold(record, offset: testReadyOffset)
+	end 'rounds'
 	endTestThread(context)
 end 'testSampled'
