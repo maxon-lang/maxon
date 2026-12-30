@@ -2356,6 +2356,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 20:33:44 | 0d0fcdbc | The slots and the areas of a frame are measured in bytes (#1217) | 604936 | 11737 | 15463 | 10469 | 29338304 | 2251.2 | 2373.9 | eric-pc x64-windows | Lint +6.9% since 5a26dad4, Instructions +0.76% since 8e481f52 | 5807 | 125457 | 4.4 | 1.6 | 1.0 | 34259 | — | 288725777548 (index 95.300922, 3ca358f7) |
 | 2026-12-30 20:41:11 | a79956a0 | Two tests follow the rule for a branch that can never run | 604936 | 10967 | 28087 | 12558 | 29338304 | 2253.3 | 2373.4 | eric-pc x64-windows | busy machine | 5771 | 125457 | 7.3 | 0.8 | 0.2 | 33998 | — | 289080026551 (index 95.174160, 3ca358f7) |
 | 2026-12-30 20:49:07 | 0f8f5c90 | Stage the required core and testing declarations in compiler fixtures | 604955 | 10809 | 11311 | 10604 | 29339904 | 2254.1 | 2372.5 | eric-pc x64-windows | Lint +3.7% since 5a26dad4, Instructions +0.66% since 8e481f52 | 5761 | 125457 | 1.2 | 1.7 | 0.2 | 33219 | — | 288656939972 (index 95.202143, 3ca358f7) |
+| 2026-12-30 21:18:02 | 72648a27 | Run runtime cases with the scheduler processors their checks require | 605124 | 18249 | 10912 | 10942 | 29351360 | 2251.4 | 2374.3 | eric-pc x64-windows | busy machine | 5828 | 125457 | 1.9 | 4.8 | 0.2 | 41359 | — | 288987693838 (index 95.460850, 3ca358f7) |
 
 ## Accepted rises
 
@@ -3881,6 +3882,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 20:33:44 | 0d0fcdbc | eric-pc x64-windows | 6 | 49565535 | 11319.1 | 19250 | 1214.8 | 1.998 | 4.43 | 1.94 | — | 30145200 | 2.000 |
 | 2026-12-30 20:41:11 | a79956a0 | eric-pc x64-windows | 6 | 49565535 | 11319.1 | 16687 | 1211.6 | 1.998 | 1.95 | 1.78 | — | 30145200 | 2.000 |
 | 2026-12-30 20:49:07 | 0f8f5c90 | eric-pc x64-windows | 6 | 49565535 | 11319.1 | 16187 | 1208.6 | 1.998 | 2.26 | 1.82 | — | 30145200 | 2.000 |
+| 2026-12-30 21:18:02 | 72648a27 | eric-pc x64-windows | 6 | 49565535 | 11319.1 | 16640 | 1210.3 | 1.998 | 2.34 | 1.84 | — | 30145200 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
