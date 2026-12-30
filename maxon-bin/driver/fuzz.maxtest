@@ -1172,11 +1172,13 @@ test 'the lane of the checkout runs its tests of the scheduler'
 	end 'wanted'
 end 'the lane of the checkout runs its tests of the scheduler'
 
-// needlessTrySeed is the first seed whose program is refused as its generator writes it, for a try that the analysis proves
+// needlessTrySeed is the first seed with one program, which is refused as its generator writes it, for a try that the analysis proves
 // needless.
 function needlessTrySeed(options FuzzOptions, library String) returns Count
 	for seed in 1 upto 100 'seeds'
-		let program = seedPrograms(options, seed: seed, library: library).program.clone()
+		let programs = seedPrograms(options, seed: seed, library: library)
+		if not programs.others.isEmpty() then continue 'seeds'
+		let program = programs.program.clone()
 		let checked = runGenerated(program, options: options, schedules: 1, everySchedule: false, runs: false, form: "the written program")
 		if checked.rejected and checked.rejectedCode == diag.errNeedlessTry then return seed
 	end 'seeds'
@@ -1853,26 +1855,30 @@ test 'a record whose last line was cut as it was written holds the seed and the 
 	removeKept(record)
 end 'a record whose last line was cut as it was written holds the seed and the counts of the line before'
 
-// partedSeed is a seed with a program that ends in a panic beside its main one.
-let partedSeed = 9 as Count
+// partedSeeds are seeds with a program that ends in a panic or an exit beside the main one, one of each shape: values over calls, and
+// boxes made while one is walked, in place of one and in a scope.
+let partedSeeds = [9 as Count, 1 as Count, 4 as Count, 21 as Count]
 
-test 'the program that ends in a panic stands beside the main program, which has none of it, and ends with no other fault'
+test 'a program that ends in a panic or an exit stands beside the main program, which has none of it, and ends with no other fault'
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
-	let programs = seedPrograms(options, seed: partedSeed, library: checkoutLibrary(options))
-	if programs.program.onlyText().contains("parting") then panic("fuzz: the main program of seed {partedSeed} has the code that ends in a panic")
-	let libraries = prepareFixLibraries(knownTargetFlags(), programs: 1, given: options.base)
-	var found = 0 as Count
-	for held in programs.others 'beside'
-		if held.suffix != SeedForm.parted.rawValue then continue 'beside'
-		let judged = judgedProgram(options, program: held.program.clone(), libraries: libraries, runs: true, form: SeedForm.parted)
-		let fault = cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, claims: false, program: CleanProgram.parted)
-		if fault.isSome() then panic("fuzz: seed {partedSeed}: {fault.unwrap()}")
-		found = table.successor(found)
-	end 'beside'
-	if found != 1 then panic("fuzz: seed {partedSeed} has {found} programs that end in a panic beside it")
+	let libraries = prepareFixLibraries(knownTargetFlags(), programs: partedSeeds.count(), given: options.base)
+	let library = checkoutLibrary(options)
+	for seed in partedSeeds 'seeds'
+		let programs = seedPrograms(options, seed: seed, library: library)
+		if programs.program.onlyText().contains("parting()") or programs.program.onlyText().contains("strays()") then panic("fuzz: the main program of seed {seed} has the code that ends in a panic")
+		var found = 0 as Count
+		for held in programs.others 'beside'
+			if held.suffix != SeedForm.parted.rawValue then continue 'beside'
+			let judged = judgedProgram(options, program: held.program.clone(), libraries: libraries, runs: true, form: SeedForm.parted)
+			let fault = cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, claims: false, program: CleanProgram.parted)
+			if fault.isSome() then panic("fuzz: seed {seed}: {fault.unwrap()}")
+			found = table.successor(found)
+		end 'beside'
+		if found != 1 then panic("fuzz: seed {seed} has {found} programs that end in a panic beside it")
+	end 'seeds'
 	process.ended()
-end 'the program that ends in a panic stands beside the main program, which has none of it, and ends with no other fault'
+end 'a program that ends in a panic or an exit stands beside the main program, which has none of it, and ends with no other fault'
 
 // walkFaults is why the walk below root says that its run has failed for a reason that names no seed.
 function walkFaults(root String) returns String
