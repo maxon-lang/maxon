@@ -4,6 +4,8 @@
 #if os(Windows)
 	public let HostTotalLibrary = "total.dll"
 
+	public let HostHandlesLibrary = "handles.dll"
+
 	let HostTargetName = "x64-windows"
 #endif
 
@@ -11,9 +13,13 @@
 	#if arch(x64)
 		public let HostTotalLibrary = "libtotal-elf-x64.so"
 
+		public let HostHandlesLibrary = "libhandles-elf-x64.so"
+
 		let HostTargetName = "x64-linux"
 	#else
 		public let HostTotalLibrary = "libtotal-elf-arm64.so"
+
+		public let HostHandlesLibrary = "libhandles-elf-arm64.so"
 
 		let HostTargetName = "arm64-linux"
 	#endif
@@ -21,6 +27,8 @@
 
 #if os(macOS)
 	public let HostTotalLibrary = "libtotal-macho-arm64.dylib"
+
+	public let HostHandlesLibrary = "libhandles-macho-arm64.dylib"
 
 	let HostTargetName = "arm64-macos"
 #endif
@@ -44,6 +52,11 @@ function hostTotalWithoutEveryRow() returns ByteArray
 end 'hostTotalWithoutEveryRow'
 
 public let OneTotalHeader = "int total(int a, int b);\n"
+
+public let HandlesHeaderName = "c/handles.h"
+
+// MxHandlesHeader declares what HostHandlesLibrary exports: mx_open gives a handle even where its status says that it failed.
+public let MxHandlesHeader = "typedef struct mx_handle mx_handle;\nint mx_open(int fail, mx_handle **out);\nint mx_close(mx_handle *handle);\nint mx_open_count(void);\n"
 
 public let BothTotalsHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
 
@@ -125,6 +138,26 @@ public function totalEntry(more String = "") returns String
 	return "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"{HostTotalLibrary}\", output: \"{ForeignDeclarationsName}\"{more})"
 end 'totalEntry'
 
+// HandlesCaller is the module's own file beside the declarations of the handles: it opens one with and without a failure, ends
+// the one that it gets and says how many the library then has open. It calls mx_open as its hint has it.
+public let HandlesCaller = "export function opened() returns String\n\tvar lib = try Handles.open() otherwise panic(\"the library does not open\")\n\tlet first = tried(lib, fail: 0)\n\tlet second = tried(lib, fail: 7)\n\tlet open = try lib.mx_open_count() otherwise panic(\"the count fails\")\n\tlib.close()\n\treturn \"\{first\}, \{second\}, \{open\} open\"\nend 'opened'\n\nfunction tried(mutates lib Handles, fail CInt) returns String\n\tlet handle = try lib.mx_open(fail) otherwise (e) 'failed'\n\t\tmatch e 'thrown'\n\t\t\tcall(_) then panic(\"the call fails\")\n\t\t\tstatus(code) then return \"status \{code\}\"\n\t\tend 'thrown'\n\tend 'failed'\n\t_ = try lib.mx_close(handle) otherwise panic(\"the close fails\")\n\treturn \"a handle\"\nend 'tried'\n"
+
+public let HandlesCallerName = "src/clib/Opens.maxon"
+
+// OpenHint makes the handle that mx_open gives its result, where the status is 0.
+public let OpenHint = "ForeignHint.create(\"mx_open\", outputs: [\"out\"], success: [0], endsWith: \"mx_close\")"
+
+// hinting is what an entry states after its output to have hints.
+public function hinting(hints String) returns String
+	return ", hints: [{hints}]"
+end 'hinting'
+
+// handlesProject is the project file whose one library is the handles, with more after the entry's output.
+public function handlesProject(more String = hinting(OpenHint)) returns String
+	let entry = "ForeignLibrary.create(\"Handles\", header: \"{HandlesHeaderName}\", library: \"{HostHandlesLibrary}\", output: \"{ForeignDeclarationsName}\"{more})"
+	return foreignProject(entry)
+end 'handlesProject'
+
 // NoForeignProject is a project file whose one target lists no C library.
 public let NoForeignProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
 
@@ -156,11 +189,22 @@ public type ForeignBuild
 	public static function stagedIn(name String, header String = OneTotalHeader, project String = foreignProject(totalEntry()), more harness.TreeFileArray = harness.TreeFileArray.create(0)) returns ForeignBuild
 		var files = [harness.TreeFile.make(harness.StagedProjectFileName, content: project), harness.TreeFile.make(ForeignHeaderName, content: header), harness.TreeFile.make(ForeignCallerName, content: ForeignCaller), harness.TreeFile.make(ForeignMainName, content: printingSum())]
 		files.append(more.clone())
+		return Self.madeIn(name, files: files, library: HostTotalLibrary)
+	end 'stagedIn'
+
+	// handlesStagedIn stages a project of the library that makes handles, whose program prints what HandlesCaller says.
+	public static function handlesStagedIn(name String, project String = handlesProject(), more harness.TreeFileArray = harness.TreeFileArray.create(0)) returns ForeignBuild
+		var files = [harness.TreeFile.make(harness.StagedProjectFileName, content: project), harness.TreeFile.make(HandlesHeaderName, content: MxHandlesHeader), harness.TreeFile.make(HandlesCallerName, content: HandlesCaller), harness.TreeFile.make(ForeignMainName, content: "function main() returns ExitCode\n\tprint(\"\{clib.opened()\}\\n\")\n\treturn 0\nend 'main'\n")]
+		files.append(more.clone())
+		return Self.madeIn(name, files: files, library: HostHandlesLibrary)
+	end 'handlesStagedIn'
+
+	static function madeIn(name String, consumes files harness.TreeFileArray, library String) returns ForeignBuild
 		let made = Self{staged: harness.CommandCase.stagedIn("cli-foreign-build-{name}", files: files)}
-		harness.writeStagedBytes(made.path(HostTotalLibrary), content: checkedLibraryBytes(HostTotalLibrary))
+		harness.writeStagedBytes(made.path(library), content: checkedLibraryBytes(library))
 		harness.shareRunModules(made.staged.cacheRoot)
 		return made
-	end 'stagedIn'
+	end 'madeIn'
 
 	public function path(name String) returns FilePath
 		return staged.tree.join(name)
@@ -177,6 +221,37 @@ public type ForeignBuild
 	function declarations() returns String
 		return self.text(ForeignDeclarationsName)
 	end 'declarations'
+
+	// declarationPlace is how a diagnostic names the place of the first `named` of the declarations, a tab counting one column.
+	function declarationPlace(after String, named String) returns String
+		var at = 1 as Count
+		for line in harness.withoutCarriageReturns(self.declarations()).split("\n") 'lines'
+			if let found = try line.findFirst("{after}{named}") 'found'
+				let column = try found.bytePos() + after.byteLength() + 1 otherwise panic("the gate could not run — a column past every column")
+				return placeIn(ForeignDeclarationsName, at: "{at}:{column}")
+			end 'found'
+			at = try at + 1 otherwise panic("the gate could not run — a line past every line")
+		end 'lines'
+		panic("the gate could not run — the declarations have no `{after}{named}`:\n{self.declarations()}")
+	end 'declarationPlace'
+
+	// editDeclarations replaces old, which the declarations are to hold, by made.
+	function editDeclarations(old String, made String)
+		let text = self.declarations()
+		if not text.contains(old) then panic("the gate could not run — the declarations lack `{old}`:\n{text}")
+		self.write(ForeignDeclarationsName, content: text.replace(old, with: made))
+	end 'editDeclarations'
+
+	// deleteMethod takes the method called name out of the declarations, with the comment above it.
+	function deleteMethod(name String)
+		let text = self.declarations()
+		let from = "\t// {name} as its hint has it"
+		let closer = "end '{name}'"
+		let ahead = text.split(from)
+		let held = (try ahead.get(1) otherwise panic("the gate could not run — the declarations have no method `{name}`:\n{text}")).clone()
+		let behind = (try held.split(closer).get(1) otherwise panic("the gate could not run — the method `{name}` does not end:\n{text}")).clone()
+		self.write(ForeignDeclarationsName, content: "{try ahead.get(0) otherwise panic("the gate could not run — a split of no parts")}{behind}")
+	end 'deleteMethod'
 
 	function executable() returns FilePath
 		return harness.executableIn(staged.tree, stem: "program")

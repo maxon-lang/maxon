@@ -1031,12 +1031,13 @@ function isNameBound(r Resolver, name String) returns bool
 end 'isNameBound'
 
 // resolvesDeclMember decides from what the module that declares the type writes, since its declare stage, which fills the
-// type's entry, may not have run yet: a static function or a case of that name. Only the standard library's entries are
-// complete before every resolve, and they hold built-in members that its declarations do not write. A static function that does
-// not exist for the module is none (concealsStatic).
+// type's entry, may not have run yet: a static function or a case of that name, or a member that the compiler gives such a
+// declaration. Only the standard library's entries are complete before every resolve, and they hold built-in members that its
+// declarations do not write. A static function that does not exist for the module is none (concealsStatic).
 function resolvesDeclMember(mutates r Resolver, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
 	let slot = ast.declMembersSlot(r.declMembers, p: p, ref: ref)
 	if r.declMembers.valueAt(slot).members.contains(memberName) then return not concealsStatic(p, ref: ref, memberName: memberName, from: r.modID)
+	if suppliesDeclMember(p, ref: ref, memberName: memberName) then return true
 	match ast.moduleDecl(p, ref: ref) 'k'
 		typeDecl(_) then return stdlibHasMethod(p, ms: ms, ref: ref, memberName: memberName)
 		enumDecl(_) then return stdlibHasCase(p, ms: ms, ref: ref, memberName: memberName)
@@ -1048,6 +1049,19 @@ function resolvesDeclMember(mutates r Resolver, p ast.Project, ms ast.ModuleStat
 		extensionDecl(_) then return false
 	end 'k'
 end 'resolvesDeclMember'
+
+function suppliesDeclMember(p ast.Project, ref ast.DeclRef, memberName String) returns bool
+	return match ast.moduleDecl(p, ref: ref) 'k'
+		typeDecl(td) gives ast.suppliesForeignStatic(ast.declaredForeignKind(td), name: memberName) or (td.isService and memberName == ast.messageUnionMember)
+		enumDecl gives ast.suppliesAfterTypeName(ast.TypeKind.enumTy, name: memberName)
+		unionDecl gives ast.suppliesAfterTypeName(ast.TypeKind.unionTy, name: memberName)
+		aliasDecl or
+		interfaceDecl or
+		funcDecl or
+		constDecl or
+		extensionDecl gives false
+	end 'k'
+end 'suppliesDeclMember'
 
 // concealsStatic is whether the static function or the case memberName of ref is a function that does not exist for the module
 // from (ast.isConcealed): a case is as visible as its type.

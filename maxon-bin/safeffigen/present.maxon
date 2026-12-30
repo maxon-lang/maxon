@@ -54,6 +54,10 @@ typealias ConditionsByName = table.StringMap with String
 
 typealias NodesByName = table.StringMap with ast.NodeID
 
+typealias RawByName = table.StringMap with RawDeclaration
+
+typealias PlaceByName = table.StringMap with MemberPlace
+
 // DeclarationStarts is where one file first declares each name of its top and each foreign function of the foreign type, by
 // keyOf.
 type DeclarationStarts
@@ -64,9 +68,12 @@ type DeclarationStarts
 	end 'new'
 
 	function takeStart(mutates self, name String, isFunction bool, at ast.NodeID)
-		let key = keyOf(name, isFunction: isFunction)
-		if not nodes.has(key) then nodes.insert(key, value: at)
+		self.takeKey(keyOf(name, isFunction: isFunction), at: at)
 	end 'takeStart'
+
+	function takeKey(mutates self, key String, at ast.NodeID)
+		if not nodes.has(key) then nodes.insert(key.clone(), value: at)
+	end 'takeKey'
 end 'DeclarationStarts'
 
 // DirectoryDeclarations is what the directory declares: all that decides whether it lacks anything, and all that is digested of it.
@@ -81,6 +88,10 @@ export type DirectoryDeclarations implements Cloneable
 	var members as NameSet
 	// tests are the symbols of the tests of the directory.
 	var tests as NameSet
+	// unions are the names that it declares as unions.
+	var unions as NameSet
+	// raws are the foreign functions of the foreign type as they are declared for the target, by their symbols.
+	var raws as RawByName
 	// typeNames are the names that a file of sources writes where a type stands, and libraryNames those that the foreign type's
 	// `has library` writes. One written past a module keeps the module (ast.typeRefWritten), here and in signatures: it is
 	// declared there, so it is no name of C that this directory has to declare.
@@ -93,7 +104,7 @@ export type DirectoryDeclarations implements Cloneable
 
 	// none is what a new file is written beside.
 	export static function none() returns DirectoryDeclarations
-		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), conditioned: ConditionsByName.new()}
+		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), unions: NameSet.new(), raws: RawByName.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), conditioned: ConditionsByName.new()}
 	end 'none'
 
 	// digest is that of what the directory declares for the target. What only other branches declare is part of it where
@@ -102,6 +113,9 @@ export type DirectoryDeclarations implements Cloneable
 	export function digest(keptApart bool) returns table.Digest
 		var held = self.clone()
 		if not keptApart then held.conditioned = ConditionsByName.new()
+		// A signature decides nothing that is lacking, a member being known by its name, and what of it crosses to C is held to
+		// the compiled program.
+		held.raws = RawByName.new()
 		var h = table.Hasher.new()
 		digestDirectoryDeclarations(h, v: held)
 		return h.digest()
@@ -126,6 +140,34 @@ export type DirectoryDeclarations implements Cloneable
 	function declaresFunctionElsewhere(symbol String) returns bool
 		return conditioned.has(keyOf(symbol, isFunction: true)) and not functions.has(symbol)
 	end 'declaresFunctionElsewhere'
+
+	// isConditioned is whether the foreign function of the symbol stands under a condition.
+	function isConditioned(symbol String) returns bool
+		return conditioned.has(keyOf(symbol, isFunction: true))
+	end 'isConditioned'
+
+	// declaresMethodElsewhere is whether a method of the foreign type called name stands only under a condition that does
+	// not hold for the target.
+	function declaresMethodElsewhere(name String) returns bool
+		return conditioned.has(methodKey(name)) and not members.has(name)
+	end 'declaresMethodElsewhere'
+
+	function whereMethodElsewhere(name String) returns String
+		return (try conditioned.get(methodKey(name)) otherwise panic("safeffigen: the method {name} is declared under no condition")).clone()
+	end 'whereMethodElsewhere'
+
+	function declaresUnion(name String) returns bool
+		return unions.has(name)
+	end 'declaresUnion'
+
+	// rawDeclarations are the foreign functions of the foreign type, in the order of their symbols.
+	export function rawDeclarations() returns RawDeclarations
+		var declared = RawDeclarations.create(0)
+		for at in raws.inKeyOrder() 'raws'
+			declared.push(raws.valueAt(at).clone())
+		end 'raws'
+		return declared
+	end 'rawDeclarations'
 
 	// whereElsewhere is where a name that declaresElsewhere, or a foreign function that declaresFunctionElsewhere, stands.
 	function whereElsewhere(name String, isFunction bool) returns String
@@ -188,7 +230,7 @@ export type DirectoryDeclarations implements Cloneable
 				constDecl(c) then self.declare(c.name, kind: Declared.other if isTests else Declared.constant, at: c.id, starts: starts)
 				typeDecl(td) then self.takeType(m.tree, td: td, typeName: typeName, isTests: isTests, starts: starts)
 				enumDecl(e) then self.declare(e.name, kind: Declared.other if isTests else Declared.otherType, at: e.id, starts: starts)
-				unionDecl(u) then self.declare(u.name, kind: Declared.other if isTests else Declared.otherType, at: u.id, starts: starts)
+				unionDecl(u) then self.takeUnion(u, isTests: isTests, starts: starts)
 				aliasDecl(a) then self.declare(a.name, kind: Declared.other if isTests else aliasKind(a), at: a.id, starts: starts)
 				interfaceDecl(i) then self.declare(i.name, kind: Declared.other if isTests else Declared.otherType, at: i.id, starts: starts)
 				extensionDecl(x) then self.takeExtension(m.tree, x: x, typeName: typeName, starts: starts)
@@ -196,6 +238,42 @@ export type DirectoryDeclarations implements Cloneable
 		end 'decls'
 		if not isTests then self.takeTypeNames(m.tree)
 	end 'take'
+
+	function takeUnion(mutates self, u ast.UnionDecl, isTests bool, mutates starts DeclarationStarts)
+		self.declare(u.name, kind: Declared.other if isTests else Declared.otherType, at: u.id, starts: starts)
+		if not isTests then unions.insert(u.name.clone(), value: true)
+	end 'takeUnion'
+
+	// takeRaws keeps the signature of each foreign function of the foreign type and of its extensions, as the source of m
+	// writes it.
+	function takeRaws(mutates self, m ast.ParsedModule, source DirectorySource, typeName String)
+		let tokens = tokensOf(source)
+		for d in m.decls 'decls'
+			var methods = ast.FuncDeclList.create(0)
+			match d 'd'
+				typeDecl(td) then methods = foreignTypeMethods(td, typeName: typeName)
+				extensionDecl(x) then methods = extensionMethods(m.tree, x: x, typeName: typeName)
+				funcDecl or
+				constDecl or
+				enumDecl or
+				unionDecl or
+				aliasDecl or
+				interfaceDecl then continue 'decls'
+			end 'd'
+			self.takeRawsOf(m.tree, methods: methods, source: source, tokens: tokens)
+		end 'decls'
+	end 'takeRaws'
+
+	function takeRawsOf(mutates self, tree ast.Tree, methods ast.FuncDeclList, source DirectorySource, tokens syntax.Tokens)
+		for method in methods 'methods'
+			if not isForeignFunction(method) then continue 'methods'
+			let symbol = ast.foreignSymbol(tree, f: method)
+			if raws.has(symbol) then continue 'methods'
+			let from = methodStart(tree, method: method)
+			let code = codeOf(source.text.sliceBytes(from, endPos: foreignFunctionEnd(tree, tokens: tokens, method: method)))
+			raws.insert(symbol.clone(), value: RawDeclaration.make(method.name.clone(), symbol: symbol.clone(), words: signatureWords(code, isCalled: false)))
+		end 'methods'
+	end 'takeRawsOf'
 
 	// takeTypeNames keeps every name that the file of tree writes where a type stands.
 	function takeTypeNames(mutates self, tree ast.Tree)
@@ -240,7 +318,10 @@ export type DirectoryDeclarations implements Cloneable
 	function takeNames(mutates self, tree ast.Tree, methods ast.FuncDeclList, statics ast.ConstDeclList, aliases ast.AliasDeclList, mutates starts DeclarationStarts)
 		for method in methods 'methods'
 			members.insert(method.name.clone(), value: true)
-			if not isForeignFunction(method) then continue 'methods'
+			if not isForeignFunction(method) 'method'
+				starts.takeKey(methodKey(method.name), at: method.id)
+				continue 'methods'
+			end 'method'
 			let symbol = ast.foreignSymbol(tree, f: method)
 			functions.insert(symbol.clone(), value: true)
 			starts.takeStart(symbol, isFunction: true, at: method.id)
@@ -270,12 +351,13 @@ export type DirectoryDeclarations implements Cloneable
 		self.takeNames(tree, methods: x.methods, statics: x.statics, aliases: x.aliases, starts: starts)
 	end 'takeExtension'
 
-	// takeModule is take of m, which is kept for its marks.
-	function takeModule(mutates self, consumes m ast.ParsedModule, mutates modules ParsedModules, typeName String, isTests bool)
+	// takeSource is take of m, the module of source, which is kept for its marks.
+	function takeSource(mutates self, consumes m ast.ParsedModule, source DirectorySource, mutates modules ParsedModules, typeName String, isTests bool)
+		if not isTests then self.takeRaws(m, source: source, typeName: typeName)
 		var starts = DeclarationStarts.new()
 		self.take(m, typeName: typeName, isTests: isTests, starts: starts)
 		modules.push(m)
-	end 'takeModule'
+	end 'takeSource'
 
 	// takeBranches keeps what m, the module of source read with every branch of its conditions, declares under them.
 	function takeBranches(mutates self, m ast.ParsedModule, source DirectorySource, typeName String, isTests bool)
@@ -329,9 +411,13 @@ export type DirectoryText implements Cloneable
 	// of the type that the target compiles, which may stand under one, and where there is none it is atEnd.
 	var afterFunctions as MemberPlace
 	var atEnd as MemberPlace
+	// afterForeign is, by its symbol, the place after each foreign function of the type that the target compiles.
+	var afterForeign as PlaceByName
+	// standings are what the files declare under each name of the foreign type and of the unions, which hints are held to.
+	var standings as Standings
 
 	static function none() returns DirectoryText
-		return DirectoryText{sources: StringArray.create(0), marks: OpenMarks.create(0), declarationMarks: OpenMarks.create(0), afterFunctions: MemberPlace.make(0, indent: "", isInLine: false), atEnd: MemberPlace.make(0, indent: "", isInLine: false)}
+		return DirectoryText{sources: StringArray.create(0), marks: OpenMarks.create(0), declarationMarks: OpenMarks.create(0), afterFunctions: MemberPlace.make(0, indent: "", isInLine: false), atEnd: MemberPlace.make(0, indent: "", isInLine: false), afterForeign: PlaceByName.new(), standings: Standings.none()}
 	end 'none'
 
 	// namesString is whether a source writes text as a string.
@@ -368,6 +454,11 @@ export type DirectoryText implements Cloneable
 		if not isDeclarations then marks.append(found)
 	end 'takeMarks'
 
+	// placeAfter is the place after the foreign function of the symbol. One that stands elsewhere is a miss.
+	function placeAfter(symbol String) returns MemberPlace throws Miss
+		return (try afterForeign.get(symbol) otherwise throw Miss.notFound).clone()
+	end 'placeAfter'
+
 	// placeEnd finds where members are added to the foreign type of the declarations, whose tree is given.
 	function placeEnd(mutates self, declarations DirectorySource, tree ast.Tree, foreignType ast.TypeDecl)
 		let text = declarations.text.clone()
@@ -375,24 +466,28 @@ export type DirectoryText implements Cloneable
 		let start = lineStartOf(text, at: closer)
 		let isInLine = not text.sliceBytes(start, endPos: closer).trim().isEmpty()
 		atEnd = MemberPlace.make(closer if isInLine else start, indent: "{indentationAt(text, at: closer)}\t", isInLine: isInLine)
-		let at = try lastMethodStart(tree, foreignType: foreignType) otherwise 'none'
-			afterFunctions = atEnd.clone()
-			return
-		end 'none'
-		let after = endOfDeclarationLine(tokensOf(declarations), from: at)
-		afterFunctions = MemberPlace.make(after, indent: indentationAt(text, at: at), isInLine: false)
+		let tokens = tokensOf(declarations)
+		afterFunctions = atEnd.clone()
+		var last = 0 as Count
+		for method in foreignType.methods 'methods'
+			let from = methodStart(tree, method: method)
+			// A method that is no foreign function starts at its `end`, after which the next line is the next member's.
+			let after = foreignFunctionEnd(tree, tokens: tokens, method: method) if isForeignFunction(method) else endOfDeclarationLine(tokens, from: from)
+			let place = MemberPlace.make(after, indent: indentationAt(text, at: from), isInLine: false)
+			if isForeignFunction(method) then afterForeign.insert(ast.foreignSymbol(tree, f: method), value: place.clone())
+			if from < last then continue 'methods'
+			last = from
+			afterFunctions = place
+		end 'methods'
 	end 'placeEnd'
 end 'DirectoryText'
 
-// lastMethodStart is where the last method of a type starts.
-function lastMethodStart(tree ast.Tree, foreignType ast.TypeDecl) returns Count throws Miss
-	let first = try foreignType.methods.get(0) otherwise throw Miss.notFound
-	var last = methodStart(tree, method: first)
-	for method in foreignType.methods 'methods'
-		last = max(last, methodStart(tree, method: method))
-	end 'methods'
-	return last
-end 'lastMethodStart'
+// foreignFunctionEnd is where the line after a foreign function of a type starts: after its `has symbol` where it has one,
+// which may stand below its signature.
+function foreignFunctionEnd(tree ast.Tree, tokens syntax.Tokens, method ast.FuncDecl) returns Count
+	let from = tree.startOf(method.symbol) as Count if method.symbol != 0 else methodStart(tree, method: method)
+	return endOfDeclarationLine(tokens, from: from)
+end 'foreignFunctionEnd'
 
 // methodStart is where a method of a foreign type starts: at what is reported of a foreign function, and at the end of any other.
 function methodStart(tree ast.Tree, method ast.FuncDecl) returns Count
@@ -560,7 +655,7 @@ end 'SourceTaken'
 function takenSource(mutates declared DirectoryDeclarations, mutates modules ParsedModules, source DirectorySource, typeName String, target ast.Target) returns SourceTaken
 	let isTests = source.path.endsWith(ast.testFileExtension)
 	match consumes parsedSource(source, target: target) 'source'
-		parsed(m) then declared.takeModule(m, modules: modules, typeName: typeName, isTests: isTests)
+		parsed(m) then declared.takeSource(m, source: source, modules: modules, typeName: typeName, isTests: isTests)
 		refused(errors) then return SourceTaken.unparsed(errors)
 	end 'source'
 	if not source.text.contains(conditionStart) then return SourceTaken.taken
@@ -611,8 +706,10 @@ export function presentDeclarations(declarations DirectorySource, others Directo
 	present.written.placeEnd(declarations, tree: own.tree, foreignType: foreignType)
 	// After every file is taken: a name that one of them declares is no mark in another.
 	for (at, m) in modules.enumerated() 'marks'
-		let found = present.declared.marksOf(m, source: try sources.get(at as ElementIndex) otherwise panic("safeffigen: a module with no source"))
+		let source = try sources.get(at as ElementIndex) otherwise panic("safeffigen: a module with no source")
+		let found = present.declared.marksOf(m, source: source)
 		present.written.takeMarks(found, isDeclarations: at == 0)
+		present.written.standings.take(m, source: source, typeName: typeName)
 	end 'marks'
 	return ReadPresent.read(present)
 end 'presentDeclarations'
@@ -678,6 +775,18 @@ function baseTypeName(tree ast.Tree, typeRef ast.NodeID) returns String
 	if tree.listLen(arguments) == 0 then return ast.typeRefWritten(tree, tr: typeRef)
 	return baseTypeName(tree, typeRef: tree.listAt(arguments, index: 0) as ast.NodeID)
 end 'baseTypeName'
+
+// foreignTypeMethods are the methods of td where it is the library's foreign type called typeName, and otherwise none.
+function foreignTypeMethods(td ast.TypeDecl, typeName String) returns ast.FuncDeclList
+	if td.name == typeName and ast.declaredForeignKind(td) == ast.ForeignKind.library then return td.methods.clone()
+	return ast.FuncDeclList.create(0)
+end 'foreignTypeMethods'
+
+// extensionMethods are the methods of x where it extends typeName, and otherwise none.
+function extensionMethods(tree ast.Tree, x ast.ExtensionDecl, typeName String) returns ast.FuncDeclList
+	if not x.isInt and ast.typeRefName(tree, id: x.target) == typeName then return x.methods.clone()
+	return ast.FuncDeclList.create(0)
+end 'extensionMethods'
 
 // lineStartOf is where the line of the byte at at starts.
 function lineStartOf(text String, at Count) returns Count

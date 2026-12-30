@@ -8,6 +8,8 @@ export enum NamedPlace
 	// parameter is one of a foreign function that is lent, where no word of a convention stands before the name.
 	parameter
 	foreignFunction
+	// local is a binding of a function body that the body reads again, as a parameter too is read.
+	local
 
 	// declaration is a file whose one declaration of the place is called name.
 	function declaration(name String) returns String
@@ -17,6 +19,7 @@ export enum NamedPlace
 			field gives "type T\n\tvar {name} as X\nend\n"
 			parameter gives "foreign type T has library \"l\"\n\tforeign function f({name} X)\nend\n"
 			foreignFunction gives "foreign type T has library \"l\"\n\tforeign function {name}()\nend\n"
+			local gives "function f()\n\tvar {name} = 1\n\tf({name}, b: {name})\nend 'f'\n"
 		end 'place'
 	end 'declaration'
 end 'NamedPlace'
@@ -31,10 +34,10 @@ export function takesName(place NamedPlace, name String) returns bool
 	let first = name.byteAt(0)
 	if first >= '0' and first <= '9' then return false
 	if not ast.isReserved(name) then return true
-	// An operand `Self` is the type, so no body reads a parameter of the name.
-	if place == NamedPlace.parameter and name == "Self" then return false
+	// An operand `Self` is the type, so no body reads a parameter or a local of the name.
+	if (place == NamedPlace.parameter or place == NamedPlace.local) and name == "Self" then return false
 	return match parseFile(diag.stdlibID, path: "name", text: place.declaration(name), everyBranch: false) 'parsed'
-		ok(module) gives declaredNameAt(module, place: place) == name
+		ok(module) gives place == NamedPlace.local or declaredNameAt(module, place: place) == name
 		err(_, _) gives false
 		recovered(_, _) gives false
 	end 'parsed'
@@ -62,5 +65,6 @@ function nameWithin(written ast.TypeDecl, place NamedPlace) returns String
 		field gives (try written.fields.get(0) otherwise return "").name.clone()
 		parameter gives (try (try written.methods.get(0) otherwise return "").params.get(0) otherwise return "").name.clone()
 		foreignFunction gives (try written.methods.get(0) otherwise return "").name.clone()
+		local gives panic("syntax: a local is declared in no type")
 	end 'place'
 end 'nameWithin'

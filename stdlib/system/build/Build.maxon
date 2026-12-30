@@ -61,19 +61,47 @@ public type ForeignLibrary
 	public var macros as StringArray
 	/// The one target the entry is for, spelled as `--target=` spells it. Empty means every target.
 	public var target as String
+	/// What the header does not say of the functions, at most one hint for each. Entries that share an `output` state
+	/// the same hints.
+	public var hints as ForeignHintArray
 
-	public static function create(name String, header String, library String, output String, only StringArray = StringArray.create(0), includes StringArray = StringArray.create(0), macros StringArray = StringArray.create(0), target String = "") returns ForeignLibrary
-		return ForeignLibrary{name: name.clone(), header: header.clone(), library: library.clone(), output: output.clone(), only: only.clone(), includes: includes.clone(), macros: macros.clone(), target: target.clone()}
+	public static function create(name String, header String, library String, output String, only StringArray = StringArray.create(0), includes StringArray = StringArray.create(0), macros StringArray = StringArray.create(0), target String = "", hints ForeignHintArray = ForeignHintArray.create(0)) returns ForeignLibrary
+		return ForeignLibrary{name: name.clone(), header: header.clone(), library: library.clone(), output: output.clone(), only: only.clone(), includes: includes.clone(), macros: macros.clone(), target: target.clone(), hints: hints.clone()}
 	end 'create'
 end 'ForeignLibrary'
 
 public typealias ForeignLibraryArray = Array with ForeignLibrary
+
+/// What a project file says of one C function of a foreign library beyond what its header says, listed in
+/// `ForeignLibrary.hints`.
+public type ForeignHint
+	/// The C function's name.
+	public var name as String
+	/// The parameters that the function writes its results to, at least one, each once: by its name, or by its
+	/// position, from 1, written in digits.
+	public var outputs as StringArray
+	/// The statuses that the function returns where it succeeds. Empty means that the hint does not say.
+	public var success as ForeignStatusArray
+	/// The C function that ends an output where the status means no success, stated only with `success`. Empty means
+	/// that the hint names none.
+	public var endsWith as String
+
+	public static function create(name String, outputs StringArray, success ForeignStatusArray = ForeignStatusArray.create(0), endsWith String = "") returns ForeignHint
+		return ForeignHint{name: name.clone(), outputs: outputs.clone(), success: success.clone(), endsWith: endsWith.clone()}
+	end 'create'
+end 'ForeignHint'
+
+public typealias ForeignHintArray = Array with ForeignHint
+
+public typealias ForeignStatusArray = Array with foreign.CInt64
 
 // The file a described build is written to, named by the driver before it runs a manifest. The compiler reads this
 // constant to name it (maxon-bin/projectfile), so that the two agree.
 public let BuildDescriptionVariable = "MAXON_BUILD_DESCRIPTION"
 
 let DescribedBuildSeparator = ",\n"
+
+let JsonItemSeparator = ", "
 
 // The compiler spells each of these keys too (maxon-bin/projectfile): a key that the two spell apart reads as
 // unstated, silently.
@@ -143,12 +171,11 @@ public type Build
 	end 'renderBuildConfig'
 
 	static function renderForeignLibraries(entries ForeignLibraryArray) returns String
-		var text = ""
+		var rendered = StringArray.create(0)
 		for entry in entries 'eachEntry'
-			if not text.isEmpty() then text = "{text}, "
-			text = "{text}{Build.renderForeignLibrary(entry)}"
+			rendered.push(Build.renderForeignLibrary(entry))
 		end 'eachEntry'
-		return text
+		return rendered.joined(separator: JsonItemSeparator)
 	end 'renderForeignLibraries'
 
 	// The compiler reads these keys under the same spellings (maxon-bin/projectfile).
@@ -156,8 +183,18 @@ public type Build
 		var text = "\{\"name\": {quotedText(entry.name)}, \"header\": {quotedText(entry.header)}, \"library\": {quotedText(entry.library)}, \"output\": {quotedText(entry.output)}"
 		text = "{text}, \"only\": [{Build.renderStringList(entry.only)}], \"includes\": [{Build.renderStringList(entry.includes)}], \"macros\": [{Build.renderStringList(entry.macros)}]"
 		if not entry.target.isEmpty() then text = "{text}, \"target\": {quotedText(entry.target)}"
-		return "{text}\}"
+		return "{text}, \"hints\": [{Build.renderForeignHints(entry.hints)}]\}"
 	end 'renderForeignLibrary'
+
+	static function renderForeignHints(hints ForeignHintArray) returns String
+		var rendered = StringArray.create(0)
+		for hint in hints 'eachHint'
+			var text = "\{\"name\": {quotedText(hint.name)}, \"outputs\": [{Build.renderStringList(hint.outputs)}], \"success\": [{hint.success.joined(separator: JsonItemSeparator)}]"
+			if not hint.endsWith.isEmpty() then text = "{text}, \"ends_with\": {quotedText(hint.endsWith)}"
+			rendered.push("{text}\}")
+		end 'eachHint'
+		return rendered.joined(separator: JsonItemSeparator)
+	end 'renderForeignHints'
 
 	// The compiler refuses a stated empty value, so an empty one is not stated.
 	static function statedField(key String, value String) returns String
@@ -166,12 +203,11 @@ public type Build
 	end 'statedField'
 
 	static function renderStringList(items StringArray) returns String
-		var text = ""
+		var rendered = StringArray.create(0)
 		for item in items 'eachItem'
-			if not text.isEmpty() then text = "{text}, "
-			text = "{text}{quotedText(item)}"
+			rendered.push(quotedText(item))
 		end 'eachItem'
-		return text
+		return rendered.joined(separator: JsonItemSeparator)
 	end 'renderStringList'
 end 'Build'
 
@@ -205,3 +241,6 @@ function writeBuildDescription(text String)
 		try File.writeText(path, content: described) otherwise panic("Build: the described build could not be written to '{destination}'")
 	#endif
 end 'writeBuildDescription'
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

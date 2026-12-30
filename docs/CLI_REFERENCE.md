@@ -1013,7 +1013,9 @@ names. Each function that a condition is about has it in its `conditions`; where
 ### Writing Foreign Declarations
 
 A project that lists a library in `foreignLibraries:` has `build`, `run` and `test` write and compare its declarations
-themselves ([C libraries](#c-libraries)).
+themselves ([C libraries](#c-libraries)). What a function writes through its parameters is said there, by the
+[hints](LANGUAGE_REFERENCE.md#what-a-function-writes) of the entry: `safeffi generate` takes none, and declares such a
+function as the header has it.
 
 `maxon safeffi generate` writes the Maxon declarations of a C library: a [`foreign type`](LANGUAGE_REFERENCE.md#foreign-libraries)
 over the library, with a `foreign function` for each function of the header that the library exports, and the records,
@@ -2712,6 +2714,18 @@ whatever its target, can be read; after that each target needs only its own
 sources, never into its staged copy of them. Where a file changed while the build was reading it, the build writes nothing
 and ends with an error that names it, and the next build starts from the new text. What was written stays where the compile
 then fails.
+
+**Hints.** A function that the entry has a [hint](LANGUAGE_REFERENCE.md#what-a-function-writes) for is written as a
+declaration `raw_<name> ... has symbol "<name>"` and a method under C's name, which returns what C writes, with one
+`<Type>Error` union for the statuses. The hinted function and the one that `endsWith:` names are declared whatever `only:`
+gives. Every `build`, `run`, `test`, `check`, `lint`, `safeffi check` and the language server hold the method and the union
+to the hint and to the declarations, reading no header, so also where an agreement holds: a method or a union that says
+something else, a member under C's name that is not the method, and a declaration that the method cannot call are
+[E3937](../maxon-bin/diag/codes.tsv#e3937), and a build writes nothing over them. A method or a union that is not there is
+lacking, which a build writes and `check`, `lint` and `safeffi check` report as
+[E3938](../maxon-bin/diag/codes.tsv#e3938). A hint that the header or the declarations do not bear out is
+[E3939](../maxon-bin/diag/codes.tsv#e3939), naming the entry and the hint. A method whose hint is taken out of the project
+file is a member like any other, and a build changes nothing of it.
 
 **Two libraries in one directory** share what the directory declares, since its files are one module: a constant, a
 typealias or a record that both headers declare is written once. A build writes each entry's file beside what the directory

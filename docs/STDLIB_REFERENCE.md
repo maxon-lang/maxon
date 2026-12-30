@@ -63,6 +63,8 @@ end 'main'
 | `DirectoryEntryArray` | `Array with DirectoryEntry` | Directory |
 | `ByteNeedleList` | `Array with ByteArray` | ByteSearch |
 | `ForeignLibraryArray` | `Array with ForeignLibrary` | Build |
+| `ForeignHintArray` | `Array with ForeignHint` | Build |
+| `ForeignStatusArray` | `Array with CInt64` | Build |
 | `FullRangeInt` / `FullRangeIntArray` | `int(i64.min to i64.max)` / `Array with FullRangeInt` | Builtins |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | Builtins |
 | `IndentDepth` | `int(0 to u64.max)` — a nesting depth while `Json` renders | Json |
@@ -11999,10 +12001,11 @@ end 'app'
 | `includes` | `StringArray` | Directories to search for the headers that `header` includes. |
 | `macros` | `StringArray` | C macros the header is read with, each `<name>[=<value>]`, as `1` where no value is given. |
 | `target` | `String` | The one target the entry is for, spelled as `--target=` spells it. Empty means every target. |
+| `hints` | `ForeignHintArray` | What the header does not say of the functions, at most one [`ForeignHint`](#foreignhint) for each. |
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `ForeignLibrary.create(name String, header String, library String, output String, only StringArray = empty, includes StringArray = empty, macros StringArray = empty, target String = "")` | `ForeignLibrary` | An entry with these fields. |
+| `ForeignLibrary.create(name String, header String, library String, output String, only StringArray = empty, includes StringArray = empty, macros StringArray = empty, target String = "", hints ForeignHintArray = empty)` | `ForeignLibrary` | An entry with these fields. |
 
 The build refuses, for every target, an entry that states no `name`, `header`, `library` or `output`; one whose
 `name` cannot be the name of a type, or that has a macro whose name is not one of C or whose value runs on past
@@ -12011,12 +12014,43 @@ its line (by a line end, a `\` at its end or a comment left open); one with a
 build's source root or lies in a directory the build does not read (a name that starts with `.`, `bin`,
 `obj`, or a directory that holds `.maxonignore`); and two entries that write one file for one target,
 including one with no `target` beside one with it, or under two names. An entry beside `directory` is refused: the delegated
-project states its own.
+project states its own. A [hint](#foreignhint) has its own refusals.
 
 Entries of different targets, each with its `target`, may write one `output` under one `name`. They then share
 [one file](LANGUAGE_REFERENCE.md#one-file-for-several-targets), in which what differs between the targets stands under
-`#if`.
+`#if`. Such entries state the same `hints`, in any order of the functions.
 
 A build for an entry's target fails ([E3939](../maxon-bin/diag/codes.tsv#e3939)) where its header or its library cannot be
 read. To build where they are absent, put the entry in the list only where they are there, with `File.exists` in the project
 file: the build then compiles the declarations as they are.
+
+### ForeignHint
+
+What a project file says of one C function of a foreign library beyond what its header says, listed in the
+`hints` of a [`ForeignLibrary`](#foreignlibrary): which parameters the function writes its results to, which
+statuses mean that it succeeded, and which function ends what it gave. The build writes the function as a method that
+returns its outputs ([What a Function Writes](LANGUAGE_REFERENCE.md#what-a-function-writes)).
+
+```maxon
+// app.maxproj
+export function app() returns ExitCode
+	let open = ForeignHint.create("sqlite3_open", outputs: ["ppDb"], success: [0], endsWith: "sqlite3_close")
+	let sqlite = ForeignLibrary.create("Sqlite", header: "vendor/sqlite3.h", library: "vendor/sqlite3.dll", output: "src/sqlite/sqlite.maxon", hints: [open])
+	Build.build("src", foreignLibraries: [sqlite])
+	return 0
+end 'app'
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | `String` | The C function's name. |
+| `outputs` | `StringArray` | The parameters that the function writes its results to, at least one, each once: by its name, or by its position, from 1, written in digits. |
+| `success` | `ForeignStatusArray` | The statuses that the function returns where it succeeds. Empty means that the hint does not say. |
+| `endsWith` | `String` | The C function that ends an output where the status means no success, stated only with `success`. Empty means that the hint names none. |
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ForeignHint.create(name String, outputs StringArray, success ForeignStatusArray = empty, endsWith String = "")` | `ForeignHint` | A hint with these fields. |
+
+The build refuses, for every target, a hint that states no `name`; one that lists no output, has an output with
+no name, or names one output twice; one with `endsWith` and no `success`; and two hints of an entry for one function.

@@ -5,13 +5,23 @@ let arrayFieldName = "values"
 
 extension Shapes
 	function functionShape(id Count, mutates reach Reach) returns ForeignFunction throws LeftOut
-		let f = table.itemAt(d.functions, at: id)
+		let f = table.itemAt(d.functions, at: id).clone()
 		let count = d.types.signatureAt(f.signature).parameters.count()
+		let role = roleOf(hints, name: f.name)
 		let names = parameterNamesOf(d, f: f)
+		let declaring = match role 'declaring'
+			plain or
+			ender gives Declaring.plain(f.symbol.clone(), names: names)
+			hinted(hint) gives self.hintedDeclaring(id, hint: hint, names: names, reach: reach)
+		end 'declaring'
 		var parts = ForeignParts.create(0)
 		for at in 0 upto count 'parameters'
-			let name = table.itemAt(names, at: at).clone()
-			var part = try self.parameterPart(id, at: at, name: name, reach: reach)
+			let name = table.itemAt(declaring.names, at: at).clone()
+			var part = match role 'part'
+				plain gives try self.parameterPart(id, at: at, name: name, nulls: declaring.nulls, reach: reach)
+				hinted gives try self.hintedPart(id, at: at, name: name, outputs: declaring.outputs, reach: reach)
+				ender gives self.enderPart(id, reach: reach)
+			end 'part'
 			part.name = name
 			parts.push(part)
 		end 'parameters'
@@ -19,10 +29,25 @@ extension Shapes
 		self.see(result, reach: reach)
 		var given = ForeignResult.unreturned
 		if not d.types.isVoid(result) 'given'
-			given = ForeignResult.returned(namedPart(try self.functionResult(id, reach: reach)))
+			given = ForeignResult.returned(namedPart(try self.functionResult(id, nulls: declaring.nulls, reach: reach)))
 		end 'given'
-		return ForeignFunction.make(f.symbol.clone(), parameters: parts, result: given)
+		var written = ForeignFunction.make(declaring.name.clone(), parameters: parts, result: given)
+		written.symbol = f.symbol.clone()
+		return written
 	end 'functionShape'
+
+	// hintedDeclaring is how the hinted function at id is declared: under another name, its own being its method's.
+	function hintedDeclaring(id Count, hint FunctionHint, names StringArray, mutates reach Reach) returns Declaring
+		let f = table.itemAt(d.functions, at: id).clone()
+		let outputs = try outputPositions(hint, names: names) otherwise panic("safeffigen: a hint of '{f.name}' that was not held to its parameters")
+		return Declaring.hinted(rawName(f.name), names: self.hintedNames(id, hint: hint, outputs: outputs, names: names.clone(), reach: reach), outputs: outputs)
+	end 'hintedDeclaring'
+
+	// hintedPart is a parameter of a hinted function: one of its outputs, or what it is without the hint.
+	function hintedPart(id Count, at Count, name String, outputs ParameterPositions, mutates reach Reach) returns ForeignPart throws LeftOut
+		if outputs.contains(at) then return try self.outputPart(id, at: at, reach: reach)
+		return try self.parameterPart(id, at: at, name: name, nulls: NullForm.address, reach: reach)
+	end 'hintedPart'
 
 	// name gives an item its name in the file.
 	function name(mutates self, key ItemKey, written String)
@@ -275,3 +300,20 @@ export function parameterNamesOf(d cheader.HeaderDeclarations, f cheader.CFuncti
 	end 'names'
 	return namesAt(syntax.NamedPlace.parameter, names: ofC, fallback: "parameter")
 end 'parameterNamesOf'
+
+// Declaring is what a function's declaration takes from what the hints make of it: its name, those of its parameters, which
+// of them are outputs, and how a null is written in it.
+type Declaring
+	let name as String
+	let names as StringArray
+	let outputs as ParameterPositions
+	let nulls as NullForm
+
+	static function plain(consumes name String, names StringArray) returns Declaring
+		return Declaring{name: name, names: names.clone(), outputs: ParameterPositions.create(0), nulls: NullForm.maybeNull}
+	end 'plain'
+
+	static function hinted(consumes name String, consumes names StringArray, consumes outputs ParameterPositions) returns Declaring
+		return Declaring{name: name, names: names, outputs: outputs, nulls: NullForm.address}
+	end 'hinted'
+end 'Declaring'

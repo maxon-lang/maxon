@@ -155,8 +155,12 @@ end 'pathFrom'
 // the build from its compile.
 function followedDeclarations(path String, options Options, mutates errs diag.ErrorList) returns ForeignLooks
 	let looks = lookedAt(options, use: AgreementUse.kept, errs: errs)
+	addHintFaults(errs, options: options)
 	if not errs.isEmpty() or not isAnyLacking(looks) then return looks
-	return writtenUnderLock(looks, path: path, options: options, errs: errs)
+	let written = writtenUnderLock(looks, path: path, options: options, errs: errs)
+	// A declaration that was written may be one that a method which is there is now held to.
+	if errs.isEmpty() then addHintFaults(errs, options: options)
+	return written
 end 'followedDeclarations'
 
 // lookedAt is each entry for the target of options as it stands: an agreement that holds, or what its declarations lack. errs
@@ -216,8 +220,37 @@ function lineFor(entry projectfile.ForeignEntry, target ast.Target) returns Gene
 	for pattern in entry.only 'only'
 		only.push(pattern.clone())
 	end 'only'
-	return GenerationLine.make(entry.header.clone(), library: entry.library.clone(), typeName: entry.name.clone(), output: entry.output.clone(), only: only, headers: headers, cTarget: cTarget, tests: false)
+	return GenerationLine.make(entry.header.clone(), library: entry.library.clone(), typeName: entry.name.clone(), output: entry.output.clone(), only: only, headers: headers, cTarget: cTarget, tests: false, hints: functionHints(entry.hints))
 end 'lineFor'
+
+// functionHints are the hints of an entry as the writer of declarations takes them.
+function functionHints(stated projectfile.ForeignHints) returns safeffigen.FunctionHints
+	var hints = safeffigen.FunctionHints.create(0)
+	for hint in stated 'hints'
+		var outputs = StringArray.create(0)
+		for output in hint.outputs 'outputs'
+			outputs.push(output.clone())
+		end 'outputs'
+		hints.push(safeffigen.FunctionHint.make(hint.name.clone(), outputs: outputs, status: hintStatus(hint.status)))
+	end 'hints'
+	return hints
+end 'functionHints'
+
+function hintStatus(stated projectfile.HintedStatus) returns safeffigen.HintStatus
+	return match stated 'status'
+		unsaid gives safeffigen.HintStatus.unsaid
+		success(codes) gives safeffigen.HintStatus.success(hintCodes(codes))
+		successOrEnded(codes, ender) gives safeffigen.HintStatus.successOrEnded(hintCodes(codes), ender: ender.clone())
+	end 'status'
+end 'hintStatus'
+
+function hintCodes(stated projectfile.StatusCodes) returns safeffigen.HintCodes
+	var codes = safeffigen.HintCodes.create(0)
+	for code in stated 'codes'
+		codes.push(code)
+	end 'codes'
+	return codes
+end 'hintCodes'
 
 function addReadLook(mutates looks ForeignLooks, entry projectfile.ForeignEntry, asked AskedAgreement, reason AgreementReason, options Options, mutates errs diag.ErrorList)
 	logReading(options, entry: entry, reason: reason)
@@ -674,6 +707,7 @@ function reportedDeclarations(place ProgramPlace, options Options) returns Repor
 	let plans = writtenPlans(looks, entries: entries)
 	let stops = not errs.isEmpty() or plans.containsWhere(function(plan DeclarationsPlan) gives plan.isMarked())
 	addLacking(errs, looks: looks, place: place, options: looking)
+	addHintFaults(errs, options: looking)
 	if stops then return ReportedDeclarations.make(errs, compiled: DeclarationCompile.stopped, plans: plans)
 	looking.heldSources = freeze(heldTexts(plans, place: place))
 	looking.foreignLooks = freeze(looks)
@@ -770,7 +804,7 @@ function addRefusal(mutates errs diag.ErrorList, entry projectfile.ForeignEntry,
 	match consumes refusal 'refusal'
 		input(line, input, why) then errs.push(atProjectFile(entry, code: diag.errForeignEntry, message: inputMessage(line, input: input, why: why)))
 		unreadHeader(unread) then errs.push(unreadHeader(entry, target: target, refusal: unread))
-		other(why) then errs.push(atProjectFile(entry, code: diag.errForeignEntry, message: diag.foreignEntryRefused(entry.name, target: target, why: why)))
+		other(why) then errs.push(entryRefused(entry, target: target, why: why))
 		unparsed(_, errors) then errs.append(errors)
 		shared(lines) then addSharedLines(errs, entry: entry, target: target, lines: lines)
 	end 'refusal'
@@ -779,6 +813,11 @@ end 'addRefusal'
 function atProjectFile(entry projectfile.ForeignEntry, code String, consumes message String) returns diag.CompileError
 	return diag.CompileError.at(code.clone(), message: message, file: entry.projectFile.clone(), line: 1, col: 1)
 end 'atProjectFile'
+
+// entryRefused says why the declarations of entry cannot be made of its header and library for target.
+function entryRefused(entry projectfile.ForeignEntry, target String, why String) returns diag.CompileError
+	return atProjectFile(entry, code: diag.errForeignEntry, message: diag.foreignEntryRefused(entry.name, target: target, why: why))
+end 'entryRefused'
 
 // inputMessage says of a file that line names, of the entry asked or of one that shares its declarations, why it is not taken.
 function inputMessage(line GenerationLine, input EntryInput, why String) returns String
@@ -804,7 +843,7 @@ function addDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEn
 	let header = plan.reading.header.clone()
 	let before = errs.count()
 	match checked 'checked'
-		noForeignType then errs.push(atProjectFile(entry, code: diag.errForeignEntry, message: diag.foreignEntryRefused(entry.name, target: "this build", why: "{entry.output} declares no foreign type '{entry.name}'")))
+		noForeignType then errs.push(entryRefused(entry, target: "this build", why: "{entry.output} declares no foreign type '{entry.name}'"))
 		uncompiled then panic("driver: a program with errors is compared with {header}")
 		compared(findings, headers) then addRefuted(errs, entry: entry, findings: findings, headers: headers, header: header, plan: plan, options: options, refuted: refuted)
 	end 'checked'

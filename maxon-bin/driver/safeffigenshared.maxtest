@@ -169,17 +169,17 @@ end 'ThereRun'
 // additionsTo is declarations with what a run of own adds to them.
 function additionsTo(declarations String, name String, own SharedTarget, others SharedTargets) returns String
 	let run = ThereRun.of(declarations, name: name, own: own, others: others)
-	let present = match consumes safeffigen.presentDeclarations(run.source, others: safeffigen.DirectorySources.create(0), typeName: generatedType, target: foreignTargetOf(own.cTarget)) 'present'
-		read(found) gives found
-		unparsed(path, _) gives panic("{path} does not parse:\n{declarations}")
-		noType gives panic("no foreign type:\n{declarations}")
-		typeElsewhere gives panic("the foreign type is elsewhere:\n{declarations}")
-	end 'present'
-	return match consumes safeffigen.generateAdditions(run.listing.clone(), library: run.library, request: run.request, bare: bareProject(own.cTarget), present: present.declared.clone()) 'generated'
-		added(additions) gives declarations.clone() if additions.isEmpty() else additions.declarationsWith(declarations, present: present.written)
-		refused(why) gives panic("nothing is added: {why}")
-	end 'generated'
+	return addedOnto(declarations, listing: run.listing, library: run.library, request: run.request, cTarget: own.cTarget)
 end 'additionsTo'
+
+// addedOnto is declarations with what a run of request on cTarget adds to them.
+function addedOnto(declarations String, listing cheader.HeaderWithMacros, library objects.LibraryFile, request safeffigen.GenerationRequest, cTarget cheader.CTarget) returns String
+	let present = presentOfText(declarations, cTarget: cTarget)
+	return match consumes safeffigen.generateAdditions(listing.clone(), library: library, request: request, bare: bareProject(cTarget), present: present.declared.clone()) 'generated'
+		added(additions) gives declarations.clone() if additions.isEmpty() else additions.declarationsWith(declarations, present: present.written)
+		refused(why) gives panic("nothing is added: {why}\n{declarations}")
+	end 'generated'
+end 'addedOnto'
 
 test 'what a target build adds to a shared file stands under the same conditions, outside the branches that are there'
 	let whole = headerFixture("shared.x64-windows+x64-linux.txt")
@@ -213,6 +213,7 @@ function pastedInto(declarations String, name String, own SharedTarget, others S
 		byHand(_, _, _) gives panic("{own.cTarget.rawValue} is to change by hand:\n{declarations}")
 		holds gives panic("{own.cTarget.rawValue} has nothing to paste into:\n{declarations}")
 		refused(why) gives panic("nothing to paste: {why}")
+		unwritten(why) gives panic("unwritten: {why}")
 	end 'answer'
 end 'pastedInto'
 
@@ -222,6 +223,7 @@ function expectNoLines(declarations String, name String, own SharedTarget, other
 		paste(lines) then panic("{own.cTarget.rawValue} is told to paste from line {lines.firstLine}:\n{lines.text}")
 		byHand(_, _, changed) then panic("{own.cTarget.rawValue} is to change by hand, into:\n{changed}")
 		refused(why) then panic("{own.cTarget.rawValue} is refused: {why}")
+		unwritten(why) then panic("unwritten: {why}")
 	end 'answer'
 end 'expectNoLines'
 
@@ -272,6 +274,7 @@ end 'indentedMore'
 function expectRefusedLines(declarations String, own SharedTarget, others SharedTargets, why String)
 	match consumes linesFor(declarations, name: "paste", own: own, others: others) 'answer'
 		refused(said) then expectLines(said, expected: why, label: "why no lines are given")
+		unwritten(said) then panic("unwritten: {said}")
 		holds then panic("nothing stands against {own.cTarget.rawValue}:\n{declarations}")
 		paste(lines) then panic("lines are given:\n{lines.text}")
 		byHand(_, _, changed) then panic("changes by hand are given, into:\n{changed}")
@@ -292,6 +295,7 @@ type ByHand
 			holds gives panic("nothing stands against {own.cTarget.rawValue}:\n{declarations}")
 			paste(lines) gives panic("lines are given:\n{lines.text}")
 			refused(why) gives panic("refused: {why}")
+			unwritten(why) gives panic("unwritten: {why}")
 		end 'answer'
 	end 'of'
 end 'ByHand'
@@ -366,6 +370,7 @@ test 'a library constant that another file declares is not asked of the declarat
 	match consumes linesFor(moved, name: "paste", own: pasteLinux(), others: [windowsShared()]) 'answer'
 		holds then return
 		refused(why) then panic("refused: {why}")
+		unwritten(why) then panic("unwritten: {why}")
 		paste(lines) then panic("lines are given:\n{lines.text}")
 		byHand(_, _, changed) then panic("changes by hand are given, into:\n{changed}")
 	end 'answer'
@@ -383,6 +388,7 @@ function rewrittenRun(written String, separator String) returns String throws Te
 		byHand(_, _, changed) gives panic("to change by hand, into:\n{changed}")
 		holds gives panic("nothing to paste")
 		refused(why) gives panic("refused: {why}")
+		unwritten(why) gives panic("unwritten: {why}")
 	end 'answer'
 end 'rewrittenRun'
 
@@ -394,4 +400,141 @@ test 'a declaration under another name declares the function of its symbol, and 
 	expectAgrees(onLine, header: headerFixture("paste.h"), targets: [pasteLinux()])
 	let below = try rewrittenRun(written, separator: "\n\t\t")
 	try Expect.contains(below, needle: "{linuxArm}\n\t\t\thas symbol \"lib_run\"\n\t#endif\n")
+	expectCompiles(below, cTarget: pasteLinux().cTarget)
+	expectCompiles(below, cTarget: windowsShared().cTarget)
 end 'a declaration under another name declares the function of its symbol, and keeps its clause where it is written again'
+
+// splitHandles is a header whose targets differ in the functions that they have and in what one of them writes its result to.
+let splitHandles = "typedef struct db db;\nint close_db(db *d);\nint open_db(const char *name, db **out);\n#ifdef _WIN32\nint fill(const int *values, int *filled);\nint window_of(db *d, int *id);\n#else\nint fill(const int *values, long *filled);\n#endif\n"
+
+function splitHints() returns safeffigen.FunctionHints
+	return [ending("open_db", outputs: ["out"], codes: [0], ender: "close_db"), hintNamed("fill", outputs: ["filled"]), hintNamed("window_of", outputs: ["id"])]
+end 'splitHints'
+
+// splitFileOf is the file that is written for own alone of splitHandles with its hints.
+function splitFileOf(own SharedTarget) returns String
+	return writtenBy(hintedFile(splitHandles, own: own, others: SharedTargets.create(0), hints: splitHints())).text.clone()
+end 'splitFileOf'
+
+// HintedRun is what a run of own with hints takes of the header text, over declarations that are there or for a new file.
+type HintedRun
+	let listing as cheader.HeaderWithMacros
+	let library as objects.LibraryFile
+	let request as safeffigen.GenerationRequest
+
+	static function of(header String, own SharedTarget, others SharedTargets, hints safeffigen.FunctionHints, isNew bool) returns HintedRun
+		let listing = listingOf(["held.h", header.clone()], header: "held.h", cTarget: own.cTarget)
+		var request = ownRequest("held.h", own: own)
+		request.hints = hints.clone()
+		for other in others 'others'
+			if isNew then request.sharing.push(sharingEntry(other, header: header))
+			if not isNew then request.sharing.push(safeffigen.SharingEntry.withoutLibrary(other.cTarget, only: other.only.clone()))
+		end 'others'
+		let library = ownLibraryOf(own, listing: listing)
+		return HintedRun{listing: listing, library: library, request: request}
+	end 'of'
+end 'HintedRun'
+
+function everything(cTarget cheader.CTarget) returns SharedTarget
+	return SharedTarget.of(cTarget, only: StringArray.create(0))
+end 'everything'
+
+function hintedFile(header String, own SharedTarget, others SharedTargets, hints safeffigen.FunctionHints) returns safeffigen.GeneratedDeclarations
+	let run = HintedRun.of(header, own: own, others: others, hints: hints, isNew: true)
+	return safeffigen.generate(run.listing.clone(), library: run.library, request: run.request, bare: bareProject(own.cTarget))
+end 'hintedFile'
+
+// hintedAdditions is declarations with what a run of own with hints adds to them.
+function hintedAdditions(declarations String, header String, own SharedTarget, others SharedTargets, hints safeffigen.FunctionHints) returns String
+	let run = HintedRun.of(header, own: own, others: others, hints: hints, isNew: false)
+	return addedOnto(declarations, listing: run.listing, library: run.library, request: run.request, cTarget: own.cTarget)
+end 'hintedAdditions'
+
+function hintedPasted(consumes answer safeffigen.LinesForTarget, declarations String) returns String
+	return match consumes answer 'answer'
+		paste(lines) gives lines.appliedTo(declarations)
+		byHand(_, _, changed) gives panic("to change by hand, into:\n{changed}")
+		holds gives panic("nothing to paste into:\n{declarations}")
+		refused(why) gives panic("nothing to paste: {why}")
+		unwritten(why) gives panic("unwritten: {why}")
+	end 'answer'
+end 'hintedPasted'
+
+// linesOfTarget is declarations, written for others, with the lines that own's build says to paste.
+function linesOfTarget(declarations String, header String, own SharedTarget, others SharedTargets, hints safeffigen.FunctionHints) returns String
+	let run = HintedRun.of(header, own: own, others: others, hints: hints, isNew: false)
+	let source = safeffigen.DirectorySource.make("held.maxon", text: declarations.clone())
+	return hintedPasted(safeffigen.linesForTarget(source, listing: run.listing, library: run.library, request: run.request, bare: bareProject(own.cTarget)), declarations: declarations)
+end 'linesOfTarget'
+
+function linesOfRefuted(declarations String, header String, own SharedTarget, others SharedTargets, hints safeffigen.FunctionHints, refuted String) returns String
+	let run = HintedRun.of(header, own: own, others: others, hints: hints, isNew: false)
+	let source = safeffigen.DirectorySource.make("held.maxon", text: declarations.clone())
+	let names = safeffigen.RefutedNames from [safeffigen.RefutedName.make(refuted.clone(), isFunction: true)]
+	return hintedPasted(safeffigen.linesForRefuted(source, listing: run.listing, library: run.library, request: run.request, bare: bareProject(own.cTarget), refuted: names), declarations: declarations)
+end 'linesOfRefuted'
+
+// expectHolds holds declarations to their header and to the compiler, the bodies of their methods too, on each target.
+function expectHintedHolds(text String, header String, targets SharedTargets)
+	expectAgrees(text, header: header, targets: targets)
+	for one in targets 'targets'
+		expectCompiles(text, cTarget: one.cTarget)
+	end 'targets'
+end 'expectHintedHolds'
+
+test 'the lines for a target that lacks a hinted function leave out its method with it'
+	let windows = everything(cheader.CTarget.x64Windows)
+	let linux = everything(cheader.CTarget.x64Linux)
+	let written = splitFileOf(windows)
+	let decided = hintedAdditions(replacedIn(written, old: "values DecidePointer", made: "values Array with CInt"), header: splitHandles, own: windows, others: SharedTargets.create(0), hints: splitHints())
+	try Expect.contains(decided, needle: "function fill(mutates self, values Array with CInt) returns (CInt, CInt) throws ForeignError\n")
+	let pasted = linesOfTarget(decided, header: splitHandles, own: linux, others: [windows.clone()], hints: splitHints())
+	try Expect.contains(pasted, needle: "\t#if os(Windows)\n\t\t// window_of as its hint has it: C's result, then id.\n\t\tfunction window_of(")
+	try Expect.contains(pasted, needle: "\t#if os(Windows)\n\t\t// int window_of(db *d, int *id);\n\t\tforeign function raw_window_of(")
+	// `fill` writes another type on Linux, which a comparison refutes: the raw line and the method that calls it move together,
+	// with what was decided in the line that is there.
+	let settled = linesOfRefuted(pasted, header: splitHandles, own: linux, others: [windows.clone()], hints: splitHints(), refuted: "fill")
+	try Expect.contains(settled, needle: "#elseif os(Linux)\n\t\t// int fill(const int *values, long *filled);\n\t\t// values: ")
+	try Expect.contains(settled, needle: "foreign function raw_fill(values Array with CInt, mutates filled CLong) returns CInt has symbol \"fill\"\n")
+	try Expect.contains(settled, needle: "#elseif os(Linux)\n\t\t// fill as its hint has it: C's result, then filled.\n\t\tfunction fill(mutates self, values Array with CInt) returns (CInt, CLong) throws ForeignError\n\t\t\tvar filled = 0 as CLong\n")
+	expectHintedHolds(settled, header: splitHandles, targets: [windows.clone(), linux.clone()])
+	// Each target's build then adds nothing, and a method taken out of an arm is put back into it.
+	expectLines(hintedAdditions(settled, header: splitHandles, own: linux, others: [windows.clone()], hints: splitHints()), expected: settled, label: "Linux lacks nothing")
+	expectLines(hintedAdditions(settled, header: splitHandles, own: windows, others: [linux.clone()], hints: splitHints()), expected: settled, label: "Windows lacks nothing")
+	let from = "\t\t// fill as its hint has it: C's result, then filled.\n\t\tfunction fill(mutates self, values Array with CInt) returns (CInt, CLong)"
+	let lacking = replacedIn(settled, old: spanOf(settled, first: from, last: "\t\tend 'fill'\n"), made: "")
+	let added = hintedAdditions(lacking, header: splitHandles, own: linux, others: [windows.clone()], hints: splitHints())
+	try Expect.contains(added, needle: "function fill(mutates self, values Array with CInt) returns (CInt, CLong) throws ForeignError\n")
+	expectHintedHolds(added, header: splitHandles, targets: [windows.clone(), linux.clone()])
+end 'the lines for a target that lacks a hinted function leave out its method with it'
+
+test 'a hint that the header of a target does not bear out keeps that target\'s run from a shared file'
+	let windows = everything(cheader.CTarget.x64Windows)
+	let linux = everything(cheader.CTarget.x64Linux)
+	let written = splitFileOf(windows)
+	let run = HintedRun.of(splitHandles, own: linux, others: [windows.clone()], hints: [hintNamed("fill", outputs: ["values"])], isNew: false)
+	let source = safeffigen.DirectorySource.make("held.maxon", text: written.clone())
+	match consumes safeffigen.linesForTarget(source, listing: run.listing, library: run.library, request: run.request, bare: bareProject(linux.cTarget)) 'answer'
+		unwritten(why) then try Expect.contains(why, needle: "the hint of `fill`: `values` of `fill` is `const int *`, which a hint does not take yet")
+		holds then panic("the hint is taken")
+		paste(lines) then panic("lines are given:\n{lines.text}")
+		byHand(_, _, changed) then panic("changes by hand are given, into:\n{changed}")
+		refused(why) then panic("refused: {why}")
+	end 'answer'
+end 'a hint that the header of a target does not bear out keeps that target\'s run from a shared file'
+
+test 'a shared file written anew keeps a hint of a function that another target alone has'
+	let windows = everything(cheader.CTarget.x64Windows)
+	let linux = everything(cheader.CTarget.x64Linux)
+	// Linux's header lacks `window_of`, which the library of Windows exports.
+	let file = writtenBy(hintedFile(splitHandles, own: linux, others: [windows.clone()], hints: splitHints()))
+	try Expect.isFalse(file.text.contains("window_of"), message: file.text)
+	try Expect.contains(file.text, needle: "function open_db(mutates self, name String) returns db throws LibError\n")
+	let added = hintedAdditions(file.text, header: splitHandles, own: windows, others: [linux.clone()], hints: splitHints())
+	try Expect.contains(added, needle: "function window_of(mutates self, d db) returns (CInt, CInt) throws ForeignError\n")
+	// Linux then keeps the hint for what the declarations have.
+	expectLines(hintedAdditions(added, header: splitHandles, own: linux, others: [windows.clone()], hints: splitHints()), expected: added, label: "Linux lacks nothing")
+	var misspelled = splitHints()
+	misspelled.push(hintNamed("windows_of", outputs: ["id"]))
+	expectNoFile(hintedFile(splitHandles, own: linux, others: [windows.clone()], hints: misspelled), why: "the hint of `windows_of`: it names no function that the library's own headers declare: correct its `name:`, or take the hint out")
+end 'a shared file written anew keeps a hint of a function that another target alone has'

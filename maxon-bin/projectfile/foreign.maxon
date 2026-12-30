@@ -11,6 +11,7 @@ enum ForeignField
 	includes = "includes"
 	macros = "macros"
 	target = "target"
+	hints = "hints"
 
 	// want is what a refusal of the field's value asks the author for.
 	function want() returns String
@@ -23,6 +24,7 @@ enum ForeignField
 			includes gives "give a list of directories to search for included headers"
 			macros gives "give a list of `<name>[=<value>]`, each name one of C and each value ending on its line with no comment left open"
 			target gives "name one of {ast.targetRoster()}, or leave it out for every target"
+			hints gives "give a list of `ForeignHint`, one for each C function that it speaks of, or leave it out"
 		end 'field'
 	end 'want'
 end 'ForeignField'
@@ -35,8 +37,8 @@ end 'EntryTargets'
 
 // ForeignEntry is one library of a described build: the foreign type that takes the declarations, the C header, the
 // library's file, the file of declarations, the patterns of the functions to declare (none for every one), the directories
-// of included headers, the macros, and the targets it is for. Its paths are read against the project file's directory.
-// projectFile, the file that lists it, is no part of whether two are the same entry (sameAs).
+// of included headers, the macros, the targets it is for and the hints of its functions. Its paths are read against the
+// project file's directory. projectFile, the file that lists it, is no part of an entry's identity (identityKey).
 export type ForeignEntry
 	export var name as String
 	export var header as String
@@ -46,11 +48,12 @@ export type ForeignEntry
 	export var includes as ast.StringList
 	export var macros as ast.StringList
 	export var target as EntryTargets
+	export var hints as ForeignHints
 	export var projectFile as String
 
 	// make is the entry of those values, which the caller holds to what a build can take of them (foreignEntries).
-	export static function make(consumes name String, consumes header String, consumes library String, consumes output String, consumes only ast.StringList, consumes includes ast.StringList, consumes macros ast.StringList, consumes target EntryTargets, consumes projectFile String) returns ForeignEntry
-		return ForeignEntry{name: name, header: header, library: library, output: output, only: only, includes: includes, macros: macros, target: target, projectFile: projectFile}
+	export static function make(consumes name String, consumes header String, consumes library String, consumes output String, consumes only ast.StringList, consumes includes ast.StringList, consumes macros ast.StringList, consumes target EntryTargets, consumes hints ForeignHints, consumes projectFile String) returns ForeignEntry
+		return ForeignEntry{name: name, header: header, library: library, output: output, only: only, includes: includes, macros: macros, target: target, hints: hints, projectFile: projectFile}
 	end 'make'
 
 	// read is the entry that the object view describes.
@@ -76,7 +79,8 @@ export type ForeignEntry
 		end 'includes'
 		let macros = try view.strings(ForeignField.macros.rawValue, required: false)
 		try requireMacros(macros)
-		return ForeignEntry.make(name, header: header, library: library, output: output, only: only, includes: includes, macros: macros, target: target, projectFile: view.manifest.clone())
+		let hints = try hintsStated(view)
+		return ForeignEntry.make(name, header: header, library: library, output: output, only: only, includes: includes, macros: macros, target: target, hints: hints, projectFile: view.manifest.clone())
 	end 'read'
 
 	// projectFileName is projectFile as a message names it.
@@ -114,12 +118,38 @@ export type ForeignEntry
 		end 'target'
 	end 'targetWords'
 
+	// identityKey is a text that two entries share exactly where they are the same entry.
+	export function identityKey() returns String
+		var h = table.Hasher.new()
+		h.addText(name)
+		h.addText(header)
+		h.addText(library)
+		h.addText(output)
+		addTexts(h, texts: only)
+		addTexts(h, texts: includes)
+		addTexts(h, texts: macros)
+		h.addText(self.targetWords())
+		h.addCount(hints.count())
+		for hint in hints 'hints'
+			digestForeignHint(h, v: hint)
+		end 'hints'
+		return h.digest().hex()
+	end 'identityKey'
+
 	function sameAs(other ForeignEntry) returns bool
-		return name == other.name and header == other.header and library == other.library and output == other.output and ast.sameStrings(only, b: other.only) and ast.sameStrings(includes, b: other.includes) and ast.sameStrings(macros, b: other.macros) and self.targetWords() == other.targetWords()
+		return self.identityKey() == other.identityKey()
 	end 'sameAs'
 end 'ForeignEntry'
 
 export typealias ForeignEntries = Array with ForeignEntry
+
+// addTexts adds texts after their count, so that where one list ends and the next begins is part of the digest.
+function addTexts(mutates h table.Hasher, texts ast.StringList)
+	h.addCount(texts.count())
+	for text in texts 'texts'
+		h.addText(text)
+	end 'texts'
+end 'addTexts'
 
 function requireMacros(macros ast.StringList) throws FieldFault
 	for macro in macros 'macros'
@@ -137,7 +167,7 @@ end 'targetStated'
 
 // foreignEntries are the entries that description lists for a build of the source root source, none where it lists none.
 function foreignEntries(description Description, source String) returns ForeignEntries throws FieldFault
-	let views = try description.foreignViews()
+	let views = try description.objects(foreignLibrariesKey, wrong: FieldError.notAListOfForeignLibraries)
 	var entries = ForeignEntries.create(0)
 	var places = project.Places.new()
 	for i in 0 upto views.count() 'entries'
@@ -157,15 +187,15 @@ end 'foreignEntries'
 function requireReadByTheBuild(entry ForeignEntry, label String, source String, mutates places project.Places) throws FieldFault
 	let output = entry.output.clone()
 	let outputName = ast.lastComponent(output)
-	if not project.endsWithMaxon(outputName) then throw outputFault(label, problem: "holds `{output}`, which does not end in `{project.sourceExtension}`: name a `{project.sourceExtension}` file below `{source}`")
-	if project.isLeftOutFileName(outputName) then throw outputFault(label, problem: "holds `{output}`, whose name starts with `.`, which the build does not read: name a `{project.sourceExtension}` file whose name does not start with `.`")
-	let rest = try belowRoot(source, path: output, places: places) otherwise throw outputFault(label, problem: unheldOutput(output, source: source))
+	if not project.endsWithMaxon(outputName) then throw entryFault(label, field: ForeignField.output, problem: "holds `{output}`, which does not end in `{project.sourceExtension}`: name a `{project.sourceExtension}` file below `{source}`")
+	if project.isLeftOutFileName(outputName) then throw entryFault(label, field: ForeignField.output, problem: "holds `{output}`, whose name starts with `.`, which the build does not read: name a `{project.sourceExtension}` file whose name does not start with `.`")
+	let rest = try belowRoot(source, path: output, places: places) otherwise throw entryFault(label, field: ForeignField.output, problem: unheldOutput(output, source: source))
 	var dir = source.clone()
 	let names = rest.split(FilePath.separator())
 	for i in 1 upto names.count() 'directories'
 		let name = names.get(i - 1)
 		dir = FilePath.joinedSpelling(dir, name: name)
-		if not project.isWalked(dir, isGiven: false) then throw outputFault(label, problem: "holds `{output}`, which is in `{dir}`, a directory that the build does not read: name a file in a directory that it reads, whose name does not start with `.` and is not `bin` or `obj`, and that holds no `{project.ignoreMarkerName}`")
+		if not project.isWalked(dir, isGiven: false) then throw entryFault(label, field: ForeignField.output, problem: "holds `{output}`, which is in `{dir}`, a directory that the build does not read: name a file in a directory that it reads, whose name does not start with `.` and is not `bin` or `obj`, and that holds no `{project.ignoreMarkerName}`")
 	end 'directories'
 end 'requireReadByTheBuild'
 
@@ -174,18 +204,20 @@ function unheldOutput(output String, source String) returns String
 	return "holds `{output}`, which is not below the build's source root `{source}`, so the build would not read it: name a file below `{source}`"
 end 'unheldOutput'
 
-// requireOwnOutput refuses an entry that writes the file of one of the earlier entries for a target that takes both, or under
-// another name of the foreign type that the file declares.
+// requireOwnOutput refuses an entry that writes the file of one of the earlier entries for a target that takes both, under
+// another name of the foreign type that the file declares, or with other hints.
 function requireOwnOutput(entry ForeignEntry, label String, earlier ForeignEntries, mutates places project.Places) throws FieldFault
 	for other in earlier 'earlier'
 		if not places.samePlace(entry.output, b: other.output) then continue 'earlier'
 		if let targets = try entry.bothFor(other) 'both'
-			throw outputFault(label, problem: "holds `{entry.output}`, which the entry `{other.name}` writes too for {targets}: a target takes one entry for each output, so give each its own `{ForeignField.output.rawValue}`, or each its own `{ForeignField.target.rawValue}`")
+			throw entryFault(label, field: ForeignField.output, problem: "holds `{entry.output}`, which the entry `{other.name}` writes too for {targets}: a target takes one entry for each output, so give each its own `{ForeignField.output.rawValue}`, or each its own `{ForeignField.target.rawValue}`")
 		end 'both'
-		if entry.name != other.name then throw outputFault(label, problem: "holds `{entry.output}`, which the entry `{other.name}` writes for {other.targetWords()}: the entries that share a file declare one foreign type, so name this one `{other.name}` too, or give each its own `{ForeignField.output.rawValue}`")
+		if entry.name != other.name then throw entryFault(label, field: ForeignField.output, problem: "holds `{entry.output}`, which the entry `{other.name}` writes for {other.targetWords()}: the entries that share a file declare one foreign type, so name this one `{other.name}` too, or give each its own `{ForeignField.output.rawValue}`")
+		let differing = try differingHint(entry.hints, b: other.hints) otherwise continue 'earlier'
+		throw entryFault(label, field: ForeignField.hints, problem: "holds hints that differ at `{differing}` from those of the entry `{other.name}` for {other.targetWords()}, which writes `{entry.output}` too: the entries that share a file declare the same methods, so state the same hints in each, or give each its own `{ForeignField.output.rawValue}`")
 	end 'earlier'
 end 'requireOwnOutput'
 
-function outputFault(label String, problem String) returns FieldFault
-	return FieldFault.entry(label.clone(), field: ForeignField.output.rawValue, problem: problem.clone())
-end 'outputFault'
+function entryFault(label String, field ForeignField, problem String) returns FieldFault
+	return FieldFault.entry(label.clone(), path: "`{field.rawValue}`", problem: problem.clone())
+end 'entryFault'

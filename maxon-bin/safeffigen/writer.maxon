@@ -39,12 +39,14 @@ type Writer
 	var present as DirectoryDeclarations
 	var gained as Reach
 	var isAdding as bool
+	// methods are those that the hints give and the declarations lack.
+	var methods as PreparedMethods
 
 	static function of(consumes listing cheader.HeaderWithMacros, request GenerationRequest, consumes found FoundLibrary, consumes others TargetLibraries, consumes present DirectoryDeclarations, isAdding bool, bare ast.Project) returns Writer
 		var read = listing
 		let macros = exchange(read.macros, value: cheader.COwnMacros.create(0))
 		let shapes = Shapes.of(read.declarations, macros: macros, request: request, present: present, constantNumbers: try ast.PointerNumbers.bounded(ast.writtenNumberBounds(bare)) otherwise ast.PointerNumbers.nullOnly)
-		return Writer{shapes: shapes, request: request.clone(), found: found, others: others, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), setAside: ItemKeys.new(), partialEnums: EnumMarks.new(), unasked: Items.create(0), libraryName: "", file: ForeignFile.empty(), present: present, gained: Reach.new(), isAdding: isAdding}
+		return Writer{shapes: shapes, request: request.clone(), found: found, others: others, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), setAside: ItemKeys.new(), partialEnums: EnumMarks.new(), unasked: Items.create(0), libraryName: "", file: ForeignFile.empty(), present: present, gained: Reach.new(), isAdding: isAdding, methods: PreparedMethods.create(0)}
 	end 'of'
 
 	// find finds the functions, the constants and every declaration that they need, in turn. The functions that the
@@ -54,13 +56,15 @@ type Writer
 			let f = table.itemAt(shapes.d.functions, at: id).clone()
 			if not shapes.d.isOwn(f.place) then continue 'functions'
 			let isDeclared = present.declaresFunction(f.symbol)
-			if not isDeclared and not self.isAsked(f.name) then continue 'functions'
+			let isWrapped = isHinted(request.hints, name: f.name)
+			if not isDeclared and not self.isAsked(f.name) and not hintsSpeakOf(request.hints, name: f.name) then continue 'functions'
 			if not isDeclared and present.declaresFunctionElsewhere(f.symbol) 'elsewhere'
 				// One that only other targets ask for, or that would be left out for this one, stands where it belongs.
-				if request.wants(f.name) and self.isWritable(id) then self.keepApart(f.name, why: self.conditionToChange(present.whereElsewhere(f.symbol, isFunction: true)))
+				if request.wantsFunction(f.name) and self.isWritable(id) then self.keepApart(f.name, why: self.conditionToChange(present.whereElsewhere(f.symbol, isFunction: true)))
 				continue 'functions'
 			end 'elsewhere'
-			let isTaken = not isDeclared and present.hasMember(f.symbol)
+			// A hinted function is declared under another name, its own being its method's.
+			let isTaken = not isDeclared and not isWrapped and present.hasMember(f.symbol)
 			if isTaken then self.leaveFunction(id, why: "`{request.typeName}` has a member of that name already", isNameTaken: true)
 			if not isTaken then self.findFunction(id)
 		end 'functions'
@@ -143,9 +147,9 @@ type Writer
 	function takersOf(name String) returns StringArray
 		var takers = StringArray.create(0)
 		for cTarget in shapes.targets 'targets'
-			if cTarget == shapes.d.cTarget and request.wants(name) then takers.push(cTarget.rawValue)
+			if cTarget == shapes.d.cTarget and request.wantsFunction(name) then takers.push(cTarget.rawValue)
 			for other in request.sharing 'sharing'
-				if other.cTarget == cTarget and matchesOnly(other.only, name: name) then takers.push(cTarget.rawValue)
+				if other.cTarget == cTarget and (matchesOnly(other.only, name: name) or hintsSpeakOf(request.hints, name: name)) then takers.push(cTarget.rawValue)
 			end 'sharing'
 		end 'targets'
 		return takers
@@ -157,7 +161,7 @@ type Writer
 		if f.isInline then throw LeftOut.because("is an inline function")
 		try self.requireExported(f)
 		// A function that is declared has the name that its declaration gives it.
-		if not present.declaresFunction(f.symbol) then try requireWritableName(f.symbol)
+		if not present.declaresFunction(f.symbol) and not isHinted(request.hints, name: f.name) then try requireWritableName(f.symbol)
 		try shapes.requireSignature(shapes.d.types.signatureAt(f.signature))
 		if let why = try f.undecided.why() 'undecided'
 			throw LeftOut.because(shapes.undecidedText(why))
@@ -169,7 +173,7 @@ type Writer
 	function requireExported(f cheader.CFunction) throws LeftOut
 		var lacking = found.lackingText(f.symbol, file: request.libraryFile)
 		var isAskedByTheirs = false
-		if not (request.wants(f.name) or present.declaresFunction(f.symbol)) 'theirs'
+		if not (request.wantsFunction(f.name) or present.declaresFunction(f.symbol)) 'theirs'
 			for other in others 'others'
 				if not other.wants(f.name) then continue 'others'
 				if other.found.exported.has(f.symbol) then return
@@ -410,6 +414,17 @@ type Writer
 		file.topNames.push(libraryName.clone())
 		file.topNames.push(request.typeName.clone())
 		file.topNames.append(present.names())
+		let thrown = errorUnionName(request.typeName)
+		if self.throwsStatuses() 'thrown'
+			file.topNames.push(thrown.clone())
+			if not present.declares(thrown) 'undeclared'
+				blocks.push(errorUnionText(request.typeName))
+				file.writtenNames.push(thrown.clone())
+			end 'undeclared'
+		end 'thrown'
+		for method in methods 'methods'
+			file.writtenNames.push(method.name.clone())
+		end 'methods'
 		blocks.push(self.foreignTypeText())
 		self.assumeOfKinds()
 		let text = "{self.headText()}\n{blocks.joined(separator: "\n")}"
@@ -437,10 +452,27 @@ type Writer
 		file.topNames.push(libraryName.clone())
 		file.topNames.push(request.typeName.clone())
 		file.topNames.append(present.names())
+		let thrown = errorUnionName(request.typeName)
+		if self.throwsStatuses() and not present.declares(thrown) 'thrown'
+			if present.declaresElsewhere(thrown) then self.keepApart(thrown.clone(), why: self.conditionToChange(present.whereElsewhere(thrown, isFunction: false)))
+			if not present.declaresElsewhere(thrown) 'here'
+				blocks.push(errorUnionText(request.typeName))
+				declarations.push(thrown.clone())
+			end 'here'
+		end 'thrown'
 		var added = ForeignFunctions.create(0)
 		let members = self.memberBlocks(added)
+		var following = FollowingMethods.create(0)
+		for method in methods 'methods'
+			// The declaration that it goes with may be one that the file keeps out.
+			if not method.isKept(functionIds) then continue 'methods'
+			declarations.push(method.name.clone())
+			if let there = try method.following() 'there'
+				following.push(there)
+			end 'there'
+		end 'methods'
 		self.assumeOfKinds()
-		return ForeignAdditions.of(exchange(file, value: ForeignFile.empty()), added: added, members: members, blocks: blocks, declarationNames: declarations, head: self.originLines(), isShared: not request.sharing.isEmpty())
+		return ForeignAdditions.of(exchange(file, value: ForeignFile.empty()), added: added, members: members, following: following, blocks: blocks, declarationNames: declarations, head: self.originLines(), isShared: not request.sharing.isEmpty())
 	end 'writeAdditions'
 
 	// memberBlocks are the declarations of the functions as they stand in the foreign type, those next to each other that the same
@@ -461,7 +493,7 @@ type Writer
 				held = ""
 			end 'others'
 			let isForAll = takers.count() == shapes.targets.count()
-			held = "{held}{self.functionText(id, tabs: 1 if isForAll else 2)}"
+			held = "{held}{self.functionText(id, tabs: 1 if isForAll else 2)}{self.methodsWith(id)}"
 			holders = takers
 			written.push(table.itemAt(file.functions, at: table.predecessor(file.functions.count())).clone())
 			if isAdding then self.assumeNamed(f.symbol)
@@ -469,6 +501,15 @@ type Writer
 		if not held.isEmpty() then blocks.push(self.underTakers(held, takers: holders))
 		return blocks
 	end 'memberBlocks'
+
+	// methodsWith are the texts of the methods that are written after the declaration of the function at id.
+	function methodsWith(id Count) returns String
+		var texts = ""
+		for method in methods 'methods'
+			if method.isWith(id) then texts = "{texts}{method.text}"
+		end 'methods'
+		return texts
+	end 'methodsWith'
 
 	function underTakers(text String, takers StringArray) returns String
 		var texts = TargetTexts.create(0)
@@ -592,7 +633,13 @@ type Writer
 
 	function foreignTypeText(mutates self) returns String
 		var written = ForeignFunctions.create(0)
-		let functions = self.memberBlocks(written)
+		var functions = self.memberBlocks(written)
+		// A method of a function that a file beside declares has no declaration here to follow.
+		for method in methods 'methods'
+			if let there = try method.following() 'there'
+				functions.push(there.text.clone())
+			end 'there'
+		end 'methods'
 		return "foreign type {request.typeName} has library {libraryName}\n{functions.joined(separator: "\n")}end '{request.typeName}'\n"
 	end 'foreignTypeText'
 
@@ -784,7 +831,8 @@ function signatureText(written ForeignFunction) returns String
 	for part in written.parameters 'parameters'
 		parameters.push(part.parameterText())
 	end 'parameters'
-	return "{written.name}({parameters.joined(separator: ", ")}){resultText(written)}"
+	let clause = "" if written.symbol == written.name else " {ast.hasWord} {ast.symbolWord} {literalText(written.symbol)}"
+	return "{written.name}({parameters.joined(separator: ", ")}){resultText(written)}{clause}"
 end 'signatureText'
 
 function resultText(written ForeignFunction) returns String

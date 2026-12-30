@@ -69,6 +69,8 @@ end 'main'
 | `DirectoryEntryArray` | `Array with DirectoryEntry` | Directory |
 | `ByteNeedleList` | `Array with ByteArray` | ByteSearch |
 | `ForeignLibraryArray` | `Array with ForeignLibrary` | Build |
+| `ForeignHintArray` | `Array with ForeignHint` | Build |
+| `ForeignStatusArray` | `Array with CInt64` | Build |
 | `FullRangeInt` / `FullRangeIntArray` | `int(i64.min to i64.max)` / `Array with FullRangeInt` | Builtins |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | Builtins |
 | `IndentDepth` | `int(0 to u64.max)` — a nesting depth while `Json` renders | Json |

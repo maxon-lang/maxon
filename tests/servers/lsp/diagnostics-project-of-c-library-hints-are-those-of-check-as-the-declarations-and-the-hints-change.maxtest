@@ -1,0 +1,40 @@
+// What the server publishes of the methods that the hints of a C library give its declarations.
+
+// CountLines is the declaration of mx_open_count as a build writes it, which stands after the method of mx_open.
+let CountLines = "\t// int mx_open_count(void);\n\tforeign function mx_open_count() returns CInt\n"
+
+// UnheldHint takes the outputs of mx_open alone, so the method that is there is not the hint's.
+let UnheldHint = "ForeignHint.create(\"mx_open\", outputs: [\"out\"])"
+
+test 'a method that is not what its hint writes is reported where it stands, as the declarations and the hints change'
+	let build = cli.ForeignBuild.handlesStagedIn("lsp-hinted")
+	_ = try build.built("the build before the session")
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	let described = build.path(harness.StagedProjectFileName)
+	let written = harness.withoutCarriageReturns(harness.fileText(declarations))
+	let ahead = written.split(CountLines)
+	let lacking = "{try ahead.get(0) otherwise panic("a split of no parts")}{try ahead.get(1) otherwise panic("the declarations have no mx_open_count:\n{written}")}".replace("status != 0", with: "status != 1")
+	var session = try ForeignSession.over([build.clone()], what: "the hinted declarations")
+	try session.opens(declarations)
+	try session.types(declarations, content: lacking)
+	let said = try session.publishes(declarations, codes: "E3938@{lineStarting(lacking, with: "foreign type ")} E3937@{lineStarting(lacking, with: "\tfunction mx_open(")}")
+	try session.types(declarations, content: written)
+	_ = try session.publishes(declarations, codes: "")
+	build.write(harness.StagedProjectFileName, content: cli.handlesProject(cli.hinting(UnheldHint)))
+	try session.notices(described, change: WatchedFileChange.changed)
+	_ = try session.publishes(declarations, codes: "E3937@{lineStarting(written, with: "\tfunction mx_open(")}")
+	build.write(harness.StagedProjectFileName, content: cli.handlesProject())
+	try session.notices(described, change: WatchedFileChange.changed)
+	_ = try session.publishes(declarations, codes: "")
+	try session.ends()
+	try expectSaid(said, wanted: ["`mx_open`", "`mx_open_count`", "delete it and build again"])
+	build.discard()
+end 'a method that is not what its hint writes is reported where it stands, as the declarations and the hints change'
+
+// lineStarting is the line of text, from 0, that starts with start.
+function lineStarting(text String, with String) returns Count
+	for (at, line) in text.split("\n").enumerated() 'lines'
+		if line.startsWith(with) then return at as Count
+	end 'lines'
+	panic("no line starts with `{with}`:\n{text}")
+end 'lineStarting'

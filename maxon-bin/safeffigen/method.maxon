@@ -1,0 +1,510 @@
+// The method that a hint gives its function, under C's name, and the error that such a method throws: the one maker of each
+// text, from the hint and the declarations of the functions that it calls, as a run writes them or as a file holds them.
+
+// RawDeclaration is the declaration of a foreign function: its name, the symbol of its C function, and its signature.
+export type RawDeclaration implements Cloneable
+	let name as String
+	let symbol as String
+	let words as SignatureWords
+
+	static function make(consumes name String, consumes symbol String, consumes words SignatureWords) returns RawDeclaration
+		return RawDeclaration{name: name, symbol: symbol, words: words}
+	end 'make'
+
+	// of is the declaration that a run writes.
+	static function of(written ForeignFunction) returns RawDeclaration
+		var words = SignatureWords.new()
+		for part in written.parameters 'parameters'
+			words.parameters.push(PartWords.make(conventionWord(part.convention).trim().clone(), name: part.name.clone(), typeText: part.typeText.clone()))
+		end 'parameters'
+		match written.result 'result'
+			returned(part) then words.result = ResultWords.written(PartWords.make("", name: "", typeText: part.typeText.clone()))
+			unreturned then break
+		end 'result'
+		return RawDeclaration.make(written.name.clone(), symbol: written.symbol.clone(), words: words)
+	end 'of'
+
+	function parameterNames() returns StringArray
+		var names = StringArray.create(0)
+		for part in words.parameters 'parameters'
+			names.push(part.name.clone())
+		end 'parameters'
+		return names
+	end 'parameterNames'
+
+	function isReturned() returns bool
+		return match words.result 'result'
+			unwritten gives false
+			written gives true
+		end 'result'
+	end 'isReturned'
+
+	// resultText is the type that the function returns. One that returns nothing is a miss.
+	function resultText() returns String throws Miss
+		return (try words.result.words()).typeText.clone()
+	end 'resultText'
+
+	// isDecided is whether no mark stands in the signature.
+	function isDecided() returns bool
+		for part in words.parameters 'parameters'
+			if holdsMark(part.typeText) then return false
+		end 'parameters'
+		let result = try self.resultText() otherwise return true
+		return not holdsMark(result)
+	end 'isDecided'
+end 'RawDeclaration'
+
+export typealias RawDeclarations = Array with RawDeclaration
+
+function holdsMark(typeText String) returns bool
+	for word in typeText.split(" ") 'words'
+		for mark in ForeignMark.allCases 'marks'
+			if mark.rawValue == word then return true
+		end 'marks'
+	end 'words'
+	return false
+end 'holdsMark'
+
+// rawOf is the declaration that the method of the function called name calls: the one that a run writes it under, or where
+// a person has named it otherwise the one of the symbol.
+function rawOf(declared RawDeclarations, name String) returns RawDeclaration throws Miss
+	let wanted = rawName(name)
+	for raw in declared 'named'
+		if raw.name == wanted then return raw.clone()
+	end 'named'
+	return try declarationOfSymbol(declared, symbol: name)
+end 'rawOf'
+
+function declarationOfSymbol(declared RawDeclarations, symbol String) returns RawDeclaration throws Miss
+	for raw in declared 'symbols'
+		if raw.symbol == symbol then return raw.clone()
+	end 'symbols'
+	throw Miss.notFound
+end 'declarationOfSymbol'
+
+// NoMethod is why a hint's method cannot be written from the declarations that there are, each named by name.
+export union NoMethod implements Error
+	// undeclared is that a declaration that the method calls is not there.
+	undeclared(name String)
+	// undecided is that one of them has a mark.
+	undecided(name String)
+	// differs is that one of them is not one that the hint's method can call: why says how, and what to do.
+	differs(name String, why String)
+end 'NoMethod'
+
+// errorUnionName is the name of the union that the methods of a foreign type throw for a status.
+export function errorUnionName(typeName String) returns String
+	return "{typeName}Error"
+end 'errorUnionName'
+
+let foreignErrorName = "ForeignError"
+
+let callCase = "call"
+
+let statusCase = "status"
+
+export function errorUnionText(typeName String) returns String
+	let thrown = errorUnionName(typeName)
+	let comment = commentLine("{thrown} is what a method of {typeName} that a hint with success: writes throws.")
+	return "{comment}\nunion {thrown} implements Error\n\t{callCase}(error {foreignErrorName})\n\t{statusCase}(code {ast.ForeignScalar.CInt64.name})\nend '{thrown}'\n"
+end 'errorUnionText'
+
+// comparedCode is what of a declaration's text says what it declares: its tokens, with no comment and no word of its
+// visibility. A method or a union that is there is the hint's exactly where this is the same of both.
+export function comparedCode(text String) returns String
+	let code = codeOf(text)
+	for visibility in ["export ", "public "] 'words'
+		if let rest = try (code.cutPrefix(visibility).clone()) 'visible'
+			return rest
+		end 'visible'
+	end 'words'
+	return code
+end 'comparedCode'
+
+// bodyNames are the words that the body of a method reads as types and constants, which no parameter or local of it may
+// then be called: ended are the foreign pointer types that it makes.
+function bodyNames(typeName String, ended StringArray) returns StringArray
+	var names = ended.clone()
+	names.push(pointerText.clone())
+	names.push(errorUnionName(typeName))
+	return names
+end 'bodyNames'
+
+// isBodyLocal is whether a method's body can bind and read a parameter or a local called name.
+function isBodyLocal(name String, taken StringArray) returns bool
+	return syntax.takesName(syntax.NamedPlace.local, name: name) and not taken.contains(name)
+end 'isBodyLocal'
+
+// EnderCall is how a method ends a foreign pointer: the function by its declaration's name, and whether it gives a result.
+type EnderCall
+	let called as String
+	let givesResult as bool
+	// ended is the foreign pointer type that the function ends.
+	let ended as String
+
+	static function make(consumes called String, givesResult bool, consumes ended String) returns EnderCall
+		return EnderCall{called: called, givesResult: givesResult, ended: ended}
+	end 'make'
+end 'EnderCall'
+
+union Ending
+	unended
+	endedBy(call EnderCall)
+
+	function call() returns EnderCall throws Miss
+		return match self 'ending'
+			unended throws Miss.notFound
+			endedBy(call) gives call.clone()
+		end 'ending'
+	end 'call'
+end 'Ending'
+
+function endingOf(hint FunctionHint, declared RawDeclarations) returns Ending throws NoMethod
+	let ender = try hint.ender() otherwise return Ending.unended
+	let raw = try declarationOfSymbol(declared, symbol: ender) otherwise throw NoMethod.undeclared(ender.clone())
+	if not raw.isDecided() then throw NoMethod.undecided(raw.name.clone())
+	if raw.words.parameters.count() != 1 then throw NoMethod.differs(raw.name.clone(), why: "`{raw.name}` takes {raw.words.parameters.count()} parameters, and `endsWith:` calls it with the one that it ends: give it that parameter alone")
+	let part = table.itemAt(raw.words.parameters, at: 0)
+	if part.convention != ast.Convention.convConsumes.keyword() then throw NoMethod.differs(raw.name.clone(), why: "`{raw.name}` does not take what `endsWith:` says that it ends: write `{ast.Convention.convConsumes.keyword()}` before its parameter, or delete the line and build")
+	return Ending.endedBy(EnderCall.make(raw.name.clone(), givesResult: raw.isReturned(), ended: part.typeText.clone()))
+end 'endingOf'
+
+// methodText is the method that hint gives its function in the foreign type called typeName, a tab deep, written from the
+// declarations of declared.
+export function methodText(hint FunctionHint, declared RawDeclarations, typeName String) returns String throws NoMethod
+	let raw = try rawOf(declared, name: hint.name) otherwise throw NoMethod.undeclared(rawName(hint.name))
+	if not raw.isDecided() then throw NoMethod.undecided(raw.name.clone())
+	let ending = try endingOf(hint, declared: declared)
+	let outputs = try outputPositions(hint, names: raw.parameterNames()) otherwise (no) 'unnamed'
+		match no 'why'
+			because(why) then throw NoMethod.differs(raw.name.clone(), why: why.clone())
+		end 'why'
+	end 'unnamed'
+	try requireCallable(raw, hint: hint, outputs: outputs, ending: ending, typeName: typeName)
+	var writer = MethodWriter.of(raw, hint: hint, outputs: outputs, ending: ending, typeName: typeName)
+	return writer.text()
+end 'methodText'
+
+// requireCallable throws where the method of hint cannot call the declaration raw: an output that C does not write, a
+// parameter that the body cannot read, or a result that the method cannot return.
+function requireCallable(raw RawDeclaration, hint FunctionHint, outputs ParameterPositions, ending Ending, typeName String) throws NoMethod
+	var ended = StringArray.create(0)
+	if let call = try ending.call() 'ends'
+		ended.push(call.ended.clone())
+	end 'ends'
+	let taken = bodyNames(typeName, ended: ended)
+	for (at, part) in raw.words.parameters.enumerated() 'parameters'
+		if outputs.contains(at as Count) 'output'
+			if part.convention != ast.Convention.convMutates.keyword() then throw NoMethod.differs(raw.name.clone(), why: "its output `{part.name}` is not `{ast.Convention.convMutates.keyword()}`: write it so, or delete the line and build")
+			if part.typeText == pointerText and hint.hasSuccess() and ended.isEmpty() then throw NoMethod.differs(raw.name.clone(), why: "its output `{part.name}` is a foreign pointer, which `success:` leaves unended: name its ender in `endsWith:`")
+			continue 'parameters'
+		end 'output'
+		if not isBodyLocal(part.name, taken: taken) then throw NoMethod.differs(raw.name.clone(), why: "a method cannot read its parameter `{part.name}`: give the parameter another name")
+		if isMaybeNull(part.typeText) then throw NoMethod.differs(raw.name.clone(), why: "its parameter `{part.name}` is a `{part.typeText}`, which no method takes: write `{pointerText}`")
+	end 'parameters'
+	match hint.status 'status'
+		unsaid then try requireTupled(raw)
+		success or
+		successOrEnded then try requireStatus(raw)
+	end 'status'
+end 'requireCallable'
+
+function isMaybeNull(typeText String) returns bool
+	return typeText.split(" ").contains(ast.foreignMaybeNullName)
+end 'isMaybeNull'
+
+// requireTupled throws where the result cannot stand in a tuple beside the outputs.
+function requireTupled(raw RawDeclaration) throws NoMethod
+	let result = try raw.resultText() otherwise return
+	if isMaybeNull(result) then throw NoMethod.differs(raw.name.clone(), why: "it returns `{result}`, which no tuple holds: write `{pointerText}`")
+end 'requireTupled'
+
+function requireStatus(raw RawDeclaration) throws NoMethod
+	if not raw.isReturned() then throw NoMethod.differs(raw.name.clone(), why: "it returns no status for `success:` to read: delete the line and build")
+end 'requireStatus'
+
+// The labels of the blocks of a method, and the words that its locals want.
+enum MethodLabel
+	called = "called"
+	failed = "failed"
+	made = "made"
+	taken = "taken"
+	ended = "ended"
+	given = "given"
+end 'MethodLabel'
+
+let resultLocal = "result"
+
+let statusLocal = "status"
+
+let caughtLocal = "e"
+
+// MethodWriter writes one method. locals names each parameter of the raw declaration where the body passes it: its own
+// name, but for an output, whose local the body declares.
+type MethodWriter
+	let raw as RawDeclaration
+	let hint as FunctionHint
+	let outputs as ParameterPositions
+	let ending as Ending
+	let thrownName as String
+	var scope as ScopeNames
+	var locals as StringArray
+	var caught as String
+	var made as String
+
+	static function of(raw RawDeclaration, hint FunctionHint, outputs ParameterPositions, ending Ending, typeName String) returns MethodWriter
+		var scope = ScopeNames.new()
+		for name in raw.parameterNames() 'parameters'
+			scope.take(name)
+		end 'parameters'
+		var ended = StringArray.create(0)
+		if let call = try ending.call() 'ends'
+			ended.push(call.ended.clone())
+		end 'ends'
+		for name in bodyNames(typeName, ended: ended) 'body'
+			scope.take(name)
+		end 'body'
+		var locals = StringArray.create(0)
+		for (at, name) in raw.parameterNames().enumerated() 'locals'
+			if outputs.contains(at as Count) 'output'
+				// The parameter's own name is free for its local, the method having no parameter of it.
+				locals.push(outputLocal(scope, name: name, taken: bodyNames(typeName, ended: ended)))
+				continue 'locals'
+			end 'output'
+			locals.push(name.clone())
+		end 'locals'
+		let caught = localName(scope, wanted: caughtLocal)
+		let made = localName(scope, wanted: MethodLabel.made.rawValue)
+		return MethodWriter{raw: raw.clone(), hint: hint.clone(), outputs: outputs.clone(), ending: ending.clone(), thrownName: errorUnionName(typeName), scope: scope, locals: locals, caught: caught, made: made}
+	end 'of'
+
+	function text(mutates self) returns String
+		var body = StringArray.create(0)
+		for at in outputs 'outputs'
+			body.push("var {table.itemAt(locals, at: at)} = {zeroOf(table.itemAt(raw.words.parameters, at: at).typeText)}")
+		end 'outputs'
+		match hint.status 'status'
+			unsaid then self.writeReturned(body)
+			success or
+			successOrEnded then self.writeStatus(body)
+		end 'status'
+		let lines = [commentLine(self.comment()), self.signature(), deeper(body.joined(separator: "\n")), "end '{hint.name}'"]
+		return "{deeper(lines.joined(separator: "\n"))}\n"
+	end 'text'
+
+	function outputNames() returns StringArray
+		var names = StringArray.create(0)
+		for at in outputs 'outputs'
+			names.push(table.itemAt(raw.words.parameters, at: at).name.clone())
+		end 'outputs'
+		return names
+	end 'outputNames'
+
+	// isReturned is whether the method returns C's result beside the outputs.
+	function isReturned() returns bool
+		return not hint.hasSuccess() and raw.isReturned()
+	end 'isReturned'
+
+	function comment() returns String
+		let names = listedNames(self.outputNames())
+		let lead = "{hint.name} as its hint has it: "
+		let codes = try hint.successCodes() otherwise return "{lead}{"C's result, then " if self.isReturned() else ""}{names}."
+		var statuses = StringArray.create(0)
+		for code in codes 'codes'
+			statuses.push("{code}")
+		end 'codes'
+		let held = "{lead}{names} where the status is {statuses.joined(separator: " or ")}"
+		let ender = try hint.ender() otherwise return "{held}."
+		return "{held}; {ender} ends {"them" if self.pointerOutputs().count() > 1 else "it"} where the status is another."
+	end 'comment'
+
+	function signature() returns String
+		var parameters = ["{ast.Convention.convMutates.keyword()} self"]
+		for (at, part) in raw.words.parameters.enumerated() 'parameters'
+			if outputs.contains(at as Count) then continue 'parameters'
+			let word = "" if part.convention.isEmpty() else "{part.convention} "
+			parameters.push("{word}{part.name} {part.typeText}")
+		end 'parameters'
+		var types = StringArray.create(0)
+		if self.isReturned() then types.push(try raw.resultText() otherwise panic("safeffigen: a result that is returned"))
+		for at in outputs 'outputs'
+			types.push(self.outputType(at))
+		end 'outputs'
+		let returned = table.itemAt(types, at: 0).clone() if types.count() == 1 else "({types.joined(separator: ", ")})"
+		let thrown = thrownName.clone() if hint.hasSuccess() else foreignErrorName.clone()
+		return "function {hint.name}({parameters.joined(separator: ", ")}) returns {returned} throws {thrown}"
+	end 'signature'
+
+	function isPointer(at Count) returns bool
+		return table.itemAt(raw.words.parameters, at: at).typeText == pointerText
+	end 'isPointer'
+
+	// pointerOutputs are the outputs that the method makes foreign pointers of, which `success:` alone has it do.
+	function pointerOutputs() returns ParameterPositions
+		var pointers = ParameterPositions.create(0)
+		for at in outputs 'outputs'
+			if self.isPointer(at) then pointers.push(at)
+		end 'outputs'
+		return pointers
+	end 'pointerOutputs'
+
+	function outputType(at Count) returns String
+		if hint.hasSuccess() and self.isPointer(at) then return self.enderCall().ended.clone()
+		return table.itemAt(raw.words.parameters, at: at).typeText.clone()
+	end 'outputType'
+
+	function enderCall() returns EnderCall
+		return try ending.call() otherwise panic("safeffigen: a foreign pointer that the method of '{hint.name}' cannot end")
+	end 'enderCall'
+
+	// call is the call of the raw declaration, whose first parameter alone goes unnamed.
+	function call() returns String
+		var arguments = StringArray.create(0)
+		for (at, part) in raw.words.parameters.enumerated() 'arguments'
+			let value = table.itemAt(locals, at: at as Count).clone()
+			arguments.push(value if at == 0 else "{part.name}: {value}")
+		end 'arguments'
+		return "try self.{raw.name}({arguments.joined(separator: ", ")})"
+	end 'call'
+
+	function values() returns String
+		var values = StringArray.create(0)
+		for at in outputs 'outputs'
+			values.push(table.itemAt(locals, at: at).clone())
+		end 'outputs'
+		return returnedText(values)
+	end 'values'
+
+	function writeReturned(mutates self, mutates body StringArray)
+		if not self.isReturned() 'unreturned'
+			body.push(self.call())
+			body.push("return {self.values()}")
+			return
+		end 'unreturned'
+		let result = localName(scope, wanted: resultLocal)
+		body.push("let {result} = {self.call()}")
+		var values = [result.clone()]
+		for at in outputs 'outputs'
+			values.push(table.itemAt(locals, at: at).clone())
+		end 'outputs'
+		body.push("return {returnedText(values)}")
+	end 'writeReturned'
+
+	// thrown is the statement that throws what a failed call says.
+	function thrown() returns String
+		return "throw {thrownName}.{callCase}({caught})"
+	end 'thrown'
+
+	// handled is statement, a call that may fail, with what is thrown where it does.
+	function handled(statement String, label String) returns StringArray
+		return block("{statement} otherwise ({caught})", label: label, lines: [self.thrown()])
+	end 'handled'
+
+	function writeStatus(mutates self, mutates body StringArray)
+		let status = localName(scope, wanted: statusLocal)
+		body.append(self.handled("let {status} = {self.call()}", label: MethodLabel.called.rawValue.clone()))
+		let codes = try hint.successCodes() otherwise panic("safeffigen: a status of a hint that says nothing of it")
+		var others = StringArray.create(0)
+		for code in codes 'codes'
+			others.push("{status} != {code}")
+		end 'codes'
+		let condition = others.joined(separator: " and ")
+		let thrownStatus = "throw {thrownName}.{statusCase}({status} as {ast.ForeignScalar.CInt64.name})"
+		let pointers = self.pointerOutputs()
+		if pointers.isEmpty() 'plain'
+			body.push("if {condition} then {thrownStatus}")
+			body.push("return {self.values()}")
+			return
+		end 'plain'
+		var failed = StringArray.create(0)
+		for at in pointers 'pointers'
+			failed.append(self.endAddress(at))
+		end 'pointers'
+		failed.push(thrownStatus)
+		body.append(block("if {condition}", label: MethodLabel.failed.rawValue.clone(), lines: failed))
+		if outputs.count() == 1 'alone'
+			body.append(block("return {self.taking(table.itemAt(pointers, at: 0))} otherwise ({caught})", label: self.label(MethodLabel.given, at: table.itemAt(pointers, at: 0)), lines: [self.thrown()]))
+			return
+		end 'alone'
+		var values = StringArray.create(0)
+		for at in outputs 'outputs'
+			values.push(table.itemAt(locals, at: at).clone())
+		end 'outputs'
+		var held = StringArray.create(0)
+		for (i, at) in pointers.enumerated() 'taken'
+			let given = localName(scope, wanted: "{table.itemAt(locals, at: at)}_{MethodLabel.given.rawValue}")
+			var lost = StringArray.create(0)
+			for (other, value) in held.enumerated() 'held'
+				lost.append(self.endValue(value, at: table.itemAt(pointers, at: other as Count)))
+			end 'held'
+			for other in table.successor(i as Count) upto pointers.count() 'after'
+				lost.append(self.endAddress(table.itemAt(pointers, at: other)))
+			end 'after'
+			lost.push(self.thrown())
+			body.append(block("let {given} = {self.taking(at)} otherwise ({caught})", label: self.label(MethodLabel.given, at: at), lines: lost))
+			held.push(given.clone())
+			for (place, output) in outputs.enumerated() 'place'
+				if output == at then table.setItemAt(values, at: place as Count, value: given.clone())
+			end 'place'
+		end 'taken'
+		body.push("return {returnedText(values)}")
+	end 'writeStatus'
+
+	// label is that of a block of the output at, which its name tells from those of the other foreign pointers.
+	function label(word MethodLabel, at Count) returns String
+		if self.pointerOutputs().count() == 1 then return word.rawValue.clone()
+		return "{word.rawValue}_{table.itemAt(locals, at: at)}"
+	end 'label'
+
+	function taking(at Count) returns String
+		return "try {self.enderCall().ended}.taking({table.itemAt(locals, at: at)})"
+	end 'taking'
+
+	// endValue ends value, which was made of the output at.
+	function endValue(value String, at Count) returns StringArray
+		let ender = self.enderCall()
+		let discarded = "_ = " if ender.givesResult else ""
+		return self.handled("{discarded}try self.{ender.called}({value})", label: self.label(MethodLabel.ended, at: at))
+	end 'endValue'
+
+	// endAddress ends the output at where C gave one.
+	function endAddress(at Count) returns StringArray
+		let local = table.itemAt(locals, at: at)
+		var lines = self.handled("let {made} = {self.taking(at)}", label: self.label(MethodLabel.taken, at: at))
+		lines.append(self.endValue(made, at: at))
+		return block("if {local} != {pointerText}.{ast.pointerNoneName}", label: self.label(MethodLabel.made, at: at), lines: lines)
+	end 'endAddress'
+end 'MethodWriter'
+
+// outputLocal takes the local of the output whose parameter is name: the parameter's own word where the body can read it.
+function outputLocal(mutates scope ScopeNames, name String, taken StringArray) returns String
+	if isBodyLocal(name, taken: taken) then return name.clone()
+	return localName(scope, wanted: name)
+end 'outputLocal'
+
+// zeroOf is what an output of the type starts at.
+function zeroOf(typeText String) returns String
+	if typeText == pointerText then return "{pointerText}.{ast.pointerNoneName}"
+	if typeText == boolText then return "false"
+	return "0 as {typeText}"
+end 'zeroOf'
+
+function returnedText(values StringArray) returns String
+	return table.itemAt(values, at: 0).clone() if values.count() == 1 else "({values.joined(separator: ", ")})"
+end 'returnedText'
+
+// listedNames are names as a sentence lists them.
+function listedNames(names StringArray) returns String
+	if names.count() == 1 then return table.itemAt(names, at: 0).clone()
+	let last = table.predecessor(names.count())
+	var ahead = StringArray.create(0)
+	for at in 0 upto last 'ahead'
+		ahead.push(table.itemAt(names, at: at).clone())
+	end 'ahead'
+	return "{ahead.joined(separator: ", ")} and {table.itemAt(names, at: last)}"
+end 'listedNames'
+
+// block is a block of the label: its opening line, its lines a tab deeper and its end.
+function block(opening String, label String, lines StringArray) returns StringArray
+	return ["{opening} '{label}'", deeper(lines.joined(separator: "\n")), "end '{label}'"]
+end 'block'

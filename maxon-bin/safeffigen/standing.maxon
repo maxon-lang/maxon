@@ -1,0 +1,146 @@
+// What the files of the declarations' directory write under the names that hints give methods and unions, and whether each
+// is what its hint makes of the declarations. It asks no header.
+
+// Standing is what stands under a name of the foreign type, or under that of a union, at where it is declared.
+union Standing implements Cloneable
+	// written is a method of the foreign type, or a union, with its text.
+	written(at ast.ErrorLocation, text String)
+	// member is a member of the foreign type that is no method.
+	member(at ast.ErrorLocation)
+
+	function place() returns ast.ErrorLocation
+		return match self 'standing'
+			written(at, _) gives at.clone()
+			member(at) gives at.clone()
+		end 'standing'
+	end 'place'
+end 'Standing'
+
+typealias StandingByName = table.StringMap with Standing
+
+// Standings are what the files write under each name, the first declaration of a name standing for it.
+type Standings implements Cloneable
+	var members as StandingByName
+	var unions as StandingByName
+
+	static function none() returns Standings
+		return Standings{members: StandingByName.new(), unions: StandingByName.new()}
+	end 'none'
+
+	// take keeps what the module m of source declares in the foreign type called typeName, in its extensions, and as unions.
+	function take(mutates self, m ast.ParsedModule, source DirectorySource, typeName String)
+		let tokens = tokensOf(source)
+		for d in m.decls 'decls'
+			match d 'd'
+				typeDecl(td) then self.takeType(m, td: td, source: source, tokens: tokens, typeName: typeName)
+				extensionDecl(x) then self.takeExtension(m, x: x, source: source, tokens: tokens, typeName: typeName)
+				unionDecl(u) then keepStanding(unions, name: u.name, standing: writtenAt(m, source: source, tokens: tokens, id: u.id, closer: u.closer))
+				funcDecl or
+				constDecl or
+				enumDecl or
+				aliasDecl or
+				interfaceDecl then continue 'decls'
+			end 'd'
+		end 'decls'
+	end 'take'
+
+	function takeType(mutates self, m ast.ParsedModule, td ast.TypeDecl, source DirectorySource, tokens syntax.Tokens, typeName String)
+		if td.name != typeName or ast.declaredForeignKind(td) != ast.ForeignKind.library then return
+		self.takeMembers(m, methods: td.methods, statics: td.statics, aliases: td.aliases, source: source, tokens: tokens)
+		for field in td.fields 'fields'
+			keepStanding(members, name: field.name, standing: memberAt(m, id: field.id))
+		end 'fields'
+	end 'takeType'
+
+	function takeExtension(mutates self, m ast.ParsedModule, x ast.ExtensionDecl, source DirectorySource, tokens syntax.Tokens, typeName String)
+		if x.isInt or ast.typeRefName(m.tree, id: x.target) != typeName then return
+		self.takeMembers(m, methods: x.methods, statics: x.statics, aliases: x.aliases, source: source, tokens: tokens)
+	end 'takeExtension'
+
+	function takeMembers(mutates self, m ast.ParsedModule, methods ast.FuncDeclList, statics ast.ConstDeclList, aliases ast.AliasDeclList, source DirectorySource, tokens syntax.Tokens)
+		for method in methods 'methods'
+			let standing = memberAt(m, id: method.id) if isForeignFunction(method) else writtenAt(m, source: source, tokens: tokens, id: method.id, closer: method.closer)
+			keepStanding(members, name: method.name, standing: standing)
+		end 'methods'
+		for held in statics 'statics'
+			keepStanding(members, name: held.name, standing: memberAt(m, id: held.id))
+		end 'statics'
+		for alias in aliases 'aliases'
+			keepStanding(members, name: alias.name, standing: memberAt(m, id: alias.id))
+		end 'aliases'
+	end 'takeMembers'
+end 'Standings'
+
+function keepStanding(mutates held StandingByName, name String, consumes standing Standing)
+	if not held.has(name) then held.insert(name.clone(), value: standing)
+end 'keepStanding'
+
+function declarationPlace(m ast.ParsedModule, id ast.NodeID) returns ast.ErrorLocation
+	return ast.locateTextOffset(m.tree.lineTable, files: m.files, offset: m.tree.reportStartOf(id))
+end 'declarationPlace'
+
+function memberAt(m ast.ParsedModule, id ast.NodeID) returns Standing
+	return Standing.member(declarationPlace(m, id: id))
+end 'memberAt'
+
+// writtenAt is the declaration at id, from the start of its line to the end of the line of its closer.
+function writtenAt(m ast.ParsedModule, source DirectorySource, tokens syntax.Tokens, id ast.NodeID, closer ast.NodeID) returns Standing
+	let from = lineStartOf(source.text, at: m.tree.reportStartOf(id) as Count)
+	let text = source.text.sliceBytes(from, endPos: endOfDeclarationLine(tokens, from: m.tree.startOf(closer) as Count))
+	return Standing.written(declarationPlace(m, id: id), text: text.clone())
+end 'writtenAt'
+
+// HintFault is a declaration of the directory that is not what the hints of its entry make of it, at where it is declared.
+export union HintFault
+	// rewritten is a method under C's name that the hint writes otherwise, and rethrown the union that the hints write
+	// otherwise.
+	rewritten(at ast.ErrorLocation, name String)
+	rethrown(at ast.ErrorLocation, name String)
+	// occupied is a member that is no method, under the name of a hint's method.
+	occupied(at ast.ErrorLocation, name String)
+	// uncallable is a declaration that the method of the hint of name cannot call: why says how, and what to do.
+	uncallable(at ast.ErrorLocation, name String, why String)
+end 'HintFault'
+
+export typealias HintFaults = Array with HintFault
+
+// hintFaults are those of the declarations that present was read from, whose foreign type is called typeName. A method or a
+// union that is not there, and a method of which a declaration that it calls is not there or has a mark, are none: a run
+// says those.
+export function hintFaults(present PresentDeclarations, hints FunctionHints, typeName String) returns HintFaults
+	var faults = HintFaults.create(0)
+	let declared = present.declared.rawDeclarations()
+	var throwsStatuses = false
+	for hint in hints 'hints'
+		throwsStatuses = throwsStatuses or hint.hasSuccess()
+		let standing = (try present.written.standings.members.get(hint.name) otherwise continue 'hints').clone()
+		match standing 'standing'
+			member(at) then faults.push(HintFault.occupied(at.clone(), name: hint.name.clone()))
+			written(at, text) then addMethodFault(faults, hint: hint, at: at, text: text, declared: declared, present: present, typeName: typeName)
+		end 'standing'
+	end 'hints'
+	if not throwsStatuses then return faults
+	let thrown = errorUnionName(typeName)
+	let standing = (try present.written.standings.unions.get(thrown) otherwise return faults).clone()
+	match standing 'union'
+		written(at, text) then addRewritten(faults, text: text, made: errorUnionText(typeName), fault: HintFault.rethrown(at.clone(), name: thrown))
+		member panic("safeffigen: the union {thrown} stands as a member of a type")
+	end 'union'
+	return faults
+end 'hintFaults'
+
+function addMethodFault(mutates faults HintFaults, hint FunctionHint, at ast.ErrorLocation, text String, declared RawDeclarations, present PresentDeclarations, typeName String)
+	let made = try methodText(hint, declared: declared, typeName: typeName) otherwise (no) 'unwritten'
+		match no 'why'
+			undeclared or
+			undecided then return
+			differs(name, why) then faults.push(HintFault.uncallable((try present.written.standings.members.get(name) otherwise panic("safeffigen: '{name}', which a method calls, is declared nowhere")).place(), name: hint.name.clone(), why: why.clone()))
+		end 'why'
+		return
+	end 'unwritten'
+	addRewritten(faults, text: text, made: made, fault: HintFault.rewritten(at.clone(), name: hint.name.clone()))
+end 'addMethodFault'
+
+function addRewritten(mutates faults HintFaults, text String, made String, consumes fault HintFault)
+	if comparedCode(text) != comparedCode(made) then faults.push(fault)
+end 'addRewritten'

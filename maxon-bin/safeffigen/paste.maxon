@@ -1,6 +1,7 @@
 // The lines that a person pastes into declarations written for other targets, so that they hold for one more: the library's
 // name, the aliases over C's `long` and the functions that the new target lacks, and after a comparison each declaration that it
-// refutes, as one run of lines. A build changes no line that is there.
+// refutes, as one run of lines. The method of a hint goes where the declaration of its function goes. A build changes no line
+// that is there.
 
 // PastedLines replace the lines from firstLine to lastLine of the declarations, both included, the first line being 1.
 export type PastedLines
@@ -52,6 +53,8 @@ export union LinesForTarget
 	// declarations as the target reads them once all of that is done.
 	byHand(changes HandChanges, pasted PastedRun, changed String)
 	refused(why String)
+	// unwritten is why the declarations that the target would have alone cannot be written, as its own run would say.
+	unwritten(why String)
 end 'LinesForTarget'
 
 // NoLines is why no lines can be given.
@@ -102,7 +105,7 @@ function linesOf(declarations DirectorySource, listing cheader.HeaderWithMacros,
 	var own as ForeignFile
 	match consumes generate(listing.clone(), library: library, request: alone, bare: bare) 'generated'
 		written(file) then own = file
-		refused(why) then return LinesForTarget.refused(why)
+		refused(why) then return LinesForTarget.unwritten(why)
 	end 'generated'
 	return try pasteFor(declarations, listing: listing, library: library, request: request, own: own, judging: judging) otherwise (none) 'noLines'
 		return match none 'why'
@@ -140,6 +143,8 @@ enum PastedKind
 	longAlias
 	foreignFunction
 	declaration
+	// hintedMethod is the method of a hint, whose symbol is that of the function that it calls.
+	hintedMethod
 end 'PastedKind'
 
 // SymbolSite is where the symbol of a declaration's `has symbol` stands, for one that has the clause.
@@ -175,8 +180,18 @@ type Written
 		return Written{kind: PastedKind.foreignFunction, name: name.clone(), symbol: symbol.clone(), at: at, isSigned: false, isBlock: false, clause: clause}
 	end 'foreignFunction'
 
+	static function hintedMethod(name String, symbol String, at Count) returns Written
+		return Written{kind: PastedKind.hintedMethod, name: name.clone(), symbol: symbol.clone(), at: at, isSigned: false, isBlock: true, clause: SymbolSite.unwritten}
+	end 'hintedMethod'
+
 	function key() returns String
-		return keyOf(symbol, isFunction: kind == PastedKind.foreignFunction)
+		return match kind 'kind'
+			foreignFunction gives keyOf(symbol, isFunction: true)
+			hintedMethod gives methodKey(name)
+			libraryName or
+			longAlias or
+			declaration gives keyOf(symbol, isFunction: false)
+		end 'kind'
 	end 'key'
 end 'Written'
 
@@ -188,16 +203,21 @@ function keyOf(symbol String, isFunction bool) returns String
 	return "{"function" if isFunction else "type"} {symbol}"
 end 'keyOf'
 
-// writtenIn are those of m: the constant that `has library` names, the aliases over `long`, the foreign functions of typeName,
-// and every other constant, type and number that it declares.
-function writtenIn(m ast.ParsedModule, typeName String, clause LibraryClause) returns WrittenList
+// methodKey is what the method of a hint is known by.
+function methodKey(name String) returns String
+	return "method {name}"
+end 'methodKey'
+
+// writtenIn are those of m: the constant that `has library` names, the aliases over `long`, the foreign functions of typeName
+// and the methods that hints give it, and every other constant, type and number that it declares.
+function writtenIn(m ast.ParsedModule, typeName String, clause LibraryClause, hints FunctionHints) returns WrittenList
 	var written = WrittenList.create(0)
 	for decl in m.decls 'decls'
 		match decl 'decl'
 			constDecl(c) then takeConstant(written, tree: m.tree, c: c, clause: clause)
 			aliasDecl(a) then takeAlias(written, tree: m.tree, a: a)
-			typeDecl(td) then takeTypeDecl(written, tree: m.tree, td: td, typeName: typeName)
-			enumDecl(e) then written.push(Written.make(PastedKind.declaration, name: e.name, at: m.tree.reportStartOf(e.id) as Count, isBlock: true))
+			typeDecl(td) then takeTypeDecl(written, tree: m.tree, td: td, typeName: typeName, hints: hints)
+			enumDecl(e) then takeEnum(written, tree: m.tree, e: e)
 			funcDecl or
 			unionDecl or
 			interfaceDecl or
@@ -206,6 +226,11 @@ function writtenIn(m ast.ParsedModule, typeName String, clause LibraryClause) re
 	end 'decls'
 	return written
 end 'writtenIn'
+
+// takeEnum keeps an enum that a line writes: a union files the enum of its cases, which none does.
+function takeEnum(mutates written WrittenList, tree ast.Tree, e ast.EnumDecl)
+	if not ast.isNestedAlias(e.name) then written.push(Written.make(PastedKind.declaration, name: e.name, at: tree.reportStartOf(e.id) as Count, isBlock: true))
+end 'takeEnum'
 
 function takeConstant(mutates written WrittenList, tree ast.Tree, c ast.ConstDecl, clause LibraryClause)
 	let isLibrary = clause.isConstant(c.name)
@@ -225,9 +250,9 @@ function takeAlias(mutates written WrittenList, tree ast.Tree, a ast.AliasDecl)
 	written.push(Written.make(PastedKind.declaration, name: a.name, at: at))
 end 'takeAlias'
 
-function takeTypeDecl(mutates written WrittenList, tree ast.Tree, td ast.TypeDecl, typeName String)
+function takeTypeDecl(mutates written WrittenList, tree ast.Tree, td ast.TypeDecl, typeName String, hints FunctionHints)
 	match ast.declaredForeignKind(td) 'kind'
-		library then takeForeignFunctions(written, tree: tree, td: td, typeName: typeName)
+		library then takeForeignFunctions(written, tree: tree, td: td, typeName: typeName, hints: hints)
 		ordinary then written.push(Written.make(PastedKind.declaration, name: td.name, at: tree.reportStartOf(td.id) as Count, isBlock: true))
 		pointer then written.push(Written.make(PastedKind.declaration, name: td.name, at: tree.reportStartOf(td.id) as Count))
 		kept or
@@ -236,15 +261,28 @@ function takeTypeDecl(mutates written WrittenList, tree ast.Tree, td ast.TypeDec
 	end 'kind'
 end 'takeTypeDecl'
 
-function takeForeignFunctions(mutates written WrittenList, tree ast.Tree, td ast.TypeDecl, typeName String)
+function takeForeignFunctions(mutates written WrittenList, tree ast.Tree, td ast.TypeDecl, typeName String, hints FunctionHints)
 	if td.name != typeName then return
 	for method in td.methods 'methods'
-		if not isForeignFunction(method) then continue 'methods'
+		if not isForeignFunction(method) 'method'
+			if isHinted(hints, name: method.name) then written.push(Written.hintedMethod(method.name, symbol: hintedSymbol(tree, td: td, name: method.name), at: tree.reportStartOf(method.id) as Count))
+			continue 'methods'
+		end 'method'
 		var clause = SymbolSite.unwritten
 		if method.symbol != 0 then clause = SymbolSite.at(tree.startOf(method.symbol) as Count)
 		written.push(Written.foreignFunction(method.name, symbol: ast.foreignSymbol(tree, f: method), at: tree.reportStartOf(method.id) as Count, clause: clause))
 	end 'methods'
 end 'takeForeignFunctions'
+
+// hintedSymbol is the symbol of the function that the method of the hint called name calls: that of the declaration that
+// stands for it in td, and with none the hint's name.
+function hintedSymbol(tree ast.Tree, td ast.TypeDecl, name String) returns String
+	for method in td.methods 'methods'
+		if not isForeignFunction(method) then continue 'methods'
+		if method.name == rawName(name) then return ast.foreignSymbol(tree, f: method).clone()
+	end 'methods'
+	return name.clone()
+end 'hintedSymbol'
 
 // Occurrence is one place of a source that writes a declaration, by its lines from 0, the comment above a function or a
 // declaration of another kind among them. isCompiled is whether the target compiles it.
@@ -363,14 +401,19 @@ type SourceLines
 		var occurrences = Occurrences.create(0)
 		for held in written 'written'
 			var first = self.lineOf(held.at)
-			var last = self.lineOf(table.predecessor(endOfDeclarationLine(tokens, from: held.at)))
+			var ending = held.at
+			match held.clause 'clause'
+				unwritten then break
+				at(offset) then ending = offset
+			end 'clause'
+			var last = self.lineOf(table.predecessor(endOfDeclarationLine(tokens, from: ending)))
 			if held.isBlock 'block'
 				let closing = "end '{held.name}'"
 				while table.itemAt(lines, at: last).trim() != closing 'body'
 					last = table.successor(last)
 				end 'body'
 			end 'block'
-			if held.kind == PastedKind.foreignFunction or held.kind == PastedKind.declaration 'commented'
+			if held.kind == PastedKind.foreignFunction or held.kind == PastedKind.declaration or held.kind == PastedKind.hintedMethod 'commented'
 				while first > 0 and table.itemAt(lines, at: table.predecessor(first)).trim().startsWith("//") 'comment'
 					first = table.predecessor(first)
 				end 'comment'
@@ -403,20 +446,22 @@ function clauseBefore(text String, tokens syntax.Tokens, symbol Count) returns S
 	return text.sliceBytes(table.itemAt(tokens, at: before).endOffset(), endPos: table.itemAt(tokens, at: held as Count).endOffset()).replace("\r\n", with: "\n")
 end 'clauseBefore'
 
-// writtenAs is own, what the target's own file has of the declaration that stands at standing, which names a function by its
-// symbol, written as that one is: by its name, and with its `has symbol`.
+// writtenAs is own, what the target's own file has of the declaration that stands at standing, written as that one is: by its
+// name, and with its `has symbol`.
 function writtenAs(own String, standing Occurrence) returns String
 	var clause = ""
 	match standing.clause 'clause'
 		unwritten then return own.clone()
 		written(text) then clause = text.clone()
 	end 'clause'
-	let lead = "foreign function {standing.written.symbol}("
+	let lead = "foreign function {declarationIn(own, symbol: standing.written.symbol).name}("
+	let ownClause = " {ast.hasWord} {ast.symbolWord} "
 	var lines = StringArray.create(0)
-	for line in own.split("\n") 'lines'
+	for line in withoutClauseLines(own).split("\n") 'lines'
 		let code = line.trim().clone()
 		if code.startsWith(lead) 'signature'
-			let rest = code.sliceBytes(lead.byteLength(), endPos: code.byteLength())
+			let signature = code.sliceBytes(lead.byteLength(), endPos: code.byteLength()).clone()
+			let rest = (try signature.split(ownClause).get(0) otherwise panic("safeffigen: a split of no parts")).clone()
 			lines.push("{indentationAt(line, at: line.byteLength())}foreign function {standing.written.name}({rest}{clause}")
 		end 'signature' else 'other'
 			lines.push(line.clone())
@@ -424,6 +469,15 @@ function writtenAs(own String, standing Occurrence) returns String
 	end 'lines'
 	return lines.joined(separator: "\n")
 end 'writtenAs'
+
+// withoutClauseLines is the lines of a foreign function's declaration without those that a clause is on by itself.
+function withoutClauseLines(declaration String) returns String
+	var lines = StringArray.create(0)
+	for line in declaration.split("\n") 'lines'
+		if not line.trim().startsWith(clauseStart) then lines.push(line.clone())
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'withoutClauseLines'
 
 // NamedTexts are the lines of each declaration of a source, by its name.
 typealias NamedTexts = table.StringMap with String
@@ -476,10 +530,10 @@ type Pasting
 		let library = foreignType.clone().library
 		if compiled.tree.kindOf(library) == ast.NodeKind.nameExpr then clause = LibraryClause.constant(ast.nameExprName(compiled.tree, id: library).clone())
 		var compiledAt = OffsetSet.new()
-		for held in writtenIn(compiled, typeName: typeName, clause: clause) 'compiled'
+		for held in writtenIn(compiled, typeName: typeName, clause: clause, hints: request.hints) 'compiled'
 			compiledAt.insert(held.at, value: true)
 		end 'compiled'
-		occurrences = source.occurrencesOf(writtenIn(every, typeName: typeName, clause: clause), source: declarations, compiledAt: compiledAt)
+		occurrences = source.occurrencesOf(writtenIn(every, typeName: typeName, clause: clause, hints: request.hints), source: declarations, compiledAt: compiledAt)
 		let value = self.libraryValue()
 		try self.judgeClause(compiled.tree.startOf(library) as Count, value: value)
 		types.take(compiled, isOwn: false)
@@ -497,7 +551,7 @@ type Pasting
 		let parsed = try self.parsedOf(parsedSource(written, target: targetOf(cTarget)))
 		types.take(parsed, isOwn: true)
 		let lines = SourceLines.of(ownFile.text)
-		for occurrence in lines.occurrencesOf(writtenIn(parsed, typeName: typeName, clause: clause), source: written, compiledAt: OffsetSet.new()) 'own'
+		for occurrence in lines.occurrencesOf(writtenIn(parsed, typeName: typeName, clause: clause, hints: request.hints), source: written, compiledAt: OffsetSet.new()) 'own'
 			ownTexts.insert(occurrence.written.key(), value: lines.textOf(occurrence))
 		end 'own'
 	end 'takeOwn'
@@ -521,13 +575,15 @@ type Pasting
 				libraryName or
 				longAlias then self.judgeOne(standing, own: TargetLines.written(self.spelledText(standing, value: value)))
 				foreignFunction or
-				declaration then continue 'names'
+				declaration or
+				hintedMethod then continue 'names'
 			end 'kind'
 		end 'names'
 		if wraps.isEmpty() and armed.isEmpty() and hands.isEmpty() then return
 		for standing in standings 'functions'
 			match standing.written.kind 'kind'
-				foreignFunction then self.judgeKept(standing)
+				foreignFunction or
+				hintedMethod then self.judgeKept(standing)
 				libraryName or
 				longAlias or
 				declaration then continue 'functions'
@@ -552,8 +608,10 @@ type Pasting
 			match standing.written.kind 'kind'
 				libraryName or
 				longAlias then self.judgeOne(standing, own: TargetLines.written(self.spelledText(standing, value: value)))
-				foreignFunction or
 				declaration then self.judgeGenerated(standing, isRefuted: refuted.has(key))
+				foreignFunction then self.judgeCalled(standing, standings: standings, isRefuted: refuted.has(key))
+				// A method goes with the declaration that it calls, which alone a comparison refutes.
+				hintedMethod then continue 'standings'
 			end 'kind'
 		end 'standings'
 	end 'judgeRefuted'
@@ -575,6 +633,45 @@ type Pasting
 		end 'declared'
 		self.judgeOne(standing, own: own)
 	end 'judgeGenerated'
+
+	// judgeCalled judges a function, and then the method that calls it.
+	function judgeCalled(mutates self, standing Occurrence, standings Occurrences, isRefuted bool)
+		self.judgeGenerated(standing, isRefuted: isRefuted)
+		self.judgeMethod(standing, standings: standings, isRefuted: isRefuted)
+	end 'judgeCalled'
+
+	// judgeMethod judges the method that calls the function of standing against the one that its hint makes of what the target
+	// is to declare the function as: none where the target does not declare it, or with a mark.
+	function judgeMethod(mutates self, standing Occurrence, standings Occurrences, isRefuted bool)
+		for method in standings 'methods'
+			if method.written.kind != PastedKind.hintedMethod or method.written.symbol != standing.written.symbol then continue 'methods'
+			var own = TargetLines.absent
+			if let text = try self.methodFor(method, standing: standing, isRefuted: isRefuted) 'made'
+				own = TargetLines.written(text)
+			end 'made'
+			self.judgeOne(method, own: own)
+		end 'methods'
+	end 'judgeMethod'
+
+	// methodFor is the method that stands at method, as its hint makes it for the target, at the depth that it stands at here
+	// and with its visibility.
+	function methodFor(method Occurrence, standing Occurrence, isRefuted bool) returns String throws Miss
+		let wanted = try self.generatedText(standing, isRefuted: isRefuted)
+		var declared = [declarationIn(wanted, symbol: standing.written.symbol)]
+		let hint = match roleOf(request.hints, name: method.written.name) 'role'
+			hinted(held) gives held.clone()
+			plain gives panic("safeffigen: the method '{method.written.name}' is of no hint")
+			ender gives panic("safeffigen: the method '{method.written.name}' is of no hint")
+		end 'role'
+		if let ender = try hint.ender() 'ended'
+			let key = keyOf(ender, isFunction: true)
+			if not ownTexts.has(key) then throw Miss.notFound
+			declared.push(declarationIn(ownTexts.getOr(key, fallback: ""), symbol: ender))
+		end 'ended'
+		let made = try methodText(hint, declared: declared, typeName: typeName) otherwise throw Miss.notFound
+		let kept = source.textOf(method)
+		return indentedAs(withVisibility(made, like: kept), like: kept)
+	end 'methodFor'
 
 	// writtenWith are the keys of refutedKeys and of each type of the file that one of their declarations, here or in the
 	// target's own file, is written with.
@@ -630,7 +727,7 @@ type Pasting
 		if not isRefuted and standing.written.isBlock and types.isReplacedPointer(standing.written.name) then return kept
 		var wanted = ownTexts.getOr(key, fallback: "").clone()
 		for written in ownFile.functions.clone() if isFunction else ownFile.callbacks.clone() 'signatures'
-			if written.name != standing.written.symbol then continue 'signatures'
+			if written.symbol != standing.written.symbol then continue 'signatures'
 			var declared = DeclaredAs.foreignFunction
 			if not isFunction then declared = DeclaredAs.calledType(typeName.clone())
 			wanted = decidedText(wanted, written: written, places: self.placesOf(standing), declared: declared, types: types)
@@ -662,7 +759,7 @@ type Pasting
 	function hasFunction(symbol String) returns bool
 		if not names.has(symbol) or not found.exported.has(symbol) then return false
 		let name = names.getOr(symbol, fallback: symbol)
-		if request.wants(name) then return true
+		if request.wantsFunction(name) then return true
 		for other in request.sharing 'sharing'
 			if matchesOnly(other.only, name: name) then return false
 		end 'sharing'
@@ -724,7 +821,8 @@ type Pasting
 			libraryName gives valuedText(kept, value: value)
 			longAlias gives self.ownAlias(standing)
 			foreignFunction or
-			declaration gives panic("safeffigen: '{standing.written.name}' is spelled by the target's own file")
+			declaration or
+			hintedMethod gives panic("safeffigen: '{standing.written.name}' is spelled by the target's own file")
 		end 'kind'
 	end 'spelledText'
 
@@ -843,7 +941,7 @@ type Pasting
 				made.push("{line}\n")
 			end 'lines'
 			let taken = match consumes parsedSource(DirectorySource.make(path, text: made.joined()), target: targetOf(cTarget)) 'parsed'
-				parsed(m) gives keysOf(writtenIn(m, typeName: typeName, clause: clause))
+				parsed(m) gives keysOf(writtenIn(m, typeName: typeName, clause: clause, hints: request.hints))
 				refused(_) gives KeySet.new()
 			end 'parsed'
 			for arm in armed 'armed'
@@ -886,6 +984,34 @@ function closingsOf(lines StringArray) returns LineNumbers
 	end 'lines'
 	return closings
 end 'closingsOf'
+
+// declarationIn is the foreign function of the symbol that the lines of text declare.
+function declarationIn(text String, symbol String) returns RawDeclaration
+	let code = codeOf(text)
+	let words = code.split(" ")
+	for (at, word) in words.enumerated() 'words'
+		if word != "function" then continue 'words'
+		let name = table.itemAt(words, at: table.successor(at as Count)).clone()
+		return RawDeclaration.make(name, symbol: symbol.clone(), words: signatureWords(code, isCalled: false))
+	end 'words'
+	panic("safeffigen: the lines of a foreign function that declare none:\n{text}")
+end 'declarationIn'
+
+// withVisibility is method with the word of visibility that kept starts with, where it has one.
+function withVisibility(method String, like String) returns String
+	let code = codeOf(like)
+	let first = (try code.split(" ").get(0) otherwise panic("safeffigen: a split of no parts")).clone()
+	if first != "export" and first != "public" then return method.clone()
+	var lines = StringArray.create(0)
+	for line in method.split("\n") 'lines'
+		if line.trim().startsWith("function ") 'signature'
+			lines.push("{indentationAt(line, at: line.byteLength())}{first} {line.trim()}")
+		end 'signature' else 'other'
+			lines.push(line.clone())
+		end 'other'
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'withVisibility'
 
 function keysOf(written WrittenList) returns KeySet
 	var keys = KeySet.new()

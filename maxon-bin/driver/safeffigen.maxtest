@@ -697,3 +697,459 @@ type RootedFiles implements cheader.HeaderFiles
 		end 'answer'
 	end 'read'
 end 'RootedFiles'
+
+// hintNamed is a hint that says nothing of the status of its function.
+function hintNamed(name String, outputs StringArray) returns safeffigen.FunctionHint
+	return safeffigen.FunctionHint.make(name.clone(), outputs: outputs.clone(), status: safeffigen.HintStatus.unsaid)
+end 'hintNamed'
+
+function succeeding(name String, outputs StringArray, codes safeffigen.HintCodes) returns safeffigen.FunctionHint
+	return safeffigen.FunctionHint.make(name.clone(), outputs: outputs.clone(), status: safeffigen.HintStatus.success(codes.clone()))
+end 'succeeding'
+
+function ending(name String, outputs StringArray, codes safeffigen.HintCodes, ender String) returns safeffigen.FunctionHint
+	return safeffigen.FunctionHint.make(name.clone(), outputs: outputs.clone(), status: safeffigen.HintStatus.successOrEnded(codes.clone(), ender: ender.clone()))
+end 'ending'
+
+// goldenHints are the hints of the header fixture `hints`.
+function goldenHints() returns safeffigen.FunctionHints
+	return [hintNamed("count_of", outputs: ["count"]), ending("open_db", outputs: ["out"], codes: [0], ender: "close_db"), hintNamed("lowest", outputs: ["2"]), hintNamed("size_of", outputs: ["rows", "columns"])]
+end 'goldenHints'
+
+function hintedRequest(header String, hints safeffigen.FunctionHints, cTarget cheader.CTarget) returns safeffigen.GenerationRequest
+	var request = safeffigen.GenerationRequest.make(header.clone(), libraryFile: libraryNamed(cTarget), typeName: generatedType.clone(), asker: cheader.Asker.commandLine)
+	request.hints = hints.clone()
+	return request
+end 'hintedRequest'
+
+// hintedBy is what a run with hints writes of the header text on cTarget.
+function hintedBy(text String, hints safeffigen.FunctionHints, cTarget cheader.CTarget) returns safeffigen.GeneratedDeclarations
+	return generatedBy(["hints.h", text.clone()], request: hintedRequest("hints.h", hints: hints, cTarget: cTarget), header: "hints.h", cTarget: cTarget)
+end 'hintedBy'
+
+// programOf is the declarations of text as a program, which the compiler is to take whole.
+function programOf(text String) returns String
+	return "{text}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'programOf'
+
+// expectCompiles holds declarations, the bodies of their methods too, to the compiler on cTarget.
+function expectCompiles(text String, cTarget cheader.CTarget)
+	let errors = errorsOf("hinted", main: programOf(text), store: "", target: foreignTargetOf(cTarget))
+	if not errors.isEmpty() then panic("on {cTarget.rawValue}: {errors}\n{text}")
+end 'expectCompiles'
+
+test 'a hinted function is declared under another name, and a method under its own returns its outputs'
+	let header = headerFixture("hints.h")
+	for cTarget in cheader.CTarget.allCases 'targets'
+		let file = writtenBy(hintedBy(header, hints: goldenHints(), cTarget: cTarget))
+		expectLines(file.text, expected: headerFixture("hints.{cTarget.rawValue}.txt"), label: "the hints on {cTarget.rawValue}")
+		expectCompiles(file.text, cTarget: cTarget)
+		expectAgreement(CheckedProgram.on(cTarget, source: file.text), source: file.text, header: header, file: file, label: "the hints on {cTarget.rawValue}")
+	end 'targets'
+end 'a hinted function is declared under another name, and a method under its own returns its outputs'
+
+// additionsWith is what a run with hints finds that declarations lack of the header text on x64 Linux.
+function additionsWith(declarations String, text String, hints safeffigen.FunctionHints) returns safeffigen.GeneratedAdditions
+	let cTarget = cheader.CTarget.x64Linux
+	let listing = listingOf(["hints.h", text.clone()], header: "hints.h", cTarget: cTarget)
+	let library = libraryOf(exportsOf(listing.declarations), cTarget: cTarget)
+	let request = hintedRequest("hints.h", hints: hints, cTarget: cTarget)
+	let present = presentOfText(declarations, cTarget: cTarget)
+	return safeffigen.generateAdditions(listing, library: library, request: request, bare: bareProject(cTarget), present: present.declared.clone())
+end 'additionsWith'
+
+function presentOfText(declarations String, cTarget cheader.CTarget) returns safeffigen.PresentDeclarations
+	let source = safeffigen.DirectorySource.make("held.maxon", text: declarations.clone())
+	return match consumes safeffigen.presentDeclarations(source, others: safeffigen.DirectorySources.create(0), typeName: generatedType, target: foreignTargetOf(cTarget)) 'present'
+		read(found) gives found
+		unparsed(path, errors) gives panic("{path} does not parse: {table.itemAt(errors, at: 0).message} at {table.itemAt(errors, at: 0).line}:{table.itemAt(errors, at: 0).col}\n{declarations}")
+		noType gives panic("no foreign type:\n{declarations}")
+		typeElsewhere gives panic("the foreign type is elsewhere:\n{declarations}")
+	end 'present'
+end 'presentOfText'
+
+function expectNotAdded(answer safeffigen.GeneratedAdditions, why String)
+	match answer 'answer'
+		added(additions) then panic("declarations are added, where they are refused: {why}\n{lackedNames(additions)}")
+		refused(got) then expectReason(got, why: why)
+	end 'answer'
+end 'expectNotAdded'
+
+// HintLacks is what declarations lack, by name, and the declarations once it is added.
+type HintLacks
+	let names as String
+	let written as String
+
+	static function of(declarations String, text String, hints safeffigen.FunctionHints) returns HintLacks
+		let present = presentOfText(declarations, cTarget: cheader.CTarget.x64Linux)
+		return match consumes additionsWith(declarations, text: text, hints: hints) 'added'
+			added(additions) gives HintLacks{names: lackedNames(additions), written: declarations.clone() if additions.isEmpty() else additions.declarationsWith(declarations, present: present.written)}
+			refused(why) gives panic("nothing is added: {why}\n{declarations}")
+		end 'added'
+	end 'of'
+end 'HintLacks'
+
+function lackedNames(additions safeffigen.ForeignAdditions) returns String
+	var names = StringArray.create(0)
+	for f in additions.added 'functions'
+		names.push(f.name.clone())
+	end 'functions'
+	names.append(additions.declarationNames.clone())
+	return names.joined(separator: " ")
+end 'lackedNames'
+
+// expectHintLacks holds declarations to lacking the names, and to being written so once they are added.
+function expectHintLacks(declarations String, names String, written String) throws TestFailure
+	let lacked = HintLacks.of(declarations, text: headerFixture("hints.h"), hints: goldenHints())
+	try Expect.equal(lacked.names, expected: names)
+	expectLines(lacked.written, expected: written, label: "with what was lacking")
+end 'expectHintLacks'
+
+// spanOf is what text holds from the start of the first place of first through the end of the first of last after it.
+function spanOf(text String, first String, last String) returns String
+	let ahead = (try text.split(first).get(0) otherwise panic("the text lacks `{first}`:\n{text}")).clone()
+	let from = text.sliceBytes(ahead.byteLength(), endPos: text.byteLength()).clone()
+	let body = (try from.split(last).get(0) otherwise panic("the text lacks `{last}`:\n{text}")).clone()
+	if not from.contains(last) then panic("the text lacks `{last}`:\n{text}")
+	return "{body}{last}"
+end 'spanOf'
+
+// openDbMethod is the method of `open_db` as the golden text has it.
+function openDbMethod(golden String) returns String
+	return spanOf(golden, first: "\t// open_db as its hint has it", last: "\tend 'open_db'\n")
+end 'openDbMethod'
+
+test 'declarations that hold each raw line and each method lack nothing'
+	let golden = headerFixture("hints.x64-linux.txt")
+	try expectHintLacks(golden, names: "", written: golden)
+	// A person's `export` and comments are theirs.
+	let exported = replacedIn(replacedIn(golden, old: "\tfunction open_db(", made: "\texport function open_db("), old: "union LibError", made: "export union LibError")
+	try expectHintLacks(exported, names: "", written: exported)
+end 'declarations that hold each raw line and each method lack nothing'
+
+test 'declarations that lack a method alone are given it, after what it calls'
+	let golden = headerFixture("hints.x64-linux.txt")
+	let method = openDbMethod(golden)
+	// The method stands after the ender's declaration, which follows the raw one.
+	try expectHintLacks(replacedIn(golden, old: "\n{method}", made: ""), names: "open_db", written: golden)
+	let count = "\t// count_of as its hint has it: C's result, then count.\n\tfunction count_of(mutates self, name String) returns (CInt, CInt) throws ForeignError\n\t\tvar count = 0 as CInt\n\t\tlet result = try self.raw_count_of(name, count: count)\n\t\treturn (result, count)\n\tend 'count_of'\n"
+	try expectHintLacks(replacedIn(golden, old: "\n{count}", made: ""), names: "count_of", written: golden)
+	let both = replacedIn(replacedIn(golden, old: "\n{count}", made: ""), old: "\n{method}", made: "")
+	try expectHintLacks(both, names: "count_of open_db", written: golden)
+end 'declarations that lack a method alone are given it, after what it calls'
+
+test 'declarations that lack a raw line alone are given it, and no second method'
+	let golden = headerFixture("hints.x64-linux.txt")
+	let raw = "\t// int count_of(const char *name, int *count);\n\tforeign function raw_count_of(name String, mutates count CInt) returns CInt has symbol \"count_of\"\n"
+	let unlined = replacedIn(golden, old: "{raw}\n", made: "")
+	try expectHintLacks(unlined, names: "raw_count_of", written: replacedIn(unlined, old: "end 'Lib'\n", made: "{raw}end 'Lib'\n"))
+end 'declarations that lack a raw line alone are given it, and no second method'
+
+test 'declarations that lack the union are given it'
+	let golden = headerFixture("hints.x64-linux.txt")
+	let unionText = "// LibError is what a method of Lib that a hint with success: writes throws.\nunion LibError implements Error\n\tcall(error ForeignError)\n\tstatus(code CInt64)\nend 'LibError'\n"
+	let lacked = HintLacks.of(replacedIn(golden, old: "{unionText}\n", made: ""), text: headerFixture("hints.h"), hints: goldenHints())
+	try Expect.equal(lacked.names, expected: "LibError")
+	try Expect.isTrue(lacked.written.endsWith("end 'Lib'\n\n{unionText}"), message: lacked.written)
+	expectCompiles(lacked.written, cTarget: cheader.CTarget.x64Linux)
+end 'declarations that lack the union are given it'
+
+// expectWritten holds the method that methodText makes from what declarations hold to be the one that they hold.
+function expectWritten(hint safeffigen.FunctionHint, declarations String, held String)
+	let present = presentOfText(declarations, cTarget: cheader.CTarget.x64Linux)
+	let made = try safeffigen.methodText(hint, declared: present.declared.rawDeclarations(), typeName: generatedType) otherwise panic("no method is made of {hint.name}")
+	table.assertEqStr(safeffigen.comparedCode(made), expected: safeffigen.comparedCode(held), label: "the method of {hint.name}")
+end 'expectWritten'
+
+test 'a method is made from the declarations that a file holds as it is from those that are written'
+	let golden = headerFixture("hints.x64-linux.txt")
+	let hint = ending("open_db", outputs: ["out"], codes: [0], ender: "close_db")
+	expectWritten(hint, declarations: golden, held: openDbMethod(golden))
+	// A clause below its signature, and a name that a person gave the raw line.
+	let onLine = "foreign function raw_open_db(name String, mutates out ForeignPointer) returns CInt has symbol \"open_db\"\n"
+	let renamed = "foreign function opening(name String, mutates out ForeignPointer) returns CInt\n\t\thas symbol \"open_db\"\n\n"
+	let below = replacedIn(replacedIn(golden, old: onLine, made: renamed), old: "self.raw_open_db(", made: "self.opening(")
+	expectWritten(hint, declarations: below, held: openDbMethod(below))
+	try Expect.equal(safeffigen.errorUnionName(generatedType), expected: "LibError")
+	try Expect.contains(golden, needle: safeffigen.errorUnionText(generatedType))
+end 'a method is made from the declarations that a file holds as it is from those that are written'
+
+test 'a hinted function with a mark gets its raw line alone, and its method once that is decided'
+	let header = "int fill(const int *values, int count, int *filled);\n"
+	let hints = [hintNamed("fill", outputs: ["filled"])]
+	let file = linuxFile(header, hints: hints)
+	let marked = "\tforeign function raw_fill(values DecidePointer, count CInt, mutates filled CInt) returns CInt has symbol \"fill\"\n"
+	try Expect.contains(file.text, needle: marked)
+	try Expect.isFalse(file.text.contains("function fill("), message: file.text)
+	// The mark stands, so nothing is lacking.
+	try Expect.equal(HintLacks.of(file.text, text: header, hints: hints).names, expected: "")
+	let decided = replacedIn(file.text, old: "values DecidePointer", made: "values Array with CInt")
+	let lacked = HintLacks.of(decided, text: header, hints: hints)
+	try Expect.equal(lacked.names, expected: "fill")
+	try Expect.contains(lacked.written, needle: "has symbol \"fill\"\n\n\t// fill as its hint has it: C's result, then filled.\n\tfunction fill(mutates self, values Array with CInt, count CInt) returns (CInt, CInt) throws ForeignError\n")
+	expectCompiles(lacked.written, cTarget: cheader.CTarget.x64Linux)
+end 'a hinted function with a mark gets its raw line alone, and its method once that is decided'
+
+test 'a hinted function and its ender are declared whatever an `only:` gives'
+	var request = hintedRequest("hints.h", hints: [ending("open_db", outputs: ["out"], codes: [0], ender: "close_db")], cTarget: cheader.CTarget.x64Linux)
+	request.only = ["count_*"]
+	let file = writtenBy(generatedBy(["hints.h", headerFixture("hints.h")], request: request, header: "hints.h", cTarget: cheader.CTarget.x64Linux))
+	var names = StringArray.create(0)
+	for f in file.functions 'functions'
+		names.push(f.name.clone())
+	end 'functions'
+	try Expect.equal(names.joined(separator: " "), expected: "count_of raw_open_db close_db")
+	try Expect.contains(file.text, needle: "\tfunction open_db(mutates self, name String) returns db throws LibError\n")
+end 'a hinted function and its ender are declared whatever an `only:` gives'
+
+test 'several outputs and statuses, a void ender and names that a body cannot read make methods that compile'
+	let header = "typedef struct db db;\ntypedef unsigned code_t;\nvoid free_db(db *d);\ncode_t two(db **first, db **second, int *count);\nlong open_named(db **e, db *db, int end, int status);\nint values(float *f, double *d, _Bool *k, unsigned char *byte, long *wide);\nunsigned int flagged(db **made, int *flags);\n"
+	let hints = [ending("two", outputs: ["first", "second", "count"], codes: [0, 1], ender: "free_db"), ending("open_named", outputs: ["e"], codes: [-1], ender: "free_db"), hintNamed("values", outputs: ["1", "2", "3", "4", "5"]), ending("flagged", outputs: ["made", "flags"], codes: [0], ender: "free_db")]
+	for cTarget in cheader.CTarget.allCases 'targets'
+		let file = writtenBy(hintedBy(header, hints: hints, cTarget: cTarget))
+		expectCompiles(file.text, cTarget: cTarget)
+		Expect.contains(file.text, needle: "\tfunction two(mutates self) returns (db, db, CInt) throws LibError\n")
+		Expect.contains(file.text, needle: "if status != 0 and status != 1 'failed'\n")
+		Expect.contains(file.text, needle: "foreign function raw_open_named(mutates e ForeignPointer, db_ db, end_ CInt, status CInt) returns CLong\n\t\thas symbol \"open_named\"\n\n")
+		Expect.contains(file.text, needle: "\tfunction open_named(mutates self, db_ db, end_ CInt, status CInt) returns db throws LibError\n")
+		Expect.contains(file.text, needle: "\t\tvar e = ForeignPointer.none\n\t\tlet status_ = try self.raw_open_named(e, db_: db_, end_: end_, status: status) otherwise (e_) 'called'\n")
+		Expect.contains(file.text, needle: "\tfunction values(mutates self) returns (CInt, CFloat, CDouble, bool, CUint8, CLong) throws ForeignError\n")
+		Expect.contains(file.text, needle: "\t\tvar k = false\n")
+	end 'targets'
+end 'several outputs and statuses, a void ender and names that a body cannot read make methods that compile'
+
+test 'a result that C may give as null stands in a tuple as the address'
+	let header = "#define _Ret_maybenull_\ntypedef struct db db;\n_Ret_maybenull_ db *last(int *count);\n_Ret_maybenull_ const char *text(int *count);\ndb *first(int *count);\nconst char *name(int *count);\nchar *own_name(int *count);\n"
+	let hints = [hintNamed("last", outputs: ["count"]), hintNamed("text", outputs: ["count"]), hintNamed("first", outputs: ["count"]), hintNamed("name", outputs: ["count"]), hintNamed("own_name", outputs: ["count"])]
+	let file = linuxFile(header, hints: hints)
+	try Expect.contains(file.text, needle: "foreign function raw_last(mutates count CInt) returns ForeignPointer has symbol \"last\"\n")
+	try Expect.contains(file.text, needle: "foreign function raw_text(mutates count CInt) returns ForeignPointer has symbol \"text\"\n")
+	// The choices that a mark offers in a tuple hold no `ForeignMaybeNull`.
+	try Expect.contains(notesText(file.marks), needle: "raw_first, the result: db | ForeignPointer\n")
+	try Expect.contains(notesText(file.marks), needle: "raw_own_name, the result: String | ForeignPointer\n")
+	try Expect.contains(notesText(file.assumptions), needle: "raw_name, the result: a text up to its zero: a null result throws `nullPointer` (`ForeignPointer` if it may be null)")
+	try Expect.isFalse(file.text.contains("ForeignMaybeNull with"), message: file.text)
+end 'a result that C may give as null stands in a tuple as the address'
+
+// linuxFile is what a run with hints writes of the header text on x64 Linux.
+function linuxFile(text String, hints safeffigen.FunctionHints) returns safeffigen.ForeignFile
+	return writtenBy(hintedBy(text, hints: hints, cTarget: cheader.CTarget.x64Linux))
+end 'linuxFile'
+
+// expectHintRefused holds a run with hints over the header text to refuse with the reason.
+function expectHintRefused(text String, hints safeffigen.FunctionHints, why String)
+	expectNoFile(hintedBy(text, hints: hints, cTarget: cheader.CTarget.x64Linux), why: why)
+end 'expectHintRefused'
+
+// handles are the declarations of a header that the refused hints speak of.
+let handles = "typedef struct db db;\ntypedef struct stmt stmt;\ntypedef struct point \{ int x; \} point;\nint open_db(const char *name, db **out);\nint close_db(db *d);\nint close_stmt(stmt *s);\nint close_two(db *d, int flags);\nvoid close_any(void *p);\nint odd(const int *a, void **b, char *c, char **d, point *p, int e[4], int f, const db **g, db *h, point **i);\nvoid log_to(int *out);\ndb *opened(db **out);\nunsigned long long big(int *out);\nunsigned small(int *out);\n"
+
+test 'a hint of a function or a parameter that the header lacks is refused'
+	expectHintRefused(handles, hints: [hintNamed("open_it", outputs: ["out"])], why: "the hint of `open_it`: it names no function that the library's own headers declare: correct its `name:`, or take the hint out")
+	expectHintRefused(handles, hints: [hintNamed("open_db", outputs: ["db"])], why: "the hint of `open_db`: `outputs:` names `db`, which `open_db` does not take: its parameters are `name`, `out`: name one of them, or give its position from 1 to 2")
+	for position in ["0", "3", "99999999999999999999999"] 'positions'
+		expectHintRefused(handles, hints: [hintNamed("open_db", outputs: [position.clone()])], why: "the hint of `open_db`: `outputs:` names position {position}, which `open_db` does not take: its parameters are `name`, `out`: name one of them, or give its position from 1 to 2")
+	end 'positions'
+	expectHintRefused(handles, hints: [hintNamed("open_db", outputs: StringArray.create(0))], why: "the hint of `open_db`: `outputs:` lists none: name the parameters that `open_db` writes its results to")
+end 'a hint of a function or a parameter that the header lacks is refused'
+
+test 'a hint that names one parameter twice is refused'
+	expectHintRefused(handles, hints: [hintNamed("open_db", outputs: ["2", "out"])], why: "the hint of `open_db`: `outputs:` names the parameter `out` twice, as `2` and as `out`: name it once")
+	expectHintRefused(handles, hints: [hintNamed("open_db", outputs: ["2", "02"])], why: "the hint of `open_db`: `outputs:` names the parameter `out` twice, as `2` and as `02`: name it once")
+end 'a hint that names one parameter twice is refused'
+
+test 'an output of a kind that a hint does not take yet is refused'
+	let kinds = [("a", "const int *"), ("b", "void **"), ("c", "char *"), ("d", "char **"), ("p", "point *"), ("e", "int [4]"), ("f", "int"), ("g", "const db **"), ("h", "db *"), ("i", "point **")]
+	for (name, written) in kinds 'kinds'
+		expectHintRefused(handles, hints: [hintNamed("odd", outputs: [name.clone()])], why: "the hint of `odd`: `{name}` of `odd` is `{written}`, which a hint does not take yet: an output is a pointer to a number, an enum or `_Bool`, or to a foreign pointer; take it out of `outputs:`")
+	end 'kinds'
+	expectHintRefused("int clone(int *out);\n", hints: [hintNamed("clone", outputs: ["out"])], why: "the hint of `clone`: no method can be called `clone`, since it has the name of a member that every foreign type has, so declare it yourself under another name, with `has symbol` (\"Names That Collide\"); take the hint out")
+end 'an output of a kind that a hint does not take yet is refused'
+
+test 'a `success:` that no status of the function answers is refused'
+	let lead = "`success:` reads a status, and "
+	let tail = ", which is no integer that a `CInt64` holds: leave `success:` out"
+	expectHintRefused(handles, hints: [succeeding("log_to", outputs: ["out"], codes: [0])], why: "the hint of `log_to`: {lead}`log_to` returns nothing{tail}")
+	expectHintRefused(handles, hints: [succeeding("opened", outputs: ["out"], codes: [0])], why: "the hint of `opened`: {lead}`opened` returns `db *`{tail}")
+	expectHintRefused(handles, hints: [succeeding("big", outputs: ["out"], codes: [0])], why: "the hint of `big`: {lead}`big` returns `unsigned long long`{tail}")
+	expectHintRefused(handles, hints: [succeeding("small", outputs: ["out"], codes: [-1])], why: "the hint of `small`: `success:` lists -1, which the `unsigned int` that `small` returns never is: give statuses from 0 to 4294967295")
+	expectHintRefused(handles, hints: [succeeding("open_db", outputs: ["out"], codes: safeffigen.HintCodes.create(0))], why: "the hint of `open_db`: `success:` lists no status: list the statuses that mean success, or leave it out")
+end 'a `success:` that no status of the function answers is refused'
+
+test 'a hint that would leave an output unended, or end one wrongly, is refused'
+	expectHintRefused(handles, hints: [succeeding("open_db", outputs: ["out"], codes: [0])], why: "the hint of `open_db`: `success:` and the output `out`, which is a foreign pointer, leave it unended where the status is another: name in `endsWith:` the function that ends it")
+	expectHintRefused(handles, hints: [ending("open_db", outputs: ["out"], codes: safeffigen.HintCodes.create(0), ender: "close_db")], why: "the hint of `open_db`: `endsWith:` names `close_db` without `success:`: say in `success:` which statuses mean success, or leave `endsWith:` out")
+	expectHintRefused(handles, hints: [ending("open_db", outputs: ["out"], codes: [0], ender: "shut")], why: "the hint of `open_db`: `endsWith:` names `shut`, which the library's own headers do not declare: name the function that ends the output `out`")
+	expectHintRefused(handles, hints: [ending("open_db", outputs: ["out"], codes: [0], ender: "close_two")], why: "the hint of `open_db`: `endsWith:` names `close_two`, which takes `db *` and `int`: name a function whose one parameter is the foreign pointer that it ends")
+	expectHintRefused(handles, hints: [ending("open_db", outputs: ["out"], codes: [0], ender: "close_any")], why: "the hint of `open_db`: `endsWith:` names `close_any`, which takes `void *`: name a function whose one parameter is the foreign pointer that it ends")
+	expectHintRefused(handles, hints: [ending("open_db", outputs: ["out"], codes: [0], ender: "close_stmt")], why: "the hint of `open_db`: the output `out` is a `struct db`, and `close_stmt` ends a `struct stmt`: name the function that ends a `struct db`")
+	expectHintRefused(handles, hints: [ending("small", outputs: ["out"], codes: [0], ender: "close_db")], why: "the hint of `small`: `endsWith:` names `close_db`, and no output of `small` is a foreign pointer to end: leave `endsWith:` out")
+end 'a hint that would leave an output unended, or end one wrongly, is refused'
+
+test 'an ender whose line that is there takes no `consumes` is refused'
+	let golden = headerFixture("hints.x64-linux.txt")
+	let held = replacedIn(golden, old: "close_db(consumes d db)", made: "close_db(d db)")
+	expectNotAdded(goldenAdditions(held), why: "the hint of `open_db`: the declarations have `close_db` with no `consumes`, and `endsWith:` says that it ends what it takes: write `consumes` before its parameter, or delete the line and build")
+end 'an ender whose line that is there takes no `consumes` is refused'
+
+test 'a method that cannot be written from the raw line that is there is refused'
+	let golden = headerFixture("hints.x64-linux.txt")
+	let lacking = replacedIn(golden, old: openDbMethod(golden), made: "")
+	let held = replacedIn(lacking, old: "mutates out ForeignPointer", made: "out ForeignPointer")
+	expectNotAdded(goldenAdditions(held), why: "the hint of `open_db`: no method can be written: its output `out` is not `mutates`: write it so, or delete the line and build")
+end 'a method that cannot be written from the raw line that is there is refused'
+
+test 'a hinted function whose raw name or union name is taken is refused'
+	let taken = "int f(int *out);\nint raw_f(int a);\n"
+	expectHintRefused(taken, hints: [hintNamed("f", outputs: ["out"])], why: "the hint of `f`: it declares C's `f` as `raw_f`, and the header declares a function `raw_f` too: take the hint out")
+	expectHintRefused("typedef unsigned raw_f;\nint f(int *out, raw_f other);\n", hints: [hintNamed("f", outputs: ["out"])], why: "the hint of `f`: it declares C's `f` as `raw_f`, and the header has a type or a constant `raw_f` too: take the hint out")
+	let unionText = "a hint with `success:` writes the union `LibError`, and "
+	expectHintRefused("typedef int LibError;\nLibError f(int *out);\n", hints: [succeeding("f", outputs: ["out"], codes: [0])], why: "{unionText}the header has a type or a constant `LibError` of its own: give the foreign type another name")
+	var request = hintedRequest("hints.h", hints: [succeeding("f", outputs: ["out"], codes: [0])], cTarget: cheader.CTarget.x64Linux)
+	request = safeffigen.GenerationRequest.make("hints.h", libraryFile: "liblib.so", typeName: "Foreign", asker: cheader.Asker.commandLine)
+	request.hints = [succeeding("f", outputs: ["out"], codes: [0])]
+	expectNoFile(generatedBy(["hints.h", "int f(int *out);\n"], request: request, header: "hints.h", cTarget: cheader.CTarget.x64Linux), why: "a hint with `success:` writes the union `ForeignError`, and `ForeignError` is a name that every program sees, or no name of a type: give the foreign type another name")
+end 'a hinted function whose raw name or union name is taken is refused'
+
+test 'a raw name or a union name that the declarations have for something else is refused'
+	let golden = headerFixture("hints.x64-linux.txt")
+	let raw = "\t// int count_of(const char *name, int *count);\n\tforeign function raw_count_of(name String, mutates count CInt) returns CInt has symbol \"count_of\"\n"
+	let member = replacedIn(replacedIn(golden, old: raw, made: ""), old: "foreign type Lib has library libLibrary\n", made: "foreign type Lib has library libLibrary\n\tfunction raw_count_of()\n\tend 'raw_count_of'\n")
+	expectNotAdded(goldenAdditions(member), why: "the hint of `count_of`: it declares C's `count_of` as `raw_count_of`, and the declarations have `raw_count_of` for something else: rename that declaration")
+	let typed = replacedIn(golden, old: "union LibError implements Error\n\tcall(error ForeignError)\n\tstatus(code CInt64)\nend 'LibError'\n", made: "typealias LibError = int(0 to 1)\n")
+	expectNotAdded(goldenAdditions(typed), why: "a hint with `success:` writes the union `LibError`, and the declarations have `LibError` for something else: give the foreign type another name")
+end 'a raw name or a union name that the declarations have for something else is refused'
+
+test 'a hinted function or an ender that the library lacks is refused'
+	expectHintRefused("int absent_f(int *out);\n", hints: [hintNamed("absent_f", outputs: ["out"])], why: "the hint of `absent_f`: `absent_f` cannot be declared, since it is not in liblib.so: take the hint out")
+	expectHintRefused("typedef struct db db;\nint f(db **out);\nint absent_close(db *d);\n", hints: [ending("f", outputs: ["out"], codes: [0], ender: "absent_close")], why: "the hint of `f`: `absent_close` cannot be declared, since it is not in liblib.so: take the hint out")
+end 'a hinted function or an ender that the library lacks is refused'
+
+test 'what C takes as null is written as the address in a hinted function, whose method takes no `ForeignMaybeNull`'
+	let header = "#define _In_opt_\ntypedef struct db db;\ntypedef struct \{ int x; \} rect;\nint open_in(_In_opt_ db *parent, _In_opt_ const char *vfs, _In_opt_ const rect *bounds, const char *name, db **out);\nint plain_open(_In_opt_ db *parent);\n"
+	let file = writtenBy(hintedBy(header, hints: [hintNamed("open_in", outputs: ["out"])], cTarget: cheader.CTarget.x64Linux))
+	try Expect.contains(file.text, needle: "(parent ForeignPointer, vfs ForeignPointer, bounds ForeignPointer, name String, mutates out ForeignPointer)")
+	expectCompiles(file.text, cTarget: cheader.CTarget.x64Linux)
+	// A function of no hint is written as before.
+	try Expect.contains(file.text, needle: "foreign function plain_open(parent ForeignMaybeNull with db) returns CInt")
+	try Expect.contains(notesText(file.assumptions), needle: "raw_open_in, parent: may be null, and a method takes no `ForeignMaybeNull`: pass `ForeignPointer.none`, or an address that C gave")
+	try Expect.contains(notesText(file.assumptions), needle: "raw_open_in, name: a text in UTF-8 up to its zero, lent for the call: C does not keep it, and null is not allowed (`ForeignPointer` if it is)")
+	// A parameter that the header says C writes, and no hint lists, is passed on as it is declared.
+	let written = writtenBy(hintedBy("#define _Out_\nint both(_Out_ int *extra, int *count);\n", hints: [hintNamed("both", outputs: ["count"])], cTarget: cheader.CTarget.x64Linux))
+	try Expect.contains(written.text, needle: "\tfunction both(mutates self, sets extra CInt) returns (CInt, CInt) throws ForeignError\n")
+	expectCompiles(written.text, cTarget: cheader.CTarget.x64Linux)
+	// One that a person writes so has no method.
+	let held = replacedIn(file.text, old: "name String, mutates out", made: "name ForeignMaybeNull with String, mutates out")
+	let lacking = replacedIn(held, old: spanOf(held, first: "\t// open_in as its hint has it", last: "\tend 'open_in'\n"), made: "")
+	expectNotAdded(additionsWith(lacking, text: header, hints: [hintNamed("open_in", outputs: ["out"])]), why: "the hint of `open_in`: no method can be written: its parameter `name` is a `ForeignMaybeNull with String`, which no method takes: write `ForeignPointer`")
+end 'what C takes as null is written as the address in a hinted function, whose method takes no `ForeignMaybeNull`'
+
+test 'a status of an enum, of a `long long` and of a `long` that is as wide as an `int` is read'
+	let header = "typedef enum \{ OK, BUSY \} state;\nstate get(state *out);\nlong long wide(int *out);\n"
+	let hints = [succeeding("get", outputs: ["out"], codes: [0, 1]), succeeding("wide", outputs: ["out"], codes: [-1])]
+	for cTarget in cheader.CTarget.allCases 'targets'
+		expectCompiles(writtenBy(hintedBy(header, hints: hints, cTarget: cTarget)).text, cTarget: cTarget)
+	end 'targets'
+	let long = "unsigned long narrow(int *out);\n"
+	let narrow = [succeeding("narrow", outputs: ["out"], codes: [0])]
+	expectCompiles(writtenBy(hintedBy(long, hints: narrow, cTarget: cheader.CTarget.x64Windows)).text, cTarget: cheader.CTarget.x64Windows)
+	expectHintRefused(long, hints: narrow, why: "the hint of `narrow`: `success:` reads a status, and `narrow` returns `unsigned long`, which is no integer that a `CInt64` holds: leave `success:` out")
+end 'a status of an enum, of a `long long` and of a `long` that is as wide as an `int` is read'
+
+// goldenAdditions is what a run of the golden hints finds that declarations of the golden header lack.
+function goldenAdditions(declarations String) returns safeffigen.GeneratedAdditions
+	return additionsWith(declarations, text: headerFixture("hints.h"), hints: goldenHints())
+end 'goldenAdditions'
+
+test 'a raw line that a person wrote so that no method can call it is refused'
+	let golden = headerFixture("hints.x64-linux.txt")
+	let lacking = replacedIn(golden, old: openDbMethod(golden), made: "")
+	let lead = "the hint of `open_db`: no method can be written: "
+	expectNotAdded(goldenAdditions(replacedIn(lacking, old: "raw_open_db(name String", made: "raw_open_db(end String")), why: "{lead}a method cannot read its parameter `end`: give the parameter another name")
+	expectNotAdded(goldenAdditions(replacedIn(lacking, old: "out ForeignPointer) returns CInt has", made: "out ForeignPointer) has")), why: "{lead}it returns no status for `success:` to read: delete the line and build")
+	expectNotAdded(goldenAdditions(replacedIn(lacking, old: "mutates out ForeignPointer", made: "mutates db ForeignPointer")), why: "{lead}`outputs:` names `out`, which `open_db` does not take: its parameters are `name`, `db`: name one of them, or give its position from 1 to 2")
+	expectNotAdded(goldenAdditions(replacedIn(lacking, old: "close_db(consumes d db)", made: "close_db(consumes d db, flags CInt)")), why: "{lead}`close_db` takes 2 parameters, and `endsWith:` calls it with the one that it ends: give it that parameter alone")
+	let count = "\t// count_of as its hint has it: C's result, then count.\n\tfunction count_of(mutates self, name String) returns (CInt, CInt) throws ForeignError\n\t\tvar count = 0 as CInt\n\t\tlet result = try self.raw_count_of(name, count: count)\n\t\treturn (result, count)\n\tend 'count_of'\n"
+	let nullable = replacedIn(replacedIn(golden, old: count, made: ""), old: "mutates count CInt) returns CInt", made: "mutates count CInt) returns ForeignMaybeNull with String")
+	expectNotAdded(goldenAdditions(nullable), why: "the hint of `count_of`: no method can be written: it returns `ForeignMaybeNull with String`, which no tuple holds: write `ForeignPointer`")
+end 'a raw line that a person wrote so that no method can call it is refused'
+
+test 'a hint of a function that the library calls by another name writes its method under C\'s, and no ender is taken so'
+	let header = "int get(int *out) __asm__(\"get_v2\");\n"
+	let hints = [hintNamed("get", outputs: ["out"])]
+	let file = linuxFile(header, hints: hints)
+	try Expect.contains(file.text, needle: "foreign function raw_get(mutates out CInt) returns CInt has symbol \"get_v2\"\n")
+	try Expect.contains(file.text, needle: "\tfunction get(mutates self) returns (CInt, CInt) throws ForeignError\n")
+	expectCompiles(file.text, cTarget: cheader.CTarget.x64Linux)
+	try Expect.equal(HintLacks.of(file.text, text: header, hints: hints).names, expected: "")
+	expectHintRefused("typedef struct db db;\nint f(db **out);\nint shut(db *d) __asm__(\"shut_v2\");\n", hints: [ending("f", outputs: ["out"], codes: [0], ender: "shut")], why: "the hint of `f`: `endsWith:` names `shut`, which the library calls `shut_v2`: a hint does not take such a function yet")
+	expectHintRefused("typedef struct db db;\nint f(db **out);\nvoid clone(db *d);\n", hints: [ending("f", outputs: ["out"], codes: [0], ender: "clone")], why: "the hint of `f`: `endsWith:` names `clone`, which has the name of a member that every foreign type has, so declare it yourself under another name, with `has symbol` (\"Names That Collide\")")
+	expectHintRefused("int LibError(int a);\nint f(int *out);\n", hints: [succeeding("f", outputs: ["out"], codes: [0])], why: "a hint with `success:` writes the union `LibError`, and the header declares a function `LibError`: give the foreign type another name")
+end 'a hint of a function that the library calls by another name writes its method under C\'s, and no ender is taken so'
+
+// apartText are what additions keep apart, a line each.
+function apartText(answer safeffigen.GeneratedAdditions) returns String
+	return match answer 'answer'
+		added(additions) gives "{lackedNames(additions)}\n{notesText(additions.asked.apart)}"
+		refused(why) gives panic("nothing is added: {why}")
+	end 'answer'
+end 'apartText'
+
+test 'what keeps a hinted function or its method out keeps out both, and says why'
+	// `db` is something else here, so no function that speaks of the foreign pointer is added, nor its method.
+	let typed = "let libLibrary = \"liblib.so\"\n\ntypealias db = int(0 to 1)\n\nforeign type Lib has library libLibrary\nend 'Lib'\n"
+	let kept = "raw_count_of LibError count_of\n"
+	try Expect.contains(apartText(goldenAdditions(typed)), needle: "{kept}open_db: the declarations have `db` for something else: rename that declaration\n")
+	// A method under the condition of another target alone is that target's.
+	let golden = headerFixture("hints.x64-linux.txt")
+	let method = spanOf(golden, first: "\t// count_of as its hint has it", last: "\tend 'count_of'\n")
+	let elsewhere = replacedIn(golden, old: method, made: "\t#if os(Windows)\n\t{method.replace("\n\t", with: "\n\t\t")}\t#endif\n")
+	try Expect.equal(apartText(goldenAdditions(elsewhere)), expected: "\ncount_of: declared in held.maxon under `#if os(Windows)`, which does not hold for x64-linux: change that condition\n")
+end 'what keeps a hinted function or its method out keeps out both, and says why'
+
+test 'what a build adds after a foreign function stands after its `has symbol`, which may be on a line below'
+	let header = "int first(int a);\nint second(int a);\n"
+	let held = "let libLibrary = \"liblib.so\"\n\nforeign type Lib has library libLibrary\n\t// int first(int a);\n\tforeign function begin(a CInt) returns CInt\n\t\thas symbol \"first\"\nend 'Lib'\n"
+	let lacked = HintLacks.of(held, text: header, hints: safeffigen.FunctionHints.create(0))
+	try Expect.contains(lacked.written, needle: "\t\thas symbol \"first\"\n\n\t// int second(int a);\n\tforeign function second(a CInt) returns CInt\n")
+	expectCompiles(lacked.written, cTarget: cheader.CTarget.x64Linux)
+end 'what a build adds after a foreign function stands after its `has symbol`, which may be on a line below'
+
+// faultsSaid are the faults of declarations against goldenHints, each as its kind, its name and the line that it stands on.
+function faultsSaid(declarations String, hints safeffigen.FunctionHints) returns String
+	let present = presentOfText(declarations, cTarget: cheader.CTarget.x64Linux)
+	let lines = declarations.split("\n")
+	var said = StringArray.create(0)
+	for fault in safeffigen.hintFaults(present, hints: hints, typeName: generatedType) 'faults'
+		var kind as String
+		var name as String
+		var line as Count
+		match fault 'fault'
+			rewritten(at, held) then (kind, name, line) = ("rewritten", held.clone(), at.line)
+			rethrown(at, held) then (kind, name, line) = ("rethrown", held.clone(), at.line)
+			occupied(at, held) then (kind, name, line) = ("occupied", held.clone(), at.line)
+			uncallable(at, held, _) then (kind, name, line) = ("uncallable", held.clone(), at.line)
+		end 'fault'
+		let stands = try lines.get((try line - 1 otherwise panic("a fault at line 0")) as ElementIndex) otherwise panic("a fault at line {line}, past the text")
+		said.push("{kind} {name} at {stands.trim()}")
+	end 'faults'
+	return said.joined(separator: "\n")
+end 'faultsSaid'
+
+test 'what stands under the names of the hints is held to what each writes, a comment and a visibility aside'
+	let written = headerFixture("hints.x64-linux.txt")
+	try Expect.equal(faultsSaid(written, hints: goldenHints()), expected: "", message: "the declarations as they are written")
+	let commented = replacedIn(written, old: "\tfunction lowest(", made: "\t// mine\n\texport function lowest(")
+	try Expect.equal(faultsSaid(replacedIn(commented, old: "return low\n", made: "return low // C's\n"), hints: goldenHints()), expected: "", message: "with comments and an `export`")
+	let edited = replacedIn(replacedIn(written, old: "status != 0", made: "status != 1"), old: "status(code CInt64)", made: "status(code CInt)")
+	try Expect.equal(faultsSaid(edited, hints: goldenHints()), expected: "rewritten open_db at function open_db(mutates self, name String) returns db throws LibError\nrethrown LibError at union LibError implements Error", message: "with a method and the union edited")
+	let method = spanOf(written, first: "\tfunction lowest(", last: "end 'lowest'\n")
+	let extended = "{replacedIn(written, old: method, made: "")}\nextension Lib\n\tfunction lowest(mutates self) returns CInt\n\t\treturn 0\n\tend 'lowest'\nend 'Lib'\n"
+	try Expect.equal(faultsSaid(extended, hints: goldenHints()), expected: "rewritten lowest at function lowest(mutates self) returns CInt", message: "with a method of an extension")
+	let taken = replacedIn(written, old: method, made: "\tforeign function lowest(d db) returns CInt\n")
+	try Expect.equal(faultsSaid(taken, hints: goldenHints()), expected: "occupied lowest at foreign function lowest(d db) returns CInt", message: "with a foreign function of C's name")
+	let uncallable = replacedIn(written, old: "mutates low CInt)", made: "low CInt)")
+	try Expect.equal(faultsSaid(uncallable, hints: goldenHints()), expected: "uncallable lowest at foreign function raw_lowest(d db, low CInt) has symbol \"lowest\"", message: "with an output that is not `mutates`")
+	let marked = replacedIn(replacedIn(written, old: "mutates low CInt)", made: "mutates low DecidePointer)"), old: "status != 0", made: "status != 1")
+	try Expect.equal(faultsSaid(marked, hints: [hintNamed("lowest", outputs: ["2"]), hintNamed("absent_here", outputs: ["out"])]), expected: "", message: "with a mark, and no hint of the edited method")
+end 'what stands under the names of the hints is held to what each writes, a comment and a visibility aside'

@@ -13,6 +13,8 @@ export type GenerationRequest implements Cloneable
 	// the headers that a given one includes.
 	export var defines as StringArray
 	export var only as StringArray
+	// hints are those of the entry: the functions that they speak of are declared whatever `only` gives.
+	export var hints as FunctionHints
 	// asker is by whose words what is written says what can be changed.
 	let asker as cheader.Asker
 	// sharing are the other targets whose declarations stand in the one file with this run's.
@@ -21,12 +23,17 @@ export type GenerationRequest implements Cloneable
 	export var isForSharedFile as bool
 
 	export static function make(consumes header String, consumes libraryFile String, consumes typeName String, asker cheader.Asker) returns GenerationRequest
-		return GenerationRequest{header: header, libraryFile: libraryFile.clone(), libraryPath: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), asker: asker, sharing: SharingEntries.create(0), isForSharedFile: false}
+		return GenerationRequest{header: header, libraryFile: libraryFile.clone(), libraryPath: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), hints: FunctionHints.create(0), asker: asker, sharing: SharingEntries.create(0), isForSharedFile: false}
 	end 'make'
 
 	export function wants(name String) returns bool
 		return matchesOnly(only, name: name)
 	end 'wants'
+
+	// wantsFunction is whether a function is to be declared: one that `only:` gives, or that a hint speaks of.
+	function wantsFunction(name String) returns bool
+		return self.wants(name) or hintsSpeakOf(hints, name: name)
+	end 'wantsFunction'
 end 'GenerationRequest'
 
 // matchesOnly is whether an `only:` asks for a name: one with no pattern asks for all.
@@ -55,6 +62,7 @@ function namingWriter(consumes listing cheader.HeaderWithMacros, request Generat
 	found.take(symbols, from: 0)
 	var everything = request.clone()
 	everything.only = StringArray.create(0)
+	everything.hints = FunctionHints.create(0)
 	everything.sharing = SharingEntries.create(0)
 	var writer = Writer.of(listing, request: everything, found: found, others: TargetLibraries.create(0), present: DirectoryDeclarations.none(), isAdding: false, bare: bare)
 	writer.find()
@@ -90,9 +98,19 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 		end 'which'
 	end 'unmatched'
 	var writer = Writer.of(listing, request: request, found: found, others: others, present: present, isAdding: isAdding, bare: bare)
+	try writer.requireHints() otherwise (refusal) 'hinted'
+		return match refusal 'why'
+			because(why) gives PreparedWriter.refused(why.clone())
+		end 'why'
+	end 'hinted'
 	writer.find()
 	if request.only.isEmpty() and not isAdding then writer.findUnwritten()
 	if not writer.nameItems(naming, bare: bare) then return PreparedWriter.refused("the header has a type or a constant '{request.typeName}' of its own: give the foreign type another name")
+	try writer.prepareMethods(bare) otherwise (refusal) 'unwritable'
+		return match refusal 'why'
+			because(why) gives PreparedWriter.refused(why.clone())
+		end 'why'
+	end 'unwritable'
 	if not isAdding 'new'
 		try writer.requireNoClash() otherwise (clash) 'clash'
 			return match clash 'why'

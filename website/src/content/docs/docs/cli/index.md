@@ -1017,7 +1017,9 @@ names. Each function that a condition is about has it in its `conditions`; where
 ## Writing Foreign Declarations
 
 A project that lists a library in `foreignLibraries:` has `build`, `run` and `test` write and compare its declarations
-themselves ([C libraries](/docs/cli/project-structure/#c-libraries)).
+themselves ([C libraries](/docs/cli/project-structure/#c-libraries)). What a function writes through its parameters is said there, by the
+[hints](/docs/language/build-system/#what-a-function-writes) of the entry: `safeffi generate` takes none, and declares such a
+function as the header has it.
 
 `maxon safeffi generate` writes the Maxon declarations of a C library: a [`foreign type`](/docs/language/foreign-libraries/)
 over the library, with a `foreign function` for each function of the header that the library exports, and the records,

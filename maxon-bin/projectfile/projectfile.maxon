@@ -1384,6 +1384,11 @@ union FieldError
 	notATypeName(name String)
 	notAMacro(macro String)
 	macroRunsOn(macro String)
+	notAListOfHints
+	emptyName
+	listedTwice(name String)
+	notAListOfWholeNumbers
+	notAStatus(number String)
 
 	function problem() returns String
 		return match self 'error'
@@ -1402,6 +1407,11 @@ union FieldError
 			notATypeName(name) gives "holds `{name}`, which cannot be the name of a type"
 			notAMacro(macro) gives "holds `{macro}`, which names no macro"
 			macroRunsOn(macro) gives "holds `{macro}`, whose value runs on past its line"
+			notAListOfHints gives "is not a list of hints"
+			emptyName gives "holds an empty name"
+			listedTwice(name) gives "holds `{name}` twice"
+			notAListOfWholeNumbers gives "is not a list of whole numbers"
+			notAStatus(number) gives "holds `{number}`, which is not a whole number from {i64.min} to {i64.max}"
 		end 'error'
 	end 'problem'
 end 'FieldError'
@@ -1411,12 +1421,26 @@ end 'FieldError'
 // would do.
 union FieldFault implements Error
 	malformed(key String, error FieldError)
-	entry(label String, field String, problem String)
+	// refused is a field of an entry, or of one of its hints, before the entry is named: path names it, each name between
+	// backticks.
+	refused(path String, problem String)
+	entry(label String, path String, problem String)
+
+	// inHint is this fault of a field as one of the hint labelled label.
+	function inHint(label String) returns FieldFault
+		let within = "`{ForeignField.hints.rawValue}` entry {label}'s"
+		return match self 'fault'
+			malformed(key, error) gives FieldFault.refused("{within} `{key}`", problem: "{error.problem()}: {(try HintField.fromRawValue(key) otherwise panic("manifest: {key} is no field of a hint")).want()}")
+			refused(path, problem) gives FieldFault.refused("{within} {path}", problem: problem.clone())
+			entry(_, _, _) panic("manifest: a fault of an entry is of no hint")
+		end 'fault'
+	end 'inHint'
 
 	// inEntry is this fault of a field as one of the entry labelled label.
 	function inEntry(label String) returns FieldFault
 		return match self 'fault'
-			malformed(key, error) gives FieldFault.entry(label.clone(), field: key.clone(), problem: "{error.problem()}: {(try ForeignField.fromRawValue(key) otherwise panic("manifest: {key} is no field of a foreign library")).want()}")
+			malformed(key, error) gives FieldFault.entry(label.clone(), path: "`{key}`", problem: "{error.problem()}: {(try ForeignField.fromRawValue(key) otherwise panic("manifest: {key} is no field of a foreign library")).want()}")
+			refused(path, problem) gives FieldFault.entry(label.clone(), path: path.clone(), problem: problem.clone())
 			entry(_, _, _) panic("manifest: a fault of an entry is already one of it")
 		end 'fault'
 	end 'inEntry'
@@ -1426,7 +1450,8 @@ end 'FieldFault'
 function malformedField(fault FieldFault, manifest String) returns Refusal
 	return match fault 'fault'
 		malformed(key, error) gives Refusal.saying("error: {ast.lastComponent(manifest)}'s `{key}` {error.problem()}\n")
-		entry(label, field, problem) gives Refusal.saying("error: {ast.lastComponent(manifest)}'s `{foreignLibrariesKey}` entry {label}'s `{field}` {problem}\n")
+		entry(label, path, problem) gives Refusal.saying("error: {ast.lastComponent(manifest)}'s `{foreignLibrariesKey}` entry {label}'s {path} {problem}\n")
+		refused(path, _) panic("manifest: the fault of {path} names no entry")
 	end 'fault'
 end 'malformedField'
 
@@ -1528,20 +1553,33 @@ type Description
 		return Description.make(doc.clone(), node: object, manifest: manifest.clone(), base: base.clone())
 	end 'within'
 
-	// foreignViews is the description read at each object that the foreign libraries' field lists, none where it is absent.
-	function foreignViews() returns DescriptionList throws FieldFault
+	// objects is the description read at each object that the field key lists, none where it is absent.
+	function objects(key String, consumes wrong FieldError) returns DescriptionList throws FieldFault
 		var views = DescriptionList.create(0)
-		if not self.states(foreignLibrariesKey) then return views
-		let list = doc.get(try child(foreignLibrariesKey, kind: JsonKind.jsonArray, wrong: FieldError.notAListOfForeignLibraries))
+		if not self.states(key) then return views
+		let list = doc.get(try child(key, kind: JsonKind.jsonArray, wrong: wrong.clone()))
 		for entryId in list.children 'entries'
-			if doc.get(entryId).kind != JsonKind.jsonObject then throw FieldFault.malformed(foreignLibrariesKey.clone(), error: FieldError.notAListOfForeignLibraries)
+			if doc.get(entryId).kind != JsonKind.jsonObject then throw FieldFault.malformed(key.clone(), error: wrong.clone())
 			views.push(self.within(entryId))
 		end 'entries'
 		return views
-	end 'foreignViews'
+	end 'objects'
 
-	// entryLabel is how a refusal names the foreign library that this view reads, the position-th of the list: by its name, or
-	// by its position where it states none.
+	// statusCodes is a field that lists statuses, none where the description does not state it.
+	function statusCodes(key String) returns StatusCodes throws FieldFault
+		var codes = StatusCodes.create(0)
+		if not self.states(key) then return codes
+		let list = doc.get(try child(key, kind: JsonKind.jsonArray, wrong: FieldError.notAListOfWholeNumbers))
+		for entryId in list.children 'entries'
+			if doc.get(entryId).kind != JsonKind.jsonNumber then throw FieldFault.malformed(key.clone(), error: FieldError.notAListOfWholeNumbers)
+			let number = try doc.numberText(entryId) otherwise panic("manifest: a number that was parsed has its digits")
+			codes.push(try FullRangeInt.fromString(number) otherwise throw FieldFault.malformed(key.clone(), error: FieldError.notAStatus(number.clone())))
+		end 'entries'
+		return codes
+	end 'statusCodes'
+
+	// entryLabel is how a refusal names the object of a list that this view reads, a foreign library or a hint, the
+	// position-th of its list: by its name, or by its position where it states none.
 	function entryLabel(position Count) returns String
 		if not self.states(ForeignField.name.rawValue) then return "{position}"
 		let name = try text(ForeignField.name.rawValue, allowsEmpty: true) otherwise return "{position}"
@@ -1604,7 +1642,7 @@ type DescribedFields
 		var foreign = ListedForeign.unlisted
 		if description.states(directoryKey) 'delegating'
 			if description.states(delegateTargetKey) then word = DirectoryWord.named(try description.text(delegateTargetKey, allowsEmpty: false), asker: ast.lastComponent(description.manifest).clone())
-			let views = try description.foreignViews()
+			let views = try description.objects(foreignLibrariesKey, wrong: FieldError.notAListOfForeignLibraries)
 			if let first = try (views.first()).clone() 'listed'
 				foreign = ListedForeign.listed(first.entryLabel(1))
 			end 'listed'

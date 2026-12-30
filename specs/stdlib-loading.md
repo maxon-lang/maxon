@@ -2554,11 +2554,15 @@ end 'main'
 ```
 
 <!-- test: stdlib-loading.build-config-lists-foreign-libraries -->
-The compiler reads each key of an entry under the spelling written here, and reads a key it does not know as
-nothing stated (`maxon-bin/projectfile`). An entry with no `target:` states none.
+The compiler reads each key of an entry and of its hints under the spelling written here, and reads a key it does
+not know as nothing stated (`maxon-bin/projectfile`). An entry with no `target:` states none, a hint with no
+`endsWith:` states none, and an empty `success` says nothing of the status.
 ```maxon
 function main() returns ExitCode
-	let sqlite = ForeignLibrary.create("Sqlite", header: "vendor/sqlite3.h", library: "vendor/sqlite3.dll", output: "src/db.maxon", only: ["sqlite3_open"], includes: ["vendor/include"], macros: ["N=2"], target: "x64-windows")
+	let open = ForeignHint.create("sqlite3_open", outputs: ["ppDb"], success: [0], endsWith: "sqlite3_close")
+	let status = ForeignHint.create("sqlite3_status", outputs: ["pCurrent", "3"])
+	let exec = ForeignHint.create("sqlite3_exec", outputs: ["5"], success: [0, 101, -9223372036854775808])
+	let sqlite = ForeignLibrary.create("Sqlite", header: "vendor/sqlite3.h", library: "vendor/sqlite3.dll", output: "src/db.maxon", only: ["sqlite3_open"], includes: ["vendor/include"], macros: ["N=2"], target: "x64-windows", hints: [open, status, exec])
 	let zlib = ForeignLibrary.create("Zlib", header: "vendor/zlib.h", library: "vendor/zlib.dll", output: "src/zlib.maxon")
 	Build.build("src", foreignLibraries: [sqlite, zlib])
 	return 0
@@ -2574,7 +2578,7 @@ end 'main'
   "debug_info": true,
   "version": "",
   "defines": [],
-  "foreign_libraries": [{"name": "Sqlite", "header": "vendor/sqlite3.h", "library": "vendor/sqlite3.dll", "output": "src/db.maxon", "only": ["sqlite3_open"], "includes": ["vendor/include"], "macros": ["N=2"], "target": "x64-windows"}, {"name": "Zlib", "header": "vendor/zlib.h", "library": "vendor/zlib.dll", "output": "src/zlib.maxon", "only": [], "includes": [], "macros": []}]
+  "foreign_libraries": [{"name": "Sqlite", "header": "vendor/sqlite3.h", "library": "vendor/sqlite3.dll", "output": "src/db.maxon", "only": ["sqlite3_open"], "includes": ["vendor/include"], "macros": ["N=2"], "target": "x64-windows", "hints": [{"name": "sqlite3_open", "outputs": ["ppDb"], "success": [0], "ends_with": "sqlite3_close"}, {"name": "sqlite3_status", "outputs": ["pCurrent", "3"], "success": []}, {"name": "sqlite3_exec", "outputs": ["5"], "success": [0, 101, -9223372036854775808]}]}, {"name": "Zlib", "header": "vendor/zlib.h", "library": "vendor/zlib.dll", "output": "src/zlib.maxon", "only": [], "includes": [], "macros": [], "hints": []}]
 }
 ```
 

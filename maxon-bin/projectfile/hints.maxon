@@ -1,0 +1,114 @@
+// The hints of a foreign library's entry, each what the project file says of one C function beyond what its header says:
+// read, and held to what the project file alone can judge.
+
+// The fields of a hint, as the library's Build writes them (stdlib/system/build/Build.maxon).
+enum HintField
+	name = "name"
+	outputs = "outputs"
+	success = "success"
+	endsWith = "ends_with"
+
+	// want is what a refusal of the field's value asks the author for.
+	function want() returns String
+		return match self 'field'
+			name gives "give the name of the C function"
+			outputs gives "give the parameters that the function writes its results to, each once, by its name or its position"
+			success gives "give a list of the statuses that mean success, or leave it out"
+			endsWith gives "give the name of the C function that ends an output, or leave it out"
+		end 'field'
+	end 'want'
+end 'HintField'
+
+// StatusCodes are statuses that a C function returns, each any word: no alias names one, whose word the digest of a hint
+// would refuse to write.
+export typealias StatusCodes = Array with FullRangeInt
+
+// HintedStatus is what a hint says of the status that its function returns: nothing, the codes that mean success, or those
+// and the C function that ends an output where the status is another.
+export union HintedStatus
+	unsaid
+	success(codes StatusCodes)
+	successOrEnded(codes StatusCodes, ender String)
+end 'HintedStatus'
+
+// ForeignHint is one hint: the C function's name, its outputs as the project file spells them, and what it says of the
+// status.
+export type ForeignHint
+	export var name as String
+	export var outputs as ast.StringList
+	export var status as HintedStatus
+
+	// read is the hint that the object view describes.
+	static function read(view Description) returns ForeignHint throws FieldFault
+		let name = try view.required(HintField.name.rawValue)
+		let outputs = try view.strings(HintField.outputs.rawValue, required: true)
+		if outputs.isEmpty() then throw FieldFault.malformed(HintField.outputs.rawValue, error: FieldError.empty)
+		try requireDistinctOutputs(outputs)
+		let status = try statusStated(view)
+		return ForeignHint{name: name, outputs: outputs, status: status}
+	end 'read'
+
+	// identityKey is a text that two hints share exactly where they say the same of the same function.
+	function identityKey() returns String
+		var h = table.Hasher.new()
+		digestForeignHint(h, v: self)
+		return h.digest().hex()
+	end 'identityKey'
+end 'ForeignHint'
+
+export typealias ForeignHints = Array with ForeignHint
+
+// hintsStated are the hints that the entry view lists, none where it lists none, and one for a function at the most.
+function hintsStated(view Description) returns ForeignHints throws FieldFault
+	let views = try view.objects(ForeignField.hints.rawValue, wrong: FieldError.notAListOfHints)
+	var hints = ForeignHints.create(0)
+	var named = ast.StringList.create(0)
+	for i in 0 upto views.count() 'hints'
+		let hintView = views.get(i)
+		let label = hintView.entryLabel(i + 1)
+		let hint = try ForeignHint.read(hintView) otherwise (fault) 'malformed'
+			throw fault.inHint(label)
+		end 'malformed'
+		if named.contains(hint.name) then throw FieldFault.refused("`{ForeignField.hints.rawValue}`", problem: "holds two hints for `{hint.name}`: give the function one hint, which says all that is to be said of it")
+		named.push(hint.name.clone())
+		hints.push(hint)
+	end 'hints'
+	return hints
+end 'hintsStated'
+
+function requireDistinctOutputs(outputs ast.StringList) throws FieldFault
+	var seen = ast.StringList.create(0)
+	for output in outputs 'outputs'
+		if output.isEmpty() then throw FieldFault.malformed(HintField.outputs.rawValue, error: FieldError.emptyName)
+		if seen.contains(output) then throw FieldFault.malformed(HintField.outputs.rawValue, error: FieldError.listedTwice(output.clone()))
+		seen.push(output.clone())
+	end 'outputs'
+end 'requireDistinctOutputs'
+
+// statusStated is what the hint view says of the status. It alone reads the fields of it, so that no other place asks
+// whether one is left out or empty.
+function statusStated(view Description) returns HintedStatus throws FieldFault
+	let codes = try view.statusCodes(HintField.success.rawValue)
+	if not view.states(HintField.endsWith.rawValue) 'noEnder'
+		if codes.isEmpty() then return HintedStatus.unsaid
+		return HintedStatus.success(codes)
+	end 'noEnder'
+	let ender = try view.required(HintField.endsWith.rawValue)
+	if codes.isEmpty() then throw FieldFault.refused("`{HintField.endsWith.rawValue}`", problem: "is stated without `{HintField.success.rawValue}`: an output is ended where the status means no success, so say in `{HintField.success.rawValue}` which statuses do, or leave `{HintField.endsWith.rawValue}` out")
+	return HintedStatus.successOrEnded(codes, ender: ender)
+end 'statusStated'
+
+// differingHint is the name of a function of which the hints a and b do not say the same.
+function differingHint(a ForeignHints, b ForeignHints) returns String throws Miss
+	var said = ast.StringList.create(0)
+	for hint in b 'saidByB'
+		said.push(hint.identityKey())
+	end 'saidByB'
+	for hint in a 'ofA'
+		if not said.contains(hint.identityKey()) then return hint.name.clone()
+	end 'ofA'
+	for hint in b 'ofB'
+		if not a.containsWhere(function(other ForeignHint) gives other.name == hint.name) then return hint.name.clone()
+	end 'ofB'
+	throw Miss.notFound
+end 'differingHint'

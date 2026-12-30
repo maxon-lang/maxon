@@ -52,11 +52,13 @@ type EntriesLooked
 	// bare is what the comparison names the declarations of C by, unheld where no header is held to.
 	var bare as HeldBare
 	var errors as diag.ErrorList
+	// faults are what the declarations have otherwise than their hints, whose lines are those of the disk.
+	var faults as diag.ErrorList
 	var learned as project.DiskRecord
 
 	// begun is of no entry yet. bare is what the check before this one kept.
 	static function begun(bare HeldBare) returns Self
-		return Self{bare: bare.clone(), looks: ForeignLooks.create(0), agreed: AgreedEntries.create(0), owed: OwedReadings.create(0), rested: RestedList.create(0), plans: DeclarationsPlans.create(0), files: OverlaidFiles.disk, errors: diag.ErrorList.create(0), learned: project.DiskRecord.new()}
+		return Self{bare: bare.clone(), looks: ForeignLooks.create(0), agreed: AgreedEntries.create(0), owed: OwedReadings.create(0), rested: RestedList.create(0), plans: DeclarationsPlans.create(0), files: OverlaidFiles.disk, errors: diag.ErrorList.create(0), faults: diag.ErrorList.create(0), learned: project.DiskRecord.new()}
 	end 'begun'
 
 	function keptBare() returns KeptBare
@@ -122,6 +124,7 @@ service ForeignWork has stopPolicy Drain
 				retained(look) then addLooked(looked, served: entry, look: look, files: files, options: options, walk: walk)
 				unheld then looked.owed.push(OwedReading.make(entry, whole: false))
 			end 'kept'
+			addEntryHintFaults(looked.faults, entry: entry.entry, line: entry.line, target: options.target, over: files)
 		end 'entries'
 		addWritten(looked, files: files, place: place, options: options, walk: walk)
 		looked.learned = walk.view.learning()
@@ -155,14 +158,17 @@ service ForeignWork has stopPolicy Drain
 		return EntriesCompared.make(errs, owed: owed, rested: freeze(places), isSettled: isSettled, learned: walk.view.learning())
 	end 'compares'
 
-	// shows are the errors of a check that found own in its program and declared of its entries. held are those of the program with
-	// what plans write, where it was compiled so: they take the place of own, which follow from what is lacking.
-	export function shows(consumes own diag.ErrorList, consumes held OverlayErrors, consumes plans DeclarationsPlans, consumes declared diag.ErrorList) returns ShownErrors
+	// shows are the errors of a check that found own in its program, declared of its entries and faults of their hints. held are
+	// those of the program with what plans write, where it was compiled so: they take the place of own, which follow from what
+	// is lacking.
+	export function shows(consumes own diag.ErrorList, consumes held OverlayErrors, consumes plans DeclarationsPlans, consumes declared diag.ErrorList, consumes faults diag.ErrorList) returns ShownErrors
 		var said = declared
 		var errors = match consumes held 'held'
 			compiled(found) gives reconciled(found, plans: plans, own: own, declared: said)
 			disk gives own
 		end 'held'
+		// After the held errors are placed on disk, where these already stand.
+		said.append(faults)
 		for each in said 'declared'
 			var placed = each.clone()
 			if placed.located and placed.placed then placed.file = project.absolutePath(placed.file)
@@ -396,6 +402,7 @@ type DeclarationsChecker implements lsp.Checker
 		var owes = exchange(looked.owed, value: OwedReadings.create(0))
 		var rests = exchange(looked.rested, value: RestedList.create(0))
 		var declared = exchange(looked.errors, value: diag.ErrorList.create(0))
+		var faults = exchange(looked.faults, value: diag.ErrorList.create(0))
 		var settles = true
 		if compiled.loaded() and compilesClean(compiled.errors) 'compared'
 			var compared = await (try work.compares(share(compiled.project), looks: looked.looks.clone(), agreed: looked.agreed.clone(), isHeld: isHeld, files: texts, options: options.clone(), view: viewOf(records)) otherwise panic("driver: the service of the declarations ended before its check"))
@@ -407,7 +414,7 @@ type DeclarationsChecker implements lsp.Checker
 		end 'compared'
 		if stop.isStopRequested() then return lsp.CheckAnswer.stopped
 		let heldErrors = OverlayErrors.compiled(compiled.errors.clone()) if isHeld else OverlayErrors.disk
-		let shown = await (try work.shows(snapshot.errors.clone(), held: heldErrors, plans: looked.plans.clone(), declared: declared) otherwise panic("driver: the service of the declarations ended before its check"))
+		let shown = await (try work.shows(snapshot.errors.clone(), held: heldErrors, plans: looked.plans.clone(), declared: declared, faults: faults) otherwise panic("driver: the service of the declarations ended before its check"))
 		owed = owes
 		rested = rests
 		isSettled = settles

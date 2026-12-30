@@ -1,0 +1,458 @@
+// What a run does with the hints of its entry: each is held to the header and to the declarations before anything is
+// written, the outputs and the ender of a hinted function are declared as the hint settles them, and the method that the
+// declarations lack is made.
+
+// OutputKind is what a hint takes as an output: a place for a number, or one for a foreign pointer.
+union OutputKind
+	number(pointee cheader.CTypeId)
+	foreignPointer(record cheader.CRecordId)
+end 'OutputKind'
+
+// TakenOutput is an output of a hinted function that the hint takes: the place of its parameter, and what it is.
+type TakenOutput
+	let at as Count
+	let kind as OutputKind
+
+	static function make(at Count, consumes kind OutputKind) returns TakenOutput
+		return TakenOutput{at: at, kind: kind}
+	end 'make'
+end 'TakenOutput'
+
+typealias TakenOutputs = Array with TakenOutput
+
+typealias RecordIds = Array with cheader.CRecordId
+
+// MethodPlace is where a prepared method is written.
+union MethodPlace implements Cloneable
+	// withFunction is after the declaration of the function of the number, which this run writes.
+	withFunction(id Count)
+	// following is after the declarations of the symbols, which are there.
+	following(anchors StringArray)
+end 'MethodPlace'
+
+// PreparedMethod is a method that the declarations lack, by C's name.
+type PreparedMethod implements Cloneable
+	let name as String
+	let place as MethodPlace
+	let text as String
+
+	static function make(consumes name String, consumes place MethodPlace, consumes text String) returns PreparedMethod
+		return PreparedMethod{name: name, place: place, text: text}
+	end 'make'
+
+	// following is the method as one that follows declarations that are there. One that is written with a function is a miss.
+	function following() returns FollowingMethod throws Miss
+		return match self.place 'place'
+			withFunction(_) throws Miss.notFound
+			following(anchors) gives FollowingMethod.make(anchors.clone(), text: self.text.clone())
+		end 'place'
+	end 'following'
+
+	// isKept is whether the run writes it, the functions of kept being those that it declares.
+	function isKept(kept FunctionIds) returns bool
+		return match self.place 'place'
+			withFunction(anchor) gives kept.contains(anchor)
+			following(_) gives true
+		end 'place'
+	end 'isKept'
+
+	// isWith is whether it is written with the declaration of the function at id.
+	function isWith(id Count) returns bool
+		return match self.place 'place'
+			withFunction(anchor) gives anchor == id
+			following(_) gives false
+		end 'place'
+	end 'isWith'
+end 'PreparedMethod'
+
+typealias PreparedMethods = Array with PreparedMethod
+
+extension Shapes
+	// outputKind is what kind of output the parameter is. One that is none is a miss.
+	function outputKind(parameter cheader.CParameter) returns OutputKind throws Miss
+		if d.types.isArray(parameter.written) then throw Miss.notFound
+		let to = try d.types.pointedAt(parameter.typeId) otherwise throw Miss.notFound
+		if d.types.isConst(to) then throw Miss.notFound
+		if self.isNumberType(to) and not self.isWide(to) and not self.isPlainChar(to) then return OutputKind.number(to)
+		let inner = try d.types.pointedAt(to) otherwise throw Miss.notFound
+		if d.types.isConst(inner) then throw Miss.notFound
+		let record = try d.types.recordOf(inner) otherwise throw Miss.notFound
+		if not self.isForeign(record) then throw Miss.notFound
+		return OutputKind.foreignPointer(record)
+	end 'outputKind'
+
+	// endedRecord is the record that the function f ends a foreign pointer to: that of its one parameter. A function of any
+	// other parameters is a miss.
+	function endedRecord(f cheader.CFunction) returns cheader.CRecordId throws Miss
+		let signature = d.types.signatureAt(f.signature)
+		if signature.parameters.count() != 1 then throw Miss.notFound
+		let parameter = table.itemAt(signature.parameters, at: 0)
+		if d.types.isArray(parameter.written) then throw Miss.notFound
+		let to = try d.types.pointedAt(parameter.typeId) otherwise throw Miss.notFound
+		let record = try d.types.recordOf(to) otherwise throw Miss.notFound
+		if not self.isForeign(record) then throw Miss.notFound
+		return record
+	end 'endedRecord'
+
+	// statusInteger is the integer that a status of the type is. A type of no integer is a miss.
+	function statusInteger(id cheader.CTypeId) returns cheader.CInteger throws Miss
+		return match d.types.formOf(id).clone() 'form'
+			integer(integer) gives try integerStatus(integer)
+			enumeration(enumeration) gives d.types.enumAt(enumeration).integer
+			void or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			record or
+			typedef or
+			undecided throws Miss.notFound
+		end 'form'
+	end 'statusInteger'
+
+	// outputPart is a parameter that a hint says is an output: a place that the method gives the starting value of.
+	function outputPart(id Count, at Count, mutates reach Reach) returns ForeignPart throws LeftOut
+		let f = table.itemAt(d.functions, at: id)
+		let parameter = self.seenParameter(id, at: at, reach: reach)
+		let kind = try self.outputKind(parameter) otherwise panic("safeffigen: a hint of '{f.name}' with an output that it does not take")
+		return match kind 'kind'
+			number(pointee) gives ForeignPart.passed(ast.Convention.convMutates, typeText: try self.valueText(pointee, made: MadeName.inFunction(f.name, part: ""), reach: reach))
+			foreignPointer(record) gives self.addressOutput(record, reach: reach)
+		end 'kind'
+	end 'outputPart'
+
+	// addressOutput is an output of a foreign pointer, whose type the method makes it of.
+	function addressOutput(record cheader.CRecordId, mutates reach Reach) returns ForeignPart
+		_ = self.foreignPointerText(record, reach: reach)
+		return ForeignPart.passed(ast.Convention.convMutates, typeText: pointerText.clone())
+	end 'addressOutput'
+
+	// enderPart is the parameter of a function that a hint says ends an output.
+	function enderPart(id Count, mutates reach Reach) returns ForeignPart
+		let f = table.itemAt(d.functions, at: id).clone()
+		_ = self.seenParameter(id, at: 0, reach: reach)
+		let record = try self.endedRecord(f) otherwise panic("safeffigen: '{f.name}' ends no foreign pointer")
+		return ForeignPart.passed(ast.Convention.convConsumes, typeText: self.foreignPointerText(record, reach: reach))
+	end 'enderPart'
+
+	// hintedNames are the names that the declaration of a hinted function gives its parameters, which its method reads and
+	// passes on: names, with another word for one that a body cannot read or that hides a type that the body writes.
+	function hintedNames(id Count, hint FunctionHint, outputs ParameterPositions, consumes names StringArray, mutates reach Reach) returns StringArray
+		let parameters = d.types.signatureAt(table.itemAt(d.functions, at: id).signature).parameters.clone()
+		var ended = StringArray.create(0)
+		for at in outputs 'outputs'
+			if not hint.hasSuccess() then break 'outputs'
+			let kind = try self.outputKind(table.itemAt(parameters, at: at)) otherwise continue 'outputs'
+			match kind 'kind'
+				number(_) then continue 'outputs'
+				foreignPointer(record) then ended.push(self.foreignPointerText(record, reach: reach))
+			end 'kind'
+		end 'outputs'
+		let taken = bodyNames(typeName, ended: ended)
+		var scope = ScopeNames.new()
+		for name in names 'taken'
+			scope.take(name)
+		end 'taken'
+		var written = names
+		for at in 0 upto written.count() 'parameters'
+			let name = table.itemAt(written, at: at).clone()
+			if outputs.contains(at) or isBodyLocal(name, taken: taken) then continue 'parameters'
+			table.setItemAt(written, at: at, value: readableName(scope, name: name, taken: taken))
+		end 'parameters'
+		return written
+	end 'hintedNames'
+end 'Shapes'
+
+// readableName takes in scope a name like name that a body can read and that is none of taken.
+function readableName(mutates scope ScopeNames, name String, taken StringArray) returns String
+	let renamed = scope.renamed(WantedName.made(name.clone(), place: syntax.NamedPlace.local), takes: function(place syntax.NamedPlace, other String) gives syntax.takesName(place, name: other) and not taken.contains(other))
+	scope.take(renamed)
+	return renamed
+end 'readableName'
+
+// requireHintedName throws where a function that the hint of the function called hint speaks of cannot have name, saying
+// why between lead and tail.
+function requireHintedName(name String, hint String, lead String, tail String) throws HintRefusal
+	try requireWritableName(name) otherwise (left) 'unwritable'
+		match left 'why'
+			because(why) then throw refusedHint(hint, why: "{lead}{why}{tail}")
+		end 'why'
+	end 'unwritable'
+end 'requireHintedName'
+
+function integerStatus(integer cheader.CInteger) returns cheader.CInteger throws Miss
+	if integer == cheader.CInteger.boolean then throw Miss.notFound
+	return integer
+end 'integerStatus'
+
+extension Writer
+	// ownFunction is the number of the function called name that a header of the library's own declares.
+	function ownFunction(name String) returns Count throws Miss
+		for (id, f) in shapes.d.functions.enumerated() 'functions'
+			if f.name == name and shapes.d.isOwn(f.place) then return id as Count
+		end 'functions'
+		throw Miss.notFound
+	end 'ownFunction'
+
+	// isHeldByAnother is whether a target that shares the file has a function that this one lacks: its library exports it, or
+	// the declarations declare it. A text of this target alone that gives a shared file its lines takes each as held: the run
+	// that reads that file judges it.
+	function isHeldByAnother(symbol String) returns bool
+		if request.isForSharedFile then return true
+		if request.sharing.isEmpty() then return false
+		for other in others 'others'
+			if other.found.exported.has(symbol) then return true
+		end 'others'
+		return present.declaresFunction(symbol) or present.declaresFunctionElsewhere(symbol)
+	end 'isHeldByAnother'
+
+	// requireHints throws where the header or the declarations do not bear a hint out. It asks before anything is found, so
+	// that no shape meets a hint that it cannot take.
+	function requireHints() throws HintRefusal
+		for hint in request.hints 'hints'
+			// ended is the record that the hint's ender ends, where the header declares one.
+			var ended = RecordIds.create(0)
+			if let ender = try hint.ender() 'ended'
+				if let id = try self.ownFunction(ender) 'found'
+					ended.push(try self.requireEnder(hint, id: id))
+				end 'found'
+			end 'ended'
+			let id = try self.ownFunction(hint.name) otherwise 'absent'
+				if self.isHeldByAnother(hint.name) then continue 'hints'
+				throw refusedHint(hint.name, why: "it names no function that the library's own headers declare: correct its `name:`, or take the hint out")
+			end 'absent'
+			let f = table.itemAt(shapes.d.functions, at: id).clone()
+			try requireHintedName(f.name, hint: f.name, lead: "no method can be called `{f.name}`, since it ", tail: "; take the hint out")
+			let outputs = try self.requireOutputs(hint, f: f)
+			try self.requireStatus(hint, f: f)
+			try self.requireEnding(hint, f: f, outputs: outputs, ended: ended)
+			try self.requireRawName(f)
+		end 'hints'
+	end 'requireHints'
+
+	// requireOutputs gives the outputs of hint among the parameters of f, each of which is of a kind that a hint takes.
+	function requireOutputs(hint FunctionHint, f cheader.CFunction) returns TakenOutputs throws HintRefusal
+		let names = parameterNamesOf(shapes.d, f: f)
+		let outputs = try outputPositions(hint, names: names) otherwise (unplaced) 'unplaced'
+			match unplaced 'why'
+				because(why) then throw refusedHint(hint.name, why: why.clone())
+			end 'why'
+		end 'unplaced'
+		let parameters = shapes.d.types.signatureAt(f.signature).parameters.clone()
+		var taken = TakenOutputs.create(0)
+		for at in outputs 'outputs'
+			let parameter = table.itemAt(parameters, at: at)
+			let kind = try shapes.outputKind(parameter) otherwise throw refusedHint(hint.name, why: "`{table.itemAt(names, at: at)}` of `{f.name}` is `{shapes.d.types.textOf(parameter.written)}`, which a hint does not take yet: an output is a pointer to a number, an enum or `_Bool`, or to a foreign pointer; take it out of `outputs:`")
+			taken.push(TakenOutput.make(at, kind: kind))
+		end 'outputs'
+		return taken
+	end 'requireOutputs'
+
+	// requireStatus throws where `success:` cannot be read of what f returns.
+	function requireStatus(hint FunctionHint, f cheader.CFunction) throws HintRefusal
+		let codes = try hint.successCodes() otherwise return
+		if codes.isEmpty() 'none'
+			if let ender = try hint.ender() 'ended'
+				throw refusedHint(hint.name, why: "`endsWith:` names `{ender}` without `success:`: say in `success:` which statuses mean success, or leave `endsWith:` out")
+			end 'ended'
+			throw refusedHint(hint.name, why: "`success:` lists no status: list the statuses that mean success, or leave it out")
+		end 'none'
+		let result = shapes.d.types.signatureAt(f.signature).result
+		let returned = "nothing" if shapes.d.types.isVoid(result) else "`{shapes.d.types.textOf(result)}`"
+		let refused = "`success:` reads a status, and `{f.name}` returns {returned}, which is no integer that a `CInt64` holds: leave `success:` out"
+		let integer = try shapes.statusInteger(result) otherwise throw refusedHint(hint.name, why: refused)
+		let bits = integer.bits(shapes.d.cTarget)
+		let isSigned = integer.isSigned(shapes.d.cTarget)
+		if bits == mostStatusBits and not isSigned then throw refusedHint(hint.name, why: refused)
+		if bits == mostStatusBits then return
+		let span = try 1 shl bits otherwise panic("safeffigen: a status of {bits} bits")
+		let lowest = -(span shr 1) if isSigned else 0
+		let highest = (span shr 1) - 1 if isSigned else span - 1
+		for code in codes 'codes'
+			if code < lowest or code > highest then throw refusedHint(hint.name, why: "`success:` lists {code}, which the {returned} that `{f.name}` returns never is: give statuses from {lowest} to {highest}")
+		end 'codes'
+	end 'requireStatus'
+
+	// requireEnding throws where a foreign pointer output would be left unended, or where `endsWith:` ends none of them or
+	// not what it ends.
+	function requireEnding(hint FunctionHint, f cheader.CFunction, outputs TakenOutputs, ended RecordIds) throws HintRefusal
+		if not hint.hasSuccess() then return
+		let names = parameterNamesOf(shapes.d, f: f)
+		var pointers = 0 as Count
+		for output in outputs 'outputs'
+			var record as cheader.CRecordId
+			match output.kind 'kind'
+				number(_) then continue 'outputs'
+				foreignPointer(held) then record = held
+			end 'kind'
+			let name = table.itemAt(names, at: output.at).clone()
+			let ender = try hint.ender() otherwise throw refusedHint(hint.name, why: "`success:` and the output `{name}`, which is a foreign pointer, leave it unended where the status is another: name in `endsWith:` the function that ends it")
+			let other = try ended.get(0) otherwise throw refusedHint(hint.name, why: "`endsWith:` names `{ender}`, which the library's own headers do not declare: name the function that ends the output `{name}`")
+			if other != record then throw refusedHint(hint.name, why: "the output `{name}` is a {shapes.recordText(record)}, and `{ender}` ends a {shapes.recordText(other)}: name the function that ends a {shapes.recordText(record)}")
+			pointers = table.successor(pointers)
+		end 'outputs'
+		if pointers == 0 'none'
+			if let ender = try hint.ender() 'named'
+				throw refusedHint(hint.name, why: "`endsWith:` names `{ender}`, and no output of `{f.name}` is a foreign pointer to end: leave `endsWith:` out")
+			end 'named'
+		end 'none'
+	end 'requireEnding'
+
+	// requireEnder is the record that the function at id ends, and throws where it cannot end an output of hint: by its
+	// parameters, its name, or a line of its own that is there and does not take what it ends.
+	function requireEnder(hint FunctionHint, id Count) returns cheader.CRecordId throws HintRefusal
+		let f = table.itemAt(shapes.d.functions, at: id).clone()
+		if f.symbol != f.name then throw refusedHint(hint.name, why: "`endsWith:` names `{f.name}`, which the library calls `{f.symbol}`: a hint does not take such a function yet")
+		try requireHintedName(f.symbol, hint: hint.name, lead: "`endsWith:` names `{f.name}`, which ", tail: "")
+		let record = try shapes.endedRecord(f) otherwise 'other'
+			var types = StringArray.create(0)
+			for parameter in shapes.d.types.signatureAt(f.signature).parameters 'parameters'
+				types.push("`{shapes.d.types.textOf(parameter.written)}`")
+			end 'parameters'
+			let taken = "no parameter" if types.isEmpty() else types.joined(separator: " and ")
+			throw refusedHint(hint.name, why: "`endsWith:` names `{f.name}`, which takes {taken}: name a function whose one parameter is the foreign pointer that it ends")
+		end 'other'
+		let line = try declarationOfSymbol(present.rawDeclarations(), symbol: f.symbol) otherwise return record
+		// A line of other parameters than C's is the comparison with the header's to say.
+		if line.words.parameters.count() != 1 or table.itemAt(line.words.parameters, at: 0).convention == ast.Convention.convConsumes.keyword() then return record
+		throw refusedHint(hint.name, why: "the declarations have `{line.name}` with no `{ast.Convention.convConsumes.keyword()}`, and `endsWith:` says that it ends what it takes: write `{ast.Convention.convConsumes.keyword()}` before its parameter, or delete the line and build")
+	end 'requireEnder'
+
+	// requireRawName throws where the name that the declaration of the hinted function f is to have is taken.
+	function requireRawName(f cheader.CFunction) throws HintRefusal
+		if present.declaresFunction(f.symbol) then return
+		let raw = rawName(f.name)
+		let lead = "it declares C's `{f.name}` as `{raw}`, and "
+		for other in shapes.d.functions 'functions'
+			if other.name == raw or other.symbol == raw then throw refusedHint(f.name, why: "{lead}the header declares a function `{raw}` too: take the hint out")
+		end 'functions'
+		if present.hasMember(raw) or present.declares(raw) then throw refusedHint(f.name, why: "{lead}the declarations have `{raw}` for something else: rename that declaration")
+	end 'requireRawName'
+
+	// throwsStatuses is whether a method of the foreign type throws for a status, which its union holds.
+	function throwsStatuses() returns bool
+		for hint in request.hints 'hints'
+			if hint.hasSuccess() then return true
+		end 'hints'
+		return false
+	end 'throwsStatuses'
+
+	// requireNamesFree throws where the header has, or the directory declares, the union's name or that of a hinted
+	// function's declaration for something else.
+	function requireNamesFree(bare ast.Project) throws HintRefusal
+		let thrown = errorUnionName(request.typeName)
+		for item in reach.items 'items'
+			let name = shapes.nameOf(item.key)
+			for hint in request.hints 'raws'
+				if name == rawName(hint.name) then throw refusedHint(hint.name, why: "it declares C's `{hint.name}` as `{name}`, and the header has a type or a constant `{name}` too: take the hint out")
+			end 'raws'
+			if self.throwsStatuses() and name == thrown then throw self.takenUnion("the header has a type or a constant `{thrown}` of its own")
+		end 'items'
+		if not self.throwsStatuses() then return
+		for f in shapes.d.functions 'functions'
+			if f.name == thrown or f.symbol == thrown then throw self.takenUnion("the header declares a function `{thrown}`")
+		end 'functions'
+		if not takesTopName(bare, place: syntax.NamedPlace.typeName, name: thrown) then throw self.takenUnion("`{thrown}` is a name that every program sees, or no name of a type")
+		if present.declares(thrown) and not present.declaresUnion(thrown) then throw self.takenUnion("the declarations have `{thrown}` for something else")
+	end 'requireNamesFree'
+
+	function takenUnion(why String) returns HintRefusal
+		return HintRefusal.because("a hint with `success:` writes the union `{errorUnionName(request.typeName)}`, and {why}: give the foreign type another name")
+	end 'takenUnion'
+
+	// requireHintedFunctions throws where a function that a hint speaks of is left out for this target and no other target
+	// of the file has it.
+	function requireHintedFunctions() throws HintRefusal
+		for hint in request.hints 'hints'
+			let id = try self.ownFunction(hint.name) otherwise continue 'hints'
+			if not try self.requireDeclarable(hint, id: id) then continue 'hints'
+			let ender = try hint.ender() otherwise continue 'hints'
+			let ending = try self.ownFunction(ender) otherwise panic("safeffigen: the ender '{ender}' of a hint that was held to the header is not there")
+			_ = try self.requireDeclarable(hint, id: ending)
+		end 'hints'
+	end 'requireHintedFunctions'
+
+	// requireDeclarable is whether the function at id, which hint speaks of, is declared for this target, and throws where
+	// it is left out and no other target of the file has it.
+	function requireDeclarable(hint FunctionHint, id Count) returns bool throws HintRefusal
+		let f = table.itemAt(shapes.d.functions, at: id).clone()
+		if functionIds.contains(id) or present.declaresFunction(f.symbol) then return true
+		if self.isHeldByAnother(f.symbol) then return false
+		for left in file.leftFunctions 'left'
+			if left.symbol == f.symbol then throw refusedHint(hint.name, why: "`{f.name}` cannot be declared, since it {left.why}: take the hint out")
+		end 'left'
+		// What the declarations keep out under a condition is said of them.
+		return false
+	end 'requireDeclarable'
+
+	// runDeclarations are the declarations that a method may be written from: those that are there, and those of the hinted
+	// functions and their enders that this run writes.
+	function runDeclarations() returns RawDeclarations
+		var declared = present.rawDeclarations()
+		for id in functionIds.clone() 'functions'
+			let f = table.itemAt(shapes.d.functions, at: id).clone()
+			if present.declaresFunction(f.symbol) or not hintsSpeakOf(request.hints, name: f.name) then continue 'functions'
+			var scratch = Reach.new()
+			declared.push(RawDeclaration.of(try shapes.functionShape(id, reach: scratch) otherwise panic("safeffigen: a function that was found is not")))
+		end 'functions'
+		return declared
+	end 'runDeclarations'
+
+	// prepareMethods makes the method of each hint that the declarations lack: none where a member has C's name already,
+	// whatever it is, and none yet where a mark stands in what it is written from.
+	function prepareMethods(mutates self, bare ast.Project) throws HintRefusal
+		if request.hints.isEmpty() then return
+		try self.requireNamesFree(bare)
+		try self.requireHintedFunctions()
+		let declared = self.runDeclarations()
+		for hint in request.hints.clone() 'hints'
+			let id = try self.ownFunction(hint.name) otherwise continue 'hints'
+			let f = table.itemAt(shapes.d.functions, at: id).clone()
+			let isDeclared = present.declaresFunction(f.symbol)
+			if not isDeclared and not functionIds.contains(id) then continue 'hints'
+			if present.hasMember(hint.name) then continue 'hints'
+			// A method that stands under a condition is another target's, unless the declaration that it follows does too.
+			if present.declaresMethodElsewhere(hint.name) and not (isDeclared and present.isConditioned(f.symbol)) 'elsewhere'
+				self.keepApart(hint.name.clone(), why: self.conditionToChange(present.whereMethodElsewhere(hint.name)))
+				continue 'hints'
+			end 'elsewhere'
+			let text = try methodText(hint, declared: declared, typeName: request.typeName) otherwise (no) 'unwritten'
+				match no 'why'
+					undeclared or
+					undecided then continue 'hints'
+					differs(_, why) then throw refusedHint(hint.name, why: "no method can be written: {why}")
+				end 'why'
+			end 'unwritten'
+			methods.push(PreparedMethod.make(hint.name.clone(), place: self.methodPlace(hint, id: id), text: text))
+		end 'hints'
+	end 'prepareMethods'
+
+	// methodPlace is where the method of hint, whose function is at id, is written: after the last of the declarations that it
+	// calls, of those that this run writes, or after those that are there.
+	function methodPlace(hint FunctionHint, id Count) returns MethodPlace
+		let symbol = table.itemAt(shapes.d.functions, at: id).symbol.clone()
+		var enders = FunctionIds.create(0)
+		if let ender = try hint.ender() 'ended'
+			if let ending = try self.ownFunction(ender) 'own'
+				enders.push(ending)
+			end 'own'
+		end 'ended'
+		if not present.declaresFunction(symbol) 'written'
+			var after = id
+			for ending in enders 'later'
+				if functionIds.contains(ending) and not present.declaresFunction(table.itemAt(shapes.d.functions, at: ending).symbol) then after = max(after, ending)
+			end 'later'
+			return MethodPlace.withFunction(after)
+		end 'written'
+		var anchors = [symbol.clone()]
+		for ending in enders 'there'
+			let other = table.itemAt(shapes.d.functions, at: ending).symbol.clone()
+			if not present.isConditioned(symbol) and not present.isConditioned(other) then anchors.push(other)
+		end 'there'
+		return MethodPlace.following(anchors)
+	end 'methodPlace'
+end 'Writer'
+
+// mostStatusBits is the width of the widest status that a `CInt64` holds, where it is signed.
+let mostStatusBits = 64 as Count

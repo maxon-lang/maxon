@@ -148,11 +148,13 @@ end 'settings that differ in an entry are not the same settings'
 // The text is what the library's Build writes, as the spec test `stdlib-loading.build-config-lists-foreign-libraries` pins
 // it: the compiler reads a key that the two spell apart as nothing stated.
 test 'an entry as the library writes it is read with every field'
-	let described = "\{\n  \"output\": \"\",\n  \"sources\": [\"src\"],\n  \"debug_info\": true,\n  \"version\": \"\",\n  \"defines\": [],\n  \"foreign_libraries\": [\{\"name\": \"Sqlite\", \"header\": \"vendor/sqlite3.h\", \"library\": \"vendor/sqlite3.dll\", \"output\": \"src/db.maxon\", \"only\": [\"sqlite3_open\"], \"includes\": [\"vendor/include\"], \"macros\": [\"N=2\"], \"target\": \"x64-windows\"\}, \{\"name\": \"Zlib\", \"header\": \"vendor/zlib.h\", \"library\": \"vendor/zlib.dll\", \"output\": \"src/zlib.maxon\", \"only\": [], \"includes\": [], \"macros\": []\}]\n\}\n"
+	let described = "\{\n  \"output\": \"\",\n  \"sources\": [\"src\"],\n  \"debug_info\": true,\n  \"version\": \"\",\n  \"defines\": [],\n  \"foreign_libraries\": [\{\"name\": \"Sqlite\", \"header\": \"vendor/sqlite3.h\", \"library\": \"vendor/sqlite3.dll\", \"output\": \"src/db.maxon\", \"only\": [\"sqlite3_open\"], \"includes\": [\"vendor/include\"], \"macros\": [\"N=2\"], \"target\": \"x64-windows\", \"hints\": [\{\"name\": \"sqlite3_open\", \"outputs\": [\"ppDb\"], \"success\": [0], \"ends_with\": \"sqlite3_close\"\}, \{\"name\": \"sqlite3_status\", \"outputs\": [\"pCurrent\", \"3\"], \"success\": []\}]\}, \{\"name\": \"Zlib\", \"header\": \"vendor/zlib.h\", \"library\": \"vendor/zlib.dll\", \"output\": \"src/zlib.maxon\", \"only\": [], \"includes\": [], \"macros\": [], \"hints\": []\}]\n\}\n"
 	let settings = settingsReadFrom(described, request: appRequest())
 	Expect.equal(settings.foreignLibraries.count(), expected: 2)
 	requireEntry(entryAt(settings, at: 0), expected: ["Sqlite", "vendor/sqlite3.h", "vendor/sqlite3.dll", "src/db.maxon", "sqlite3_open", "vendor/include", "N=2", "x64-windows"])
 	requireEntry(entryAt(settings, at: 1), expected: ["Zlib", "vendor/zlib.h", "vendor/zlib.dll", "src/zlib.maxon", "", "", "", ""])
+	requireHints(entryAt(settings, at: 0), expected: ["sqlite3_open: ppDb: success 0, ended by sqlite3_close", "sqlite3_status: pCurrent{listSeparator}3: unsaid"])
+	requireHints(entryAt(settings, at: 1), expected: StringArray.create(0))
 end 'an entry as the library writes it is read with every field'
 
 test 'a name that is not the name of a type is refused naming the entry'
@@ -215,3 +217,103 @@ test 'a whole path of an entry is kept as it is on every host'
 		table.assertEqStr(entry.includes.joined(separator: listSeparator), expected: includes, label: "the headers' directory")
 	end 'entries'
 end 'a whole path of an entry is kept as it is on every host'
+
+// entryHinted is an entry of the foreign type Lib for target, every one where it names none, whose hints are the objects
+// hints.
+function entryHinted(hints String, target String = "") returns String
+	var rest = ", \"hints\": [{hints}]"
+	if not target.isEmpty() then rest = "{rest}, \"target\": \"{target}\""
+	return entryWriting("Lib", output: "src/db.maxon", rest: rest)
+end 'entryHinted'
+
+// hint is the hint of the function name that writes out, with the members rest.
+function hint(name String, rest String = "") returns String
+	return "\{\"name\": \"{name}\", \"outputs\": [\"out\"]{rest}\}"
+end 'hint'
+
+function requireHints(entry ForeignEntry, expected StringArray)
+	var read = StringArray.create(0)
+	for each in entry.hints 'hints'
+		let status = match each.status 'status'
+			unsaid gives "unsaid"
+			success(codes) gives "success {codes.joined(separator: listSeparator)}"
+			successOrEnded(codes, ender) gives "success {codes.joined(separator: listSeparator)}, ended by {ender}"
+		end 'status'
+		read.push("{each.name}: {each.outputs.joined(separator: listSeparator)}: {status}")
+	end 'hints'
+	table.assertEqStr(read.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the entry's hints")
+end 'requireHints'
+
+test 'the hints of an entry are read, and a status that says nothing is unsaid'
+	let hints = [hint("open_db", rest: ", \"success\": [0, -9223372036854775808, 9223372036854775807], \"ends_with\": \"close_db\""), hint("count_of", rest: ", \"success\": []"), hint("lowest"), hint("size_of", rest: ", \"success\": [101]")]
+	let entry = entryAt(settingsReadFrom(describedEntries(entryHinted(hints.joined(separator: ", ")), source: "src"), request: appRequest()), at: 0)
+	requireHints(entry, expected: ["open_db: out: success 0{listSeparator}-9223372036854775808{listSeparator}9223372036854775807, ended by close_db", "count_of: out: unsaid", "lowest: out: unsaid", "size_of: out: success 101"])
+end 'the hints of an entry are read, and a status that says nothing is unsaid'
+
+// requireHintRefused refuses the one entry whose hints are the objects hints, with problem, which starts at the field.
+function requireHintRefused(hints String, problem String)
+	requireRefused(describedEntries(entryHinted(hints), source: "src"), message: "{entryPrefix}`Lib`'s {problem}\n", label: hints)
+end 'requireHintRefused'
+
+function requireSuccessRefused(success String, problem String)
+	requireHintRefused(hint("open_db", rest: ", \"success\": {success}"), problem: "`hints` entry `open_db`'s `success` {problem}: give a list of the statuses that mean success, or leave it out")
+end 'requireSuccessRefused'
+
+function requireOutputsRefused(rest String, problem String)
+	requireHintRefused("\{\"name\": \"open_db\"{rest}\}", problem: "`hints` entry `open_db`'s `outputs` {problem}: give the parameters that the function writes its results to, each once, by its name or its position")
+end 'requireOutputsRefused'
+
+test 'a wrong field of a hint is refused naming the entry, the hint and the field'
+	requireHintRefused("\"open_db\"", problem: "`hints` is not a list of hints: give a list of `ForeignHint`, one for each C function that it speaks of, or leave it out")
+	requireHintRefused("\{\"outputs\": []\}", problem: "`hints` entry 1's `name` is missing: give the name of the C function")
+	requireHintRefused("{hint("a")}, {hint("")}", problem: "`hints` entry 2's `name` is empty: give the name of the C function")
+	requireOutputsRefused("", problem: "is missing")
+	requireOutputsRefused(", \"outputs\": []", problem: "is empty")
+	requireOutputsRefused(", \"outputs\": \"out\"", problem: "is not a list of strings")
+	requireSuccessRefused("0", problem: "is not a list of whole numbers")
+	requireSuccessRefused("[\"0\"]", problem: "is not a list of whole numbers")
+	for number in ["0.5", "9223372036854775808"] 'numbers'
+		requireSuccessRefused("[{number}]", problem: "holds `{number}`, which is not a whole number from -9223372036854775808 to 9223372036854775807")
+	end 'numbers'
+	requireHintRefused(hint("open_db", rest: ", \"success\": [0], \"ends_with\": \"\""), problem: "`hints` entry `open_db`'s `ends_with` is empty: give the name of the C function that ends an output, or leave it out")
+end 'a wrong field of a hint is refused naming the entry, the hint and the field'
+
+test 'an output named twice, or by no name, is refused'
+	requireOutputsRefused(", \"outputs\": [\"out\", \"2\", \"out\"]", problem: "holds `out` twice")
+	requireOutputsRefused(", \"outputs\": [\"out\", \"\"]", problem: "holds an empty name")
+end 'an output named twice, or by no name, is refused'
+
+test 'two hints for one function are refused'
+	requireRefused(describedEntries(entryHinted("{hint("open_db")}, {hint("lowest")}, {hint("open_db", rest: ", \"success\": [0]")}"), source: "src"), message: "{entryPrefix}`Lib`'s `hints` holds two hints for `open_db`: give the function one hint, which says all that is to be said of it\n", label: "two hints for one function")
+end 'two hints for one function are refused'
+
+test 'an ender of a hint that says no status means success is refused'
+	for success in ["", ", \"success\": []"] 'spellings'
+		requireRefused(describedEntries(entryHinted(hint("open_db", rest: "{success}, \"ends_with\": \"close_db\"")), source: "src"), message: "{entryPrefix}`Lib`'s `hints` entry `open_db`'s `ends_with` is stated without `success`: an output is ended where the status means no success, so say in `success` which statuses do, or leave `ends_with` out\n", label: "an ender without success{success}")
+	end 'spellings'
+end 'an ender of a hint that says no status means success is refused'
+
+test 'entries that share a file state the same hints, in any order of their functions'
+	let open = hint("open_db", rest: ", \"success\": [0], \"ends_with\": \"close_db\"")
+	let lowest = hint("lowest")
+	let linux = entryHinted("{open}, {lowest}", target: "x64-linux")
+	let reordered = entryHinted("{lowest}, {open}", target: "x64-windows")
+	Expect.equal(settingsReadFrom(describedEntries("{linux}, {reordered}", source: "src"), request: appRequest()).foreignLibraries.count(), expected: 2)
+	let others = [(open.clone(), "lowest"), ("{open}, {lowest}, {hint("size_of")}", "size_of"), ("{open}, {hint("lowest", rest: ", \"success\": [0]")}", "lowest"), ("{hint("open_db", rest: ", \"success\": [0]")}, {lowest}", "open_db"), ("{hint("open_db", rest: ", \"success\": [0], \"ends_with\": \"drop_db\"")}, {lowest}", "open_db"), ("{open}, \{\"name\": \"lowest\", \"outputs\": [\"low\"]\}", "lowest")]
+	for (hints, differing) in others 'others'
+		requireRefused(describedEntries("{linux}, {entryHinted(hints, target: "x64-windows")}", source: "src"), message: "{entryPrefix}`Lib`'s `hints` holds hints that differ at `{differing}` from those of the entry `Lib` for x64-linux, which writes `src/db.maxon` too: the entries that share a file declare the same methods, so state the same hints in each, or give each its own `output`\n", label: hints)
+	end 'others'
+end 'entries that share a file state the same hints, in any order of their functions'
+
+test 'an entry whose hint changes is another entry'
+	let base = hint("open_db", rest: ", \"success\": [0], \"ends_with\": \"close_db\"")
+	let entry = entryAt(settingsReadFrom(describedEntries(entryHinted(base), source: "src"), request: appRequest()), at: 0)
+	let same = entryAt(settingsReadFrom(describedEntries(entryHinted(base), source: "src"), request: appRequest()), at: 0)
+	table.assertEqStr(same.identityKey(), expected: entry.identityKey(), label: "the same hint")
+	let changes = ["", hint("open_db", rest: ", \"success\": [1], \"ends_with\": \"close_db\""), hint("open_db", rest: ", \"success\": [0, 1], \"ends_with\": \"close_db\""), hint("open_db", rest: ", \"success\": [0], \"ends_with\": \"drop_db\""), hint("open_db", rest: ", \"success\": [0]"), hint("open_db"), hint("open", rest: ", \"success\": [0], \"ends_with\": \"close_db\""), "\{\"name\": \"open_db\", \"outputs\": [\"2\"], \"success\": [0], \"ends_with\": \"close_db\"\}"]
+	for changed in changes 'changes'
+		let other = entryAt(settingsReadFrom(describedEntries(entryHinted(changed), source: "src"), request: appRequest()), at: 0)
+		Expect.isFalse(entry.sameAs(other))
+		Expect.isFalse(entry.identityKey() == other.identityKey())
+	end 'changes'
+end 'an entry whose hint changes is another entry'

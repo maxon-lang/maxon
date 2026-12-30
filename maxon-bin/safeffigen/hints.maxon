@@ -1,0 +1,158 @@
+// What a foreign library's entry says of a C function beyond what its header says, and which of the function's parameters it
+// writes its results to.
+
+export typealias HintCodes = Array with FullRangeInt
+
+// HintStatus is what a hint says of the status that its function returns: nothing, the codes that mean success, or those
+// and the C function that ends an output where the status is another.
+export union HintStatus implements Cloneable
+	unsaid
+	success(codes HintCodes)
+	successOrEnded(codes HintCodes, ender String)
+end 'HintStatus'
+
+// FunctionHint is one hint: the C function's name, the parameters that it writes its results to, each by its name or its
+// position from 1, and what is said of the status.
+export type FunctionHint implements Cloneable
+	export let name as String
+	export let outputs as StringArray
+	export let status as HintStatus
+
+	export static function make(consumes name String, consumes outputs StringArray, consumes status HintStatus) returns FunctionHint
+		return FunctionHint{name: name, outputs: outputs, status: status}
+	end 'make'
+
+	// ender is the C function that ends an output of the hinted one.
+	function ender() returns String throws Miss
+		return match self.status 'status'
+			unsaid throws Miss.notFound
+			success(_) throws Miss.notFound
+			successOrEnded(_, ender) gives ender.clone()
+		end 'status'
+	end 'ender'
+
+	function hasSuccess() returns bool
+		return match self.status 'status'
+			unsaid gives false
+			success or
+			successOrEnded gives true
+		end 'status'
+	end 'hasSuccess'
+
+	// successCodes are the statuses that mean success.
+	function successCodes() returns HintCodes throws Miss
+		return match self.status 'status'
+			unsaid throws Miss.notFound
+			success(codes) gives codes.clone()
+			successOrEnded(codes, _) gives codes.clone()
+		end 'status'
+	end 'successCodes'
+end 'FunctionHint'
+
+export typealias FunctionHints = Array with FunctionHint
+
+// HintRole is what the hints make of a C function.
+union HintRole
+	plain
+	hinted(hint FunctionHint)
+	// ender ends an output of a hinted function.
+	ender
+end 'HintRole'
+
+// roleOf is what hints make of the C function called name. A hinted function ends no output, so the two exclude each other.
+function roleOf(hints FunctionHints, name String) returns HintRole
+	var isEnder = false
+	for hint in hints 'hints'
+		if hint.name == name then return HintRole.hinted(hint.clone())
+		if let ender = try hint.ender() 'ended'
+			isEnder = isEnder or ender == name
+		end 'ended'
+	end 'hints'
+	return HintRole.ender if isEnder else HintRole.plain
+end 'roleOf'
+
+// hintsSpeakOf is whether a function is hinted or ends an output, and so is declared whatever an `only:` gives.
+function hintsSpeakOf(hints FunctionHints, name String) returns bool
+	return match roleOf(hints, name: name) 'role'
+		plain gives false
+		hinted or
+		ender gives true
+	end 'role'
+end 'hintsSpeakOf'
+
+// isHinted is whether a hint speaks of the outputs of the function called name.
+function isHinted(hints FunctionHints, name String) returns bool
+	for hint in hints 'hints'
+		if hint.name == name then return true
+	end 'hints'
+	return false
+end 'isHinted'
+
+// rawPrefix starts the name of the declaration of a hinted function, whose own name is its method's.
+let rawPrefix = "raw_"
+
+function rawName(name String) returns String
+	return "{rawPrefix}{name}"
+end 'rawName'
+
+// HintRefusal is why a hint cannot be taken, or, from outputPositions, why its outputs are none of the parameters.
+union HintRefusal implements Error
+	because(why String)
+end 'HintRefusal'
+
+function refusedHint(name String, why String) returns HintRefusal
+	return HintRefusal.because("the hint of `{name}`: {why}")
+end 'refusedHint'
+
+typealias ParameterPositions = Array with Count
+
+// outputPositions are the places, among the parameters called names, of those that the hint says are outputs, in the order
+// of the parameters. An output of digits is a position from 1, and any other a name.
+function outputPositions(hint FunctionHint, names StringArray) returns ParameterPositions throws HintRefusal
+	if hint.outputs.isEmpty() then throw HintRefusal.because("`outputs:` lists none: name the parameters that `{hint.name}` writes its results to")
+	var written = table.IntMap.new() as table.IntMap with String
+	for output in hint.outputs 'outputs'
+		let at = try outputPosition(hint, output: output, names: names)
+		if written.has(at) then throw HintRefusal.because("`outputs:` names the parameter `{table.itemAt(names, at: at)}` twice, as `{written.getOr(at, fallback: "")}` and as `{output}`: name it once")
+		written.insert(at, value: output.clone())
+	end 'outputs'
+	var positions = ParameterPositions.create(0)
+	for at in 0 upto names.count() 'parameters'
+		if written.has(at) then positions.push(at)
+	end 'parameters'
+	return positions
+end 'outputPositions'
+
+function outputPosition(hint FunctionHint, output String, names StringArray) returns Count throws HintRefusal
+	if isDigits(output) 'position'
+		var position = 0 as Count
+		for i in 0 upto output.byteLength() 'digits'
+			position = try position * 10 + (output.byteAt(i) - '0') as Count otherwise panic("safeffigen: a position past every parameter and past Count")
+			if position > names.count() then break 'digits'
+		end 'digits'
+		if position == 0 or position > names.count() then throw refusedOutput(hint, output: "position {output}", names: names)
+		return position - 1
+	end 'position'
+	for (at, name) in names.enumerated() 'names'
+		if name == output then return at as Count
+	end 'names'
+	throw refusedOutput(hint, output: "`{output}`", names: names)
+end 'outputPosition'
+
+// refusedOutput is that the function has no parameter that the hint names as output does.
+function refusedOutput(hint FunctionHint, output String, names StringArray) returns HintRefusal
+	var listed = StringArray.create(0)
+	for name in names 'listed'
+		listed.push("`{name}`")
+	end 'listed'
+	let taken = "it takes none" if listed.isEmpty() else "its parameters are {listed.joined(separator: ", ")}: name one of them, or give its position from 1 to {names.count()}"
+	return HintRefusal.because("`outputs:` names {output}, which `{hint.name}` does not take: {taken}")
+end 'refusedOutput'
+
+function isDigits(text String) returns bool
+	for i in 0 upto text.byteLength() 'bytes'
+		let b = text.byteAt(i)
+		if b < '0' or b > '9' then return false
+	end 'bytes'
+	return not text.isEmpty()
+end 'isDigits'

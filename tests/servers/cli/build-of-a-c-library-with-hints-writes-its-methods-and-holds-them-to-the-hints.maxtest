@@ -1,0 +1,75 @@
+// What a build and a check do with the hints of a C library's entry: the methods that a build writes, and what is said of
+// declarations that are not what the hints make of them.
+
+// OpenResults is what the program prints where mx_open, asked to fail, throws its status and has ended the handle.
+let OpenResults = "a handle, status 7, 0 open\n"
+
+// WiderOpenHint takes the status that the program asks for as a success too.
+let WiderOpenHint = "ForeignHint.create(\"mx_open\", outputs: [\"out\"], success: [0, 7], endsWith: \"mx_close\")"
+
+test 'a build of a library with a hint writes the method, and the program gets the handle or the status'
+	let project = ForeignBuild.handlesStagedIn("hinted")
+	_ = try project.built("the first build")
+	let written = project.declarations()
+	let wanted = ["foreign function raw_mx_open(fail CInt, mutates out ForeignPointer) returns CInt has symbol \"mx_open\"", "function mx_open(mutates self, fail CInt) returns mx_handle throws HandlesError", "union HandlesError implements Error"]
+	for line in wanted 'wanted'
+		try Expect.isTrue(written.contains(line), message: "the build does not write `{line}`:\n{written}")
+	end 'wanted'
+	try project.expectRuns(OpenResults, what: "the first build")
+	try expectUpToDate(project.build(), what: "the second build")
+	_ = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check of what the build wrote")
+	_ = try project.expectAccepted([LintCommandName, "src"], what: "the lint of what the build wrote")
+	project.discard()
+end 'a build of a library with a hint writes the method, and the program gets the handle or the status'
+
+test 'a changed hint fails at the method, which a build writes again once it is deleted'
+	let project = ForeignBuild.handlesStagedIn("hint-changed")
+	_ = try project.built("the build before the hint changed")
+	let written = project.declarations()
+	project.write(harness.StagedProjectFileName, content: handlesProject(hinting(WiderOpenHint)))
+	let wanted = [project.declarationPlace("function ", named: "mx_open("), "`mx_open`", "`Handles`", "delete it and build again"]
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: wanted, what: "the build after the hint changed")
+	try Expect.equal(project.declarations(), expected: written, message: "the refused build wrote the declarations")
+	_ = try project.expectReported([harness.CheckCommandName, "src"], code: "E3937", wanted: wanted, what: "the check after the hint changed")
+	_ = try project.expectReported([SafeffiCommandWord, harness.CheckCommandName, "src"], code: "E3937", wanted: wanted, what: "`safeffi check` after the hint changed")
+	project.deleteMethod("mx_open")
+	_ = try project.expectReported([harness.CheckCommandName, "src"], code: "E3938", wanted: ["`mx_open`", "`maxon build`"], what: "the check of a file that lacks the method")
+	_ = try project.built("the build after the method was deleted")
+	try project.expectRuns("a handle, a handle, 0 open\n", what: "the build of the changed hint")
+	project.discard()
+end 'a changed hint fails at the method, which a build writes again once it is deleted'
+
+test 'a method or a union that is edited is told with no header read, and nothing holds them once the hint is gone'
+	let project = ForeignBuild.handlesStagedIn("method-edited")
+	_ = try project.built("the build before the edits")
+	project.editDeclarations("\tfunction mx_open(", made: "\t// mine\n\texport function mx_open(")
+	project.editDeclarations("union HandlesError", made: "export union HandlesError")
+	_ = try project.built("the build after a comment and an `export` at the method and its union")
+	project.editDeclarations("status != 0", made: "status != 1")
+	let said = try project.expectRefused(project.build(), code: "E3937", wanted: [project.declarationPlace("function ", named: "mx_open(")], what: "the build of an edited method")
+	try Expect.isFalse(said.contains(CReading), message: "the build of an edited method read the header:\n{said}")
+	project.editDeclarations("status != 1", made: "status != 0")
+	project.editDeclarations("status(code CInt64)", made: "status(code CInt)")
+	_ = try project.expectReported([harness.CheckCommandName, "src"], code: "E3937", wanted: [project.declarationPlace("union ", named: "HandlesError"), "`HandlesError`"], what: "the check of an edited union")
+	project.editDeclarations("status(code CInt)", made: "status(code CInt64)")
+	project.editDeclarations("status != 0", made: "status != 1")
+	project.write(harness.StagedProjectFileName, content: handlesProject(""))
+	let edited = project.declarations()
+	_ = try project.built("the build with the hint taken out")
+	try Expect.equal(project.declarations(), expected: edited, message: "the build with the hint taken out wrote the declarations")
+	project.discard()
+end 'a method or a union that is edited is told with no header read, and nothing holds them once the hint is gone'
+
+test 'a foreign function under the name of a hinted one is told, and a hint that the header does not bear out is refused'
+	let byHand = "foreign type Handles has library \"{HostHandlesLibrary}\"\n\tforeign function mx_open(fail CInt, mutates out ForeignPointer) returns CInt\nend 'Handles'\n"
+	let project = ForeignBuild.handlesStagedIn("hint-taken", more: [harness.TreeFile.make(ForeignDeclarationsName, content: byHand)])
+	let wanted = [project.declarationPlace("foreign function ", named: "mx_open("), "`mx_open`", "delete it and build again"]
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: wanted, what: "the build over a foreign function of C's name")
+	try Expect.equal(project.declarations(), expected: byHand, message: "the refused build wrote the declarations")
+	project.editDeclarations("\tforeign function mx_open(fail CInt, mutates out ForeignPointer) returns CInt\n", made: "")
+	_ = try project.built("the build after it was deleted")
+	try project.expectRuns(OpenResults, what: "the build after it was deleted")
+	project.write(harness.StagedProjectFileName, content: handlesProject(hinting("{OpenHint}, ForeignHint.create(\"mx_missing\", outputs: [\"out\"])")))
+	_ = try project.expectReported([harness.CheckCommandName, "src"], code: "E3939", wanted: ["`Handles`", "the hint of `mx_missing`"], what: "the check of a hint of no function")
+	project.discard()
+end 'a foreign function under the name of a hinted one is told, and a hint that the header does not bear out is refused'

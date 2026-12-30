@@ -215,7 +215,8 @@ write nothing
 **What an entry says.** `ForeignLibrary.create` takes the name of the foreign type, the header, the library's file and the
 file to write, and optionally `only:` (patterns of the C names of the functions to declare, which also keep the constants
 of the headers that `header` includes to [those asked for](/docs/cli/#what-only-asks-for)), `includes:` (directories of the
-headers that the header includes), `macros:` (C macros to read it with) and `target:`
+headers that the header includes), `macros:` (C macros to read it with), `target:` and `hints:` (what the header does not
+say of a function, each a [`ForeignHint`](/docs/stdlib/build/#foreignhint))
 ([`ForeignLibrary`](/docs/stdlib/build/#foreignlibrary)).
 
 - `header`, `library`, `output` and `includes` are read against the project file's directory, as is every relative path the
@@ -247,6 +248,110 @@ export function app() returns ExitCode
 	return 0
 end 'app'
 ```
+
+### What a Function Writes
+
+A header does not say which pointer parameters a C function writes its results to, or which of the statuses that it returns
+mean that it succeeded. A [`ForeignHint`](/docs/stdlib/build/#foreignhint) of the entry says it, and the build then writes
+a method that returns those results, so that the program passes no `mutates` argument for them. For a header that declares
+`int store_open(const char *path, store **out);`, `int store_close(store *s);` and
+`void store_size(store *s, int *rows, int *columns);`, with the hints
+
+```maxon
+// app.maxproj
+export function app() returns ExitCode
+	let open = ForeignHint.create("store_open", outputs: ["out"], success: [0], endsWith: "store_close")
+	let size = ForeignHint.create("store_size", outputs: ["rows", "columns"])
+	let store = ForeignLibrary.create("Store", header: "vendor/store.h", library: "libstore.so", output: "src/store/store.maxon", hints: [open, size])
+	Build.build("src", output: "app", foreignLibraries: [store])
+	return 0
+end 'app'
+```
+
+the build writes on x64 Linux:
+
+```maxon
+// store.h as libstore.so gives it on x64-linux, written by Maxon.
+
+let storeLibrary = "libstore.so"
+
+foreign pointer store
+
+// StoreError is what a method of Store that a hint with success: writes throws.
+union StoreError implements Error
+	call(error ForeignError)
+	status(code CInt64)
+end 'StoreError'
+
+foreign type Store has library storeLibrary
+	// int store_open(const char *path, store **out);
+	foreign function raw_store_open(path String, mutates out ForeignPointer) returns CInt has symbol "store_open"
+	// int store_close(store *s);
+	foreign function store_close(consumes s store) returns CInt
+
+	// store_open as its hint has it: out where the status is 0; store_close ends it where the status is another.
+	function store_open(mutates self, path String) returns store throws StoreError
+		var out = ForeignPointer.none
+		let status = try self.raw_store_open(path, out: out) otherwise (e) 'called'
+			throw StoreError.call(e)
+		end 'called'
+		if status != 0 'failed'
+			if out != ForeignPointer.none 'made'
+				let made = try store.taking(out) otherwise (e) 'taken'
+					throw StoreError.call(e)
+				end 'taken'
+				_ = try self.store_close(made) otherwise (e) 'ended'
+					throw StoreError.call(e)
+				end 'ended'
+			end 'made'
+			throw StoreError.status(status as CInt64)
+		end 'failed'
+		return try store.taking(out) otherwise (e) 'given'
+			throw StoreError.call(e)
+		end 'given'
+	end 'store_open'
+	// void store_size(store *s, int *rows, int *columns);
+	foreign function raw_store_size(s store, mutates rows CInt, mutates columns CInt) has symbol "store_size"
+
+	// store_size as its hint has it: rows and columns.
+	function store_size(mutates self, s store) returns (CInt, CInt) throws ForeignError
+		var rows = 0 as CInt
+		var columns = 0 as CInt
+		try self.raw_store_size(s, rows: rows, columns: columns)
+		return (rows, columns)
+	end 'store_size'
+end 'Store'
+```
+
+The declaration of C's function is called `raw_<name>` and [`has symbol`](/docs/language/foreign-libraries/#declaring-a-foreign-type) `"<name>"`, and the
+method takes C's name. The program calls `try lib.store_open("data")` and `let (rows, columns) = try lib.store_size(open)`.
+
+- **An output** is a parameter of type `T *`, with `T` a number, an enum or `_Bool`, or a pointer to a pointer of a type
+  that is a [foreign pointer](/docs/language/foreign-libraries/#foreign-pointers). The hint names it as the header does, or gives its position from 1. A hint
+  of any other parameter is refused, saying that it does not take it yet.
+- **With no `success:`** the method returns C's result, where the function has one, and then the outputs, and throws a
+  [`ForeignError`](/docs/language/foreign-libraries/#errors-of-a-call). A foreign pointer is returned as a [`ForeignPointer`](/docs/language/foreign-libraries/#foreignpointer).
+- **With `success:`** the method returns the outputs, a foreign pointer as its own type, and throws `<Type>Error`: `call`
+  with the `ForeignError` of a call that did not return, and `status` with a status that is not one of those listed. Where
+  an output is a foreign pointer, `endsWith:` names the C function that ends it, and the method ends what C gave before it
+  throws `status`. Where that function fails itself, its error is thrown, as `call`, in place of the status.
+- **An output that C may leave null.** A method with `success:` throws `call` with `nullPointer` where the status means
+  success and C set no pointer. Where null is an answer of the function, leave `success:` out: the method gives the
+  `ForeignPointer`, which may be `ForeignPointer.none`, and a method of your own
+  [takes it](/docs/language/foreign-libraries/#an-address-that-c-may-leave-null).
+- **An input that C may take as null** is a `ForeignPointer` in the declaration that a hinted method calls, and in the
+  method, since no method takes a `ForeignMaybeNull`: pass `ForeignPointer.none`. So is a result that may be null beside
+  the outputs.
+- **The method takes `mutates self`.** An argument that is lent from a field of the library value itself is refused (E3186):
+  pass `.clone()` of it.
+- **The method and the union are the build's.** Every `build`, `check`, `lint` and `safeffi check` holds them to the hint,
+  with no header read: after a change of the hint or an edit of either, the error
+  ([E3937](/docs/cli/error-codes/#e3937--foreigndiffers)) is at the method, so delete it and build again. Comments and an `export` or
+  `public` word are yours; an exported method that throws `<Type>Error` needs the union exported too. To write the body
+  yourself, take the hint out: the method is then a member of your own, which nothing holds to anything.
+
+A function whose other parameters the header leaves open is declared with its [marks](/docs/cli/#writing-foreign-declarations),
+and its method is written by the build that follows the decision.
 
 ### One File for Several Targets
 

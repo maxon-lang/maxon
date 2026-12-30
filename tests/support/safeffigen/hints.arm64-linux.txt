@@ -1,0 +1,68 @@
+// hints.h as liblib.so gives it on arm64-linux, written by Maxon.
+
+let libLibrary = "liblib.so"
+
+foreign pointer db
+
+// LibError is what a method of Lib that a hint with success: writes throws.
+union LibError implements Error
+	call(error ForeignError)
+	status(code CInt64)
+end 'LibError'
+
+foreign type Lib has library libLibrary
+	// int count_of(const char *name, int *count);
+	foreign function raw_count_of(name String, mutates count CInt) returns CInt has symbol "count_of"
+
+	// count_of as its hint has it: C's result, then count.
+	function count_of(mutates self, name String) returns (CInt, CInt) throws ForeignError
+		var count = 0 as CInt
+		let result = try self.raw_count_of(name, count: count)
+		return (result, count)
+	end 'count_of'
+	// int open_db(const char *name, db **out);
+	foreign function raw_open_db(name String, mutates out ForeignPointer) returns CInt has symbol "open_db"
+	// int close_db(db *d);
+	foreign function close_db(consumes d db) returns CInt
+
+	// open_db as its hint has it: out where the status is 0; close_db ends it where the status is another.
+	function open_db(mutates self, name String) returns db throws LibError
+		var out = ForeignPointer.none
+		let status = try self.raw_open_db(name, out: out) otherwise (e) 'called'
+			throw LibError.call(e)
+		end 'called'
+		if status != 0 'failed'
+			if out != ForeignPointer.none 'made'
+				let made = try db.taking(out) otherwise (e) 'taken'
+					throw LibError.call(e)
+				end 'taken'
+				_ = try self.close_db(made) otherwise (e) 'ended'
+					throw LibError.call(e)
+				end 'ended'
+			end 'made'
+			throw LibError.status(status as CInt64)
+		end 'failed'
+		return try db.taking(out) otherwise (e) 'given'
+			throw LibError.call(e)
+		end 'given'
+	end 'open_db'
+	// void lowest(db *d, int *low);
+	foreign function raw_lowest(d db, mutates low CInt) has symbol "lowest"
+
+	// lowest as its hint has it: low.
+	function lowest(mutates self, d db) returns CInt throws ForeignError
+		var low = 0 as CInt
+		try self.raw_lowest(d, low: low)
+		return low
+	end 'lowest'
+	// int size_of(db *d, int *rows, int *columns);
+	foreign function raw_size_of(d db, mutates rows CInt, mutates columns CInt) returns CInt has symbol "size_of"
+
+	// size_of as its hint has it: C's result, then rows and columns.
+	function size_of(mutates self, d db) returns (CInt, CInt, CInt) throws ForeignError
+		var rows = 0 as CInt
+		var columns = 0 as CInt
+		let result = try self.raw_size_of(d, rows: rows, columns: columns)
+		return (result, rows, columns)
+	end 'size_of'
+end 'Lib'

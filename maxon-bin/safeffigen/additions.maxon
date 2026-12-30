@@ -1,6 +1,44 @@
 // What a run over declarations that are there adds to them, and the texts that hold it. No line that is there changes: new
 // functions stand after the last one of their foreign type, and everything else after the last line. In a file of several targets
-// the new functions stand before the `end` of their type, so that none falls under the condition of another.
+// the new functions stand before the `end` of their type, so that none falls under the condition of another. A method of a
+// hint whose declaration is there stands after it, and so under the condition that it stands under.
+
+// FollowingMethod is a method that is written after the declarations that it calls, which are there: after that of the
+// anchors, each a symbol, that stands last in the declarations, or with the new functions where none of them stands there.
+type FollowingMethod
+	let anchors as StringArray
+	let text as String
+
+	static function make(consumes anchors StringArray, consumes text String) returns FollowingMethod
+		return FollowingMethod{anchors: anchors, text: text}
+	end 'make'
+end 'FollowingMethod'
+
+typealias FollowingMethods = Array with FollowingMethod
+
+// Insertion is members that go into the declarations at one place.
+type Insertion
+	let place as MemberPlace
+	var members as StringArray
+
+	static function of(place MemberPlace) returns Insertion
+		return Insertion{place: place.clone(), members: StringArray.create(0)}
+	end 'of'
+end 'Insertion'
+
+typealias Insertions = Array with Insertion
+
+// addMember puts member among the insertions, which are in the order of their places, at place.
+function addMember(mutates insertions Insertions, place MemberPlace, member String)
+	var at = 0 as Count
+	while at < insertions.count() and table.itemAt(insertions, at: at).place.at < place.at 'earlier'
+		at = table.successor(at)
+	end 'earlier'
+	if at == insertions.count() or table.itemAt(insertions, at: at).place.at != place.at 'new'
+		insertions.insert(at, value: Insertion.of(place))
+	end 'new'
+	(try insertions.get(at) otherwise panic("safeffigen: an insertion past the last one")).members.push(member.clone())
+end 'addMember'
 
 // ForeignAdditions is what the declarations lack of what a new file would hold.
 export type ForeignAdditions
@@ -10,6 +48,8 @@ export type ForeignAdditions
 	// added are the functions that the foreign type lacks, and members their texts.
 	export var added as ForeignFunctions
 	var members as StringArray
+	// following are the methods of the hints whose declarations are there.
+	var following as FollowingMethods
 	// blocks are the other declarations that the directory lacks, and declarationNames their names.
 	var blocks as StringArray
 	export var declarationNames as StringArray
@@ -18,12 +58,12 @@ export type ForeignAdditions
 	// isShared is whether the file is of several targets.
 	let isShared as bool
 
-	static function of(consumes asked ForeignFile, consumes added ForeignFunctions, consumes members StringArray, consumes blocks StringArray, consumes declarationNames StringArray, consumes head StringArray, isShared bool) returns ForeignAdditions
-		return ForeignAdditions{asked: asked, added: added, members: members, blocks: blocks, declarationNames: declarationNames, head: head, isShared: isShared}
+	static function of(consumes asked ForeignFile, consumes added ForeignFunctions, consumes members StringArray, consumes following FollowingMethods, consumes blocks StringArray, consumes declarationNames StringArray, consumes head StringArray, isShared bool) returns ForeignAdditions
+		return ForeignAdditions{asked: asked, added: added, members: members, following: following, blocks: blocks, declarationNames: declarationNames, head: head, isShared: isShared}
 	end 'of'
 
 	export function isEmpty() returns bool
-		return members.isEmpty() and blocks.isEmpty()
+		return members.isEmpty() and following.isEmpty() and blocks.isEmpty()
 	end 'isEmpty'
 
 	// withoutNamed is the additions to the directory that is written so, whose strings settle some of what was assumed.
@@ -45,25 +85,55 @@ export type ForeignAdditions
 	// declarationsWith is the text of the declarations, whose directory is written so, with what is added.
 	export function declarationsWith(declarations String, present DirectoryText) returns String
 		var guides = self.guideLines(present)
-		var held = declarations.clone()
-		if not members.isEmpty() 'members'
-			let place = present.atEnd.clone() if isShared else present.afterFunctions.clone()
-			let ahead = held.sliceBytes(0, endPos: place.at)
-			var preface = self.originLines(ahead)
-			preface.append(guides.clone())
-			guides = StringArray.create(0)
-			let inside = indented(formattedMembers(preface, members: members), indent: place.indent)
-			let after = held.sliceBytes(place.at, endPos: held.byteLength())
-			let eol = lineEndBefore(held, at: place.at)
-			let broken = eol.clone() if place.isInLine else ""
-			held = "{ahead}{broken}{inside.replace("\n", with: eol)}{after}"
-		end 'members'
+		let held = self.membersWith(declarations, present: present, guides: guides)
 		if blocks.isEmpty() then return held
 		var written = self.originLines(held)
 		written.append(guides)
 		written.append(blocks.clone())
 		return appendedText(held, added: formattedSource(declarationsLabel, text: "{written.joined(separator: "\n")}\n"))
 	end 'declarationsWith'
+
+	// membersWith is declarations with the functions and the methods that the foreign type gains, the first of them after what
+	// says where they are from and, taken from guides, what their marks mean.
+	function membersWith(declarations String, present DirectoryText, mutates guides StringArray) returns String
+		var insertions = Insertions.create(0)
+		var last = present.atEnd.clone() if isShared else present.afterFunctions.clone()
+		for method in following 'methods'
+			var place = last.clone()
+			var isAnchored = false
+			for symbol in method.anchors 'anchors'
+				let after = try present.placeAfter(symbol) otherwise continue 'anchors'
+				if not isAnchored or after.at > place.at then place = after
+				isAnchored = true
+			end 'anchors'
+			addMember(insertions, place: place, member: method.text)
+		end 'methods'
+		for member in members 'members'
+			addMember(insertions, place: last, member: member)
+		end 'members'
+		var held = ""
+		var taken = 0 as Count
+		var isFirst = true
+		for insertion in insertions 'places'
+			let place = insertion.place.clone()
+			let ahead = declarations.sliceBytes(0, endPos: place.at)
+			var preface = StringArray.create(0)
+			if isFirst 'first'
+				preface = self.originLines(ahead)
+				preface.append(guides.clone())
+				guides = StringArray.create(0)
+				isFirst = false
+			end 'first'
+			let inside = indented(formattedMembers(preface, members: insertion.members), indent: place.indent)
+			let eol = lineEndBefore(declarations, at: place.at)
+			let broken = eol.clone() if place.isInLine else ""
+			let before = eol.clone() if wantsBlankBetween(ahead, after: inside) else ""
+			let after = eol.clone() if wantsBlankBetween(inside, after: declarations.sliceBytes(place.at, endPos: declarations.byteLength())) else ""
+			held = "{held}{declarations.sliceBytes(taken, endPos: place.at)}{broken}{before}{inside.replace("\n", with: eol)}{after}"
+			taken = place.at
+		end 'places'
+		return "{held}{declarations.sliceBytes(taken, endPos: declarations.byteLength())}"
+	end 'membersWith'
 
 	// originLines say where what is added after above was read from, where the last statement of a source there names another.
 	// A text with no statement gets none.
@@ -127,6 +197,53 @@ function statedSource(text String) returns StringArray
 	end 'lines'
 	return stated
 end 'statedSource'
+
+// wantsBlankBetween is whether a blank line goes between before and after, the one to stand next to the other. The parser
+// refuses a declaration whose clause is on a line below its signature with anything but an `end` next to it, and the layout
+// sets a method apart from a foreign function above it.
+function wantsBlankBetween(before String, after String) returns bool
+	let last = try lastCodeLine(before) otherwise return false
+	let next = try firstCodeLine(after) otherwise return false
+	if last.startsWith(clauseStart) then return not next.startsWith(endStart)
+	return last.startsWith(foreignFunctionStart) and next.startsWith(methodStartWord)
+end 'wantsBlankBetween'
+
+// lastCodeLine is the last line of code of text that no blank line follows, comments and conditions apart.
+function lastCodeLine(text String) returns String throws Miss
+	let lines = text.split("\n")
+	var at = lines.count()
+	// What follows the last end of a line is no line of its own.
+	if text.endsWith("\n") then at = table.predecessor(at)
+	while at > 0 'lines'
+		at = table.predecessor(at)
+		let line = table.itemAt(lines, at: at).trim().clone()
+		if line.isEmpty() then throw Miss.notFound
+		if not line.startsWith(commentStart) and not line.startsWith(directiveStart) then return line
+	end 'lines'
+	throw Miss.notFound
+end 'lastCodeLine'
+
+// firstCodeLine is the first line of code of text that no blank line precedes, comments and conditions apart.
+function firstCodeLine(text String) returns String throws Miss
+	for written in text.split("\n") 'lines'
+		let line = written.trim().clone()
+		if line.isEmpty() then throw Miss.notFound
+		if not line.startsWith(commentStart) and not line.startsWith(directiveStart) then return line
+	end 'lines'
+	throw Miss.notFound
+end 'firstCodeLine'
+
+// The starts of the lines that the seams of an insertion are judged by. clauseStart is that of a line that a clause of a
+// foreign function is on by itself (ast.hasWord).
+let clauseStart = "has "
+
+let directiveStart = "#"
+
+let endStart = "end "
+
+let foreignFunctionStart = "foreign function "
+
+let methodStartWord = "function "
 
 // lineEndBefore is what ends the line before the byte at at of text, and with no line before it what ends most lines of text, a
 // tie going to `\n`.

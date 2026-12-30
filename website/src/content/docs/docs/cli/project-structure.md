@@ -253,6 +253,18 @@ sources, never into its staged copy of them. Where a file changed while the buil
 and ends with an error that names it, and the next build starts from the new text. What was written stays where the compile
 then fails.
 
+**Hints.** A function that the entry has a [hint](/docs/language/build-system/#what-a-function-writes) for is written as a
+declaration `raw_<name> ... has symbol "<name>"` and a method under C's name, which returns what C writes, with one
+`<Type>Error` union for the statuses. The hinted function and the one that `endsWith:` names are declared whatever `only:`
+gives. Every `build`, `run`, `test`, `check`, `lint`, `safeffi check` and the language server hold the method and the union
+to the hint and to the declarations, reading no header, so also where an agreement holds: a method or a union that says
+something else, a member under C's name that is not the method, and a declaration that the method cannot call are
+[E3937](/docs/cli/error-codes/#e3937--foreigndiffers), and a build writes nothing over them. A method or a union that is not there is
+lacking, which a build writes and `check`, `lint` and `safeffi check` report as
+[E3938](/docs/cli/error-codes/#e3938--foreignlacks). A hint that the header or the declarations do not bear out is
+[E3939](/docs/cli/error-codes/#e3939--foreignentry), naming the entry and the hint. A method whose hint is taken out of the project
+file is a member like any other, and a build changes nothing of it.
+
 **Two libraries in one directory** share what the directory declares, since its files are one module: a constant, a
 typealias or a record that both headers declare is written once. A build writes each entry's file beside what the directory
 declares and what it writes for the entries before it. Where the two headers give such a name differently, an E3937 says so;

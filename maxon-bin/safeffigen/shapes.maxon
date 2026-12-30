@@ -215,6 +215,13 @@ end 'Said'
 
 typealias AnnotationWords = Array with cheader.CAnnotationWord
 
+// NullForm is how what C takes or gives as null is written: as a `ForeignMaybeNull`, or, in a function of a hint, as the
+// address, since its method takes none and no tuple holds one.
+enum NullForm
+	maybeNull
+	address
+end 'NullForm'
+
 // TypedefNaming is where the text of a typedef of a number is found.
 union TypedefNaming
 	// builtIn is a type that Maxon declares.
@@ -246,13 +253,15 @@ type Shapes
 	let saysSizes as bool
 	// present is what is declared already: a record of it is built by its own factory.
 	let present as DirectoryDeclarations
+	// hints are those of the run, which settle parts of the functions that they speak of.
+	let hints as FunctionHints
 	// constantNumbers are those that the library's `ForeignPointer.constant` takes, or only null (ast.writtenNumberBounds).
 	let constantNumbers as ast.PointerNumbers
 
 	static function of(consumes d cheader.HeaderDeclarations, consumes macros cheader.COwnMacros, request GenerationRequest, present DirectoryDeclarations, consumes constantNumbers ast.PointerNumbers) returns Shapes
 		let targets = fileTargets(request, own: d.cTarget)
 		let saysSizes = targets.count() == 1 and not request.isForSharedFile
-		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), targets: targets, saysSizes: saysSizes, present: present.clone(), constantNumbers: constantNumbers}
+		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), targets: targets, saysSizes: saysSizes, present: present.clone(), hints: request.hints.clone(), constantNumbers: constantNumbers}
 		shapes.nameByTypedefs()
 		return shapes
 	end 'of'
@@ -832,11 +841,10 @@ end 'fieldName'
 // Parameters.
 extension Shapes
 	// parameterPart is the parameter at a place of a function, which the file calls name.
-	function parameterPart(id Count, at Count, name String, mutates reach Reach) returns ForeignPart throws LeftOut
+	function parameterPart(id Count, at Count, name String, nulls NullForm, mutates reach Reach) returns ForeignPart throws LeftOut
 		let f = table.itemAt(d.functions, at: id)
-		let parameter = table.itemAt(d.types.signatureAt(f.signature).parameters, at: at)
+		let parameter = self.seenParameter(id, at: at, reach: reach)
 		let made = MadeName.inFunction(f.name, part: name)
-		self.see(parameter.written, reach: reach)
 		if d.types.isArray(parameter.written) 'array'
 			match try self.sizedArray(parameter, key: ItemKey.of(ItemKind.arrayRecord, number: id, at: at), made: made, reach: reach) 'sized'
 				asRecord(part) then return part.clone()
@@ -851,8 +859,16 @@ extension Shapes
 		end 'value'
 		let said = Said.of((try f.parameterAnnotations.get(at) otherwise cheader.CAnnotations.create(0)).clone())
 		let key = self.callbackKey(parameter.written, other: ItemKey.of(ItemKind.callbackOf, number: id, at: at))
-		return try self.pointerPart(to, said: said, key: key, made: made, place: parameter.place, reach: reach)
+		return try self.pointerPart(to, said: said, key: key, made: made, place: parameter.place, nulls: nulls, reach: reach)
 	end 'parameterPart'
+
+	// seenParameter is the parameter at a place of a function, with the typedefs that it is written by seen.
+	function seenParameter(id Count, at Count, mutates reach Reach) returns cheader.CParameter
+		let f = table.itemAt(d.functions, at: id)
+		let parameter = table.itemAt(d.types.signatureAt(f.signature).parameters, at: at)
+		self.see(parameter.written, reach: reach)
+		return parameter.clone()
+	end 'seenParameter'
 
 	// sizedArray is how an array parameter whose length the header writes is passed: a record that holds as many, since C does not
 	// say where a shorter one ends, unless a pointer says as much.
@@ -896,14 +912,14 @@ extension Shapes
 	end 'pointedCallbackKey'
 
 	// pointerPart is a parameter that points at to.
-	function pointerPart(to cheader.CTypeId, said Said, consumes key ItemKey, made MadeName, place cheader.Place, mutates reach Reach) returns ForeignPart throws LeftOut
+	function pointerPart(to cheader.CTypeId, said Said, consumes key ItemKey, made MadeName, place cheader.Place, nulls NullForm, mutates reach Reach) returns ForeignPart throws LeftOut
 		let isConst = d.types.isConst(to)
 		if d.types.isFunction(to) then return self.callbackPart(try d.types.signatureOf(to) otherwise panic("safeffigen: CTypes.signatureOf found nothing"), key: key, made: made, place: place, reach: reach)
 		if d.types.isVoid(to) then return untypedPart(isConst, said: said)
-		if self.isWide(to) then return self.widePart(isConst, said: said)
-		if self.isPlainChar(to) then return self.charPart(to, isConst: isConst, said: said)
+		if self.isWide(to) then return self.widePart(isConst, said: said, nulls: nulls)
+		if self.isPlainChar(to) then return self.charPart(to, isConst: isConst, said: said, nulls: nulls)
 		if let record = try d.types.recordOf(to) 'record'
-			return try self.recordPart(record, isConst: isConst, said: said, made: made, reach: reach)
+			return try self.recordPart(record, isConst: isConst, said: said, made: made, nulls: nulls, reach: reach)
 		end 'record'
 		try self.requirePointee(to, reach: reach)
 		if d.types.isPointer(to) then return self.addressPart(to, isConst: isConst, said: said, reach: reach)
@@ -953,15 +969,15 @@ extension Shapes
 		return aliasOfCType(ast.CType.uint32 if ast.hasUtf32WideText(d.cTarget.system()) else ast.CType.uint16)
 	end 'wideUnitText'
 
-	function widePart(isConst bool, said Said) returns ForeignPart
-		if isConst or said.has(cheader.CAnnotationWord.salInZ) and not said.writes() then return lentText(wideText, said: said, isConst: isConst)
+	function widePart(isConst bool, said Said, nulls NullForm) returns ForeignPart
+		if isConst or said.has(cheader.CAnnotationWord.salInZ) and not said.writes() then return lentText(wideText, said: said, isConst: isConst, nulls: nulls)
 		if let counted = try writtenArray(self.wideUnitText(), said: said) 'counted'
 			return counted
 		end 'counted'
 		return markedPointer([ForeignChoice.of(ChoiceForm.wideText, typeText: wideText.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(self.wideUnitText()))], said: said)
 	end 'widePart'
 
-	function charPart(to cheader.CTypeId, isConst bool, said Said) returns ForeignPart
+	function charPart(to cheader.CTypeId, isConst bool, said Said, nulls NullForm) returns ForeignPart
 		let unit = self.integerText(try self.integerOf(to) otherwise panic("Shapes.integerOf found nothing"))
 		if isConst 'read'
 			if let counted = try readArray(unit, said: said) 'counted'
@@ -969,7 +985,7 @@ extension Shapes
 			end 'counted'
 		end 'read'
 		let isText = said.has(cheader.CAnnotationWord.salInZ)
-		if isConst or isText and not said.writes() then return lentText(textText, said: said, isConst: isConst)
+		if isConst or isText and not said.writes() then return lentText(textText, said: said, isConst: isConst, nulls: nulls)
 		if let counted = try writtenArray(byteText, said: said) 'counted'
 			return counted
 		end 'counted'
@@ -982,13 +998,13 @@ extension Shapes
 		return markedPointer([ForeignChoice.of(ChoiceForm.text, typeText: textText.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(unit)), ForeignChoice.of(ChoiceForm.changed, typeText: unit.clone())], said: said)
 	end 'charPart'
 
-	function recordPart(id cheader.CRecordId, isConst bool, said Said, made MadeName, mutates reach Reach) returns ForeignPart throws LeftOut
+	function recordPart(id cheader.CRecordId, isConst bool, said Said, made MadeName, nulls NullForm, mutates reach Reach) returns ForeignPart throws LeftOut
 		if self.isForeign(id) 'foreign'
 			let name = self.foreignPointerText(id, reach: reach)
-			if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: maybeNullText(name), assumption: "lent: write `consumes` where C ends it (E3919 asks)")
-			let orNull = "" if said.forbidsNull() else ", and {nullableForm} where null is allowed"
+			if said.saysNull() then return nullablePart(name, assumption: "lent: write `consumes` where C ends it (E3919 asks)", nulls: nulls)
+			let orNull = "" if said.forbidsNull() else ", and {nullWording(nulls)} where null is allowed"
 			var instead = ForeignChoices.create(0)
-			if not said.forbidsNull() then instead.push(ForeignChoice.of(ChoiceForm.oneOrNull, typeText: maybeNullText(name)))
+			offerNull(instead, name: name, said: said, nulls: nulls)
 			return ForeignPart.assumed(ast.Convention.convLet, typeText: name, assumption: "lent: write `consumes` where C ends it (E3919 asks){orNull}", instead: instead)
 		end 'foreign'
 		let name = try self.recordValue(id, made: made, reach: reach)
@@ -997,17 +1013,22 @@ extension Shapes
 				return counted
 			end 'counted'
 			if said.has(cheader.CAnnotationWord.salIn) or said.has(cheader.CAnnotationWord.salInZ) then return ForeignPart.plain(name)
-			if said.has(cheader.CAnnotationWord.salInOpt) then return ForeignPart.plain(maybeNullText(name))
-			var read = lentOrNullChoices(name, form: ChoiceForm.one)
+			if said.has(cheader.CAnnotationWord.salInOpt) then return nullablePart(name, assumption: "lent for the call", nulls: nulls)
+			var read = lentChoicesOf(name, form: ChoiceForm.one, nulls: nulls)
 			read.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)))
 			read.push(yourPointer(ChoiceForm.one))
 			// `ForeignMaybeNull with` the record takes the null, so no header's word of one is said of the address.
-			return markedPointer(read, said: Said.nothing())
+			return markedPointer(read, said: Said.nothing() if nulls == NullForm.maybeNull else said.clone())
 		end 'read'
 		if let settled = try settledPlace(name, said: said) 'settled'
 			return settled
 		end 'settled'
-		return markedPointer([ForeignChoice.of(ChoiceForm.changed, typeText: name.clone()), ForeignChoice.of(ChoiceForm.written, typeText: name.clone()), ForeignChoice.of(ChoiceForm.one, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: maybeNullText(name)), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(name)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)), yourPointer(ChoiceForm.one)], said: said)
+		var choices = [ForeignChoice.of(ChoiceForm.changed, typeText: name.clone()), ForeignChoice.of(ChoiceForm.written, typeText: name.clone())]
+		choices.append(lentChoicesOf(name, form: ChoiceForm.one, nulls: nulls))
+		choices.push(ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(name)))
+		choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)))
+		choices.push(yourPointer(ChoiceForm.one))
+		return markedPointer(choices, said: said)
 	end 'recordPart'
 
 	function numberPart(unit String, isByte bool, isConst bool, said Said) returns ForeignPart
@@ -1128,15 +1149,15 @@ function readArray(unit String, said Said) returns ForeignPart throws Miss
 	return ForeignPart.assumed(ast.Convention.convLet, typeText: arrayText(unit), assumption: "C reads up to {read.text()}")
 end 'readArray'
 
-function lentText(name String, said Said, isConst bool) returns ForeignPart
+function lentText(name String, said Said, isConst bool, nulls NullForm) returns ForeignPart
 	let text = "a text of `wchar_t`" if name == wideText else "a text in UTF-8"
 	let how = "C does not keep it" if isConst else "C writes nothing to it and does not keep it"
 	let lent = "{text} up to its zero, lent for the call: {how}"
 	let kept = "; where C keeps it, or reads past its zero, `{pointerText}` to memory of C's"
 	var instead = [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())]
-	if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: maybeNullText(name), assumption: "{lent}{kept}", instead: instead)
-	let orNull = "" if said.forbidsNull() else ", and null is not allowed ({nullableForm} if it is)"
-	if not said.forbidsNull() then instead.push(ForeignChoice.of(ChoiceForm.oneOrNull, typeText: maybeNullText(name)))
+	if said.saysNull() then return nullablePart(name, assumption: "{lent}{kept}", nulls: nulls)
+	let orNull = "" if said.forbidsNull() else ", and null is not allowed ({nullWording(nulls)} if it is)"
+	offerNull(instead, name: name, said: said, nulls: nulls)
 	return ForeignPart.assumed(ast.Convention.convLet, typeText: name.clone(), assumption: "{lent}{orNull}{kept}", instead: instead)
 end 'lentText'
 
@@ -1163,20 +1184,60 @@ function untypedPart(isConst bool, said Said) returns ForeignPart
 	return markedPointer(choices, said: said, mark: ForeignMark.anyType)
 end 'untypedPart'
 
+// nullablePart is a parameter that C is said to take as null too, whose type is name where it is not.
+function nullablePart(name String, consumes assumption String, nulls NullForm) returns ForeignPart
+	return match nulls 'form'
+		maybeNull gives ForeignPart.assumed(ast.Convention.convLet, typeText: maybeNullText(name), assumption: assumption)
+		address gives ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "may be null, and a method takes no `{ast.foreignMaybeNullName}`: pass `{pointerText}.{ast.pointerNoneName}`, or an address that C gave")
+	end 'form'
+end 'nullablePart'
+
+// nullWording is what an assumption says to write where null is allowed.
+function nullWording(nulls NullForm) returns String
+	return match nulls 'form'
+		maybeNull gives nullableForm.clone()
+		address gives "`{pointerText}`"
+	end 'form'
+end 'nullWording'
+
+// nullChoice is what stands for a type of name that may be null.
+function nullChoice(name String, nulls NullForm) returns ForeignChoice
+	return match nulls 'form'
+		maybeNull gives ForeignChoice.of(ChoiceForm.oneOrNull, typeText: maybeNullText(name))
+		address gives ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())
+	end 'form'
+end 'nullChoice'
+
+// offerNull adds to instead what stands for a type called name where null is allowed, unless said forbids a null or
+// instead offers the address already.
+function offerNull(mutates instead ForeignChoices, name String, said Said, nulls NullForm)
+	if said.forbidsNull() then return
+	let choice = nullChoice(name, nulls: nulls)
+	if choice.form == ChoiceForm.address and offersAddress(instead) then return
+	instead.push(choice)
+end 'offerNull'
+
+// lentChoicesOf are those of what C lends for a call, or gives no address of. In the address form the address, which every
+// mark offers, takes the null.
+function lentChoicesOf(name String, form ChoiceForm, nulls NullForm) returns ForeignChoices
+	if nulls == NullForm.maybeNull then return lentOrNullChoices(name, form: form)
+	return [ForeignChoice.of(form, typeText: name.clone())]
+end 'lentChoicesOf'
+
 // Results.
 extension Shapes
 	// functionResult is what a function of a result gives.
-	function functionResult(id Count, mutates reach Reach) returns ForeignPart throws LeftOut
+	function functionResult(id Count, nulls NullForm, mutates reach Reach) returns ForeignPart throws LeftOut
 		let f = table.itemAt(d.functions, at: id)
 		let result = d.types.signatureAt(f.signature).result
 		let made = MadeName.inFunction(f.name, part: resultPart)
 		let target = try d.types.pointedAt(result) otherwise return ForeignPart.plain(try self.givenValue(result, made: made, reach: reach))
 		let said = Said.of(f.resultAnnotations.clone())
 		if self.isWide(target) then return ForeignPart.marked(ForeignMark.owner, choices: [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())])
-		if self.isPlainChar(target) then return givenText(d.types.isConst(target), said: said)
-		if self.isByte(target) then return givenBytes(said)
+		if self.isPlainChar(target) then return givenText(d.types.isConst(target), said: said, nulls: nulls)
+		if self.isByte(target) then return givenBytes(said, nulls: nulls)
 		if not d.types.isFunction(target) then try self.requirePointee(target, reach: reach)
-		return self.givenPointer(target, said: said, reach: reach)
+		return self.givenPointer(target, said: said, nulls: nulls, reach: reach)
 	end 'functionResult'
 
 	// givenValue is a number or a record that a function gives by value.
@@ -1188,54 +1249,68 @@ extension Shapes
 	end 'givenValue'
 
 	// givenPointer is a pointer to no text that a function gives.
-	function givenPointer(to cheader.CTypeId, said Said, mutates reach Reach) returns ForeignPart
-		if not self.isForeignPointee(to) then return ForeignPart.marked(ForeignMark.owner, choices: addressChoices(said))
+	function givenPointer(to cheader.CTypeId, said Said, nulls NullForm, mutates reach Reach) returns ForeignPart
+		if not self.isForeignPointee(to) then return ownedPart(addressChoices(said, nulls: nulls), nulls: nulls)
 		let name = self.foreignPointerText(try d.types.recordOf(to) otherwise panic("safeffigen: CTypes.recordOf found nothing"), reach: reach)
 		var choices = ForeignChoices.create(0)
 		if not said.saysNull() then choices.push(ForeignChoice.of(ChoiceForm.owned, typeText: name.clone()))
-		if not said.forbidsNull() then choices.push(ForeignChoice.of(ChoiceForm.ownedOrNull, typeText: maybeNullText(name)))
+		if mayOfferNull(said, nulls: nulls) then choices.push(ForeignChoice.of(ChoiceForm.ownedOrNull, typeText: maybeNullText(name)))
 		choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
-		return ForeignPart.marked(ForeignMark.owner, choices: choices)
+		return ownedPart(choices, nulls: nulls)
 	end 'givenPointer'
 end 'Shapes'
 
 // addressChoices are what a function may give as an address to no record of another's: the address, or a `foreign pointer` of the
 // user's, whose null the header may rule in or out.
-function addressChoices(said Said) returns ForeignChoices
+function addressChoices(said Said, nulls NullForm) returns ForeignChoices
 	var choices = ForeignChoices.create(0)
 	choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
 	if not said.saysNull() then choices.push(ForeignChoice.yours(ChoiceForm.owned, typeText: "", own: OwnDeclaration.foreignPointer))
-	if not said.forbidsNull() then choices.push(ForeignChoice.yours(ChoiceForm.ownedOrNull, typeText: maybeNullForm(), own: OwnDeclaration.foreignPointer))
+	if mayOfferNull(said, nulls: nulls) then choices.push(ForeignChoice.yours(ChoiceForm.ownedOrNull, typeText: maybeNullForm(), own: OwnDeclaration.foreignPointer))
 	return choices
 end 'addressChoices'
 
+// mayOfferNull is whether a result may be offered as a `ForeignMaybeNull`.
+function mayOfferNull(said Said, nulls NullForm) returns bool
+	return not said.forbidsNull() and nulls == NullForm.maybeNull
+end 'mayOfferNull'
+
+// ownedPart is a result whose owner the user decides. In the address form, where nothing but the address is left to offer, it
+// is the address.
+function ownedPart(consumes choices ForeignChoices, nulls NullForm) returns ForeignPart
+	if nulls == NullForm.address and choices.count() == 1 and table.itemAt(choices, at: 0).form == ChoiceForm.address then return ForeignPart.plain(pointerText.clone())
+	return ForeignPart.marked(ForeignMark.owner, choices: choices)
+end 'ownedPart'
+
 // keptTextChoices are those of a text that C keeps, whose null the header may rule in or out.
-function keptTextChoices(said Said) returns ForeignChoices
+function keptTextChoices(said Said, nulls NullForm) returns ForeignChoices
 	var choices = ForeignChoices.create(0)
 	if not said.saysNull() then choices.push(ForeignChoice.of(ChoiceForm.keptText, typeText: textText.clone()))
-	if not said.forbidsNull() then choices.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: maybeNullText(textText)))
+	if mayOfferNull(said, nulls: nulls) then choices.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: maybeNullText(textText)))
 	return choices
 end 'keptTextChoices'
 
-function givenText(isConst bool, said Said) returns ForeignPart
+function givenText(isConst bool, said Said, nulls NullForm) returns ForeignPart
 	if isConst 'kept'
+		if nulls == NullForm.address and said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "a text up to its zero, which may be null, and which nothing frees: the address, since no tuple holds a `{ast.foreignMaybeNullName}`")
 		let mayThrow = not said.saysNull() and not said.forbidsNull()
-		let null = ": a null result throws `nullPointer` (`{maybeNullText(textText)}` if it may be null)" if mayThrow else ""
+		let ifNull = maybeNullText(textText) if nulls == NullForm.maybeNull else pointerText.clone()
+		let null = ": a null result throws `nullPointer` (`{ifNull}` if it may be null)" if mayThrow else ""
 		let instead = "; where C gives its length instead, or the address is given back to C, `{pointerText}`"
 		let typeText = maybeNullText(textText) if said.saysNull() else textText.clone()
 		var others = [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())]
-		if mayThrow then others.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: maybeNullText(textText)))
+		if mayThrow and nulls == NullForm.maybeNull then others.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: maybeNullText(textText)))
 		return ForeignPart.assumed(ast.Convention.convLet, typeText: typeText, assumption: "a text up to its zero{null}, and nothing frees the text{instead}", instead: others)
 	end 'kept'
-	var choices = keptTextChoices(said)
+	var choices = keptTextChoices(said, nulls: nulls)
 	choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
-	return ForeignPart.marked(ForeignMark.owner, choices: choices)
+	return ownedPart(choices, nulls: nulls)
 end 'givenText'
 
 // givenBytes is a result of bytes that C writes as numbers, which may be a text of the library's or no text at all.
-function givenBytes(said Said) returns ForeignPart
-	var choices = keptTextChoices(said)
-	choices.append(addressChoices(said))
+function givenBytes(said Said, nulls NullForm) returns ForeignPart
+	var choices = keptTextChoices(said, nulls: nulls)
+	choices.append(addressChoices(said, nulls: nulls))
 	return ForeignPart.marked(ForeignMark.owner, choices: choices)
 end 'givenBytes'
 
