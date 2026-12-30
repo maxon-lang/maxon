@@ -1,0 +1,703 @@
+// The layout of the values of a type (docs/COMPILER.md, "The layout owner"): storageLayout is the one place that says how many
+// bytes a value takes where it is held a way (HoldingKind), what they are aligned to, how a read of a scalar extends it, which
+// pattern of its bits no value has, and where the parts of a value lie among its bytes.
+
+// LayoutPurpose is what a layout is asked for.
+export enum LayoutPurpose
+	// language is what `sizeof` gives, on every target alike.
+	language
+	// current is what the emitted code keeps: a word to each scalar and each address on every target, but for the elements that
+	// an array packs a byte each.
+	current
+	// proposed is the narrow layout: each scalar in the least bytes that hold its values, each address in the target's.
+	proposed
+	// proposedLanguage is the measure of the narrow layout: the declared fields of a record and those of the records it holds,
+	// and one word for any other value but a scalar, whatever an address of the target takes.
+	proposedLanguage
+end 'LayoutPurpose'
+
+// StorageKind is what a value's bytes are.
+export enum StorageKind
+	integer
+	pattern
+	boolean
+	// ordinal is the place of a case among those of an enum, or of a union no case of which carries a payload.
+	ordinal
+	real
+	// handle is a word whose bits the runtime gives a meaning, whatever the target: a service's, a slot's key, a log sink.
+	handle
+	vector
+	reference
+	// tagged is a union's tagged word, its case's key added to an address.
+	tagged
+	text
+	// parts is the fields of a record or a tuple, or the parts of a box of the runtime's.
+	parts
+	// cases is the index of a union's case, then the payloads of the case.
+	cases
+	// opaque is a value that a language measure takes one word for, whatever it holds.
+	opaque
+end 'StorageKind'
+
+// HeldPointers is what the addresses among a value's bytes are to its holder: a copy and a drop go into the owned ones alone.
+export enum HeldPointers
+	none
+	lent
+	owned
+
+	function with(other HeldPointers) returns HeldPointers
+		return other if other.ordinal > self.ordinal else self
+	end 'with'
+end 'HeldPointers'
+
+// Room is the bytes that a value takes among others: how many, and what they are aligned to.
+type Room
+	let bytes as Count
+	let alignment as Count
+	let pointers as HeldPointers
+
+	static function make(bytes Count, alignment Count, pointers HeldPointers) returns Room
+		return Room{bytes: bytes, alignment: alignment, pointers: pointers}
+	end 'make'
+
+	// wordOf is the room of a whole word, and of any value that is laid out in words.
+	static function wordOf(bytes Count, pointers HeldPointers) returns Room
+		return Room.make(bytes, alignment: wordBytes, pointers: pointers)
+	end 'wordOf'
+end 'Room'
+
+// StorageLayout is the layout of a value: the bytes it takes, its tail padding among them, and what they are aligned to. The
+// places of its parts are in the slot that it was asked of, for the task that asked (partOffset, payloadOffsetIn).
+export type StorageLayout
+	export let kind as StorageKind
+	// signed is whether a scalar's least value is below 0, so that a read of fewer bytes than a word extends its sign.
+	export let signed as bool
+	export let bytes as Count
+	export let alignment as Count
+	export let pointers as HeldPointers
+	// niche is the spare pattern of the value, which no value of the type has; of a union held as its payload, the one that
+	// stands for its empty case. What a union may use is unionForm's to say.
+	export let niche as Niche
+	let nicheWord as FullRangeInt
+	// indexBytes is the bytes of the case index, the first of a union that keeps one beside its payload, and 0 otherwise.
+	export let indexBytes as Count
+	// view and first are where the places of the parts lie (LayoutView).
+	let view as Count
+	let first as Count
+
+	static function scalar(kind StorageKind, signed bool, bytes Count, spare Spare) returns StorageLayout
+		return StorageLayout{kind: kind, signed: signed, bytes: bytes, alignment: scalarAlignment(bytes), pointers: HeldPointers.none, niche: spare.niche, nicheWord: spare.word, indexBytes: 0, view: 0, first: 0}
+	end 'scalar'
+
+	static function held(kind StorageKind, room Room, niche Niche) returns StorageLayout
+		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, niche: niche, nicheWord: 0, indexBytes: 0, view: 0, first: 0}
+	end 'held'
+
+	static function parted(kind StorageKind, room Room, indexBytes Count, view Count, first Count) returns StorageLayout
+		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, niche: Niche.nicheNone, nicheWord: 0, indexBytes: indexBytes, view: view, first: first}
+	end 'parted'
+
+	// spareWord is the word that a read of the spare pattern gives, extended as any value of the type is.
+	export function spareWord() returns FullRangeInt throws Miss
+		return match niche 'niche'
+			nicheNull or
+			nicheBelow or
+			nicheEnum or
+			nicheBool gives nicheWord
+			nicheNone or
+			nicheString throws Miss.notFound
+		end 'niche'
+	end 'spareWord'
+
+	// payloadStart is where the payload of a union that keeps its case index lies, after the index.
+	export function payloadStart() returns Count
+		return table.alignUp(indexBytes, alignment: alignment)
+	end 'payloadStart'
+
+	function room() returns Room
+		return Room.make(bytes, alignment: alignment, pointers: pointers)
+	end 'room'
+end 'StorageLayout'
+
+// Spare is a spare pattern: its niche, and the word that a read of it gives where it is a scalar's or an address's.
+type Spare
+	let niche as Niche
+	let word as FullRangeInt
+
+	static function make(niche Niche, word FullRangeInt) returns Spare
+		return Spare{niche: niche, word: word}
+	end 'make'
+
+	static function none() returns Spare
+		return Spare.make(Niche.nicheNone, word: 0)
+	end 'none'
+end 'Spare'
+
+export typealias LayoutOffsets = Array with Count
+
+typealias StorageLayoutList = Array with StorageLayout
+
+// LayoutView is what a task has laid out for one target and one purpose, so that no answer for another reaches it: places is,
+// by type, the place among rows of the layout of the type's contents, what a box of it holds and what its value is where it is
+// held in place, and offsets the places of their parts. Those of a record's fields follow one another, and then the end of the
+// last. A union has for each case the place of its first payload's among them, and then, case by case, its payloads', the end
+// of the last and the bytes of the case's box.
+type LayoutView
+	let arch as TargetArch
+	let system as TargetSystem
+	let purpose as LayoutPurpose
+	var places as table.IntMap with Count
+	var rows as StorageLayoutList
+	var offsets as LayoutOffsets
+
+	static function make(target Target, purpose LayoutPurpose) returns LayoutView
+		return LayoutView{arch: target.arch, system: target.system, purpose: purpose, places: table.IntMap.new(), rows: StorageLayoutList.create(0), offsets: LayoutOffsets.create(0)}
+	end 'make'
+
+	// reserve is the first of count places more, which a walk fills in as it finds them, since the walk of a part adds its own.
+	function reserve(mutates self, count Count) returns Count
+		let first = offsets.count()
+		for _ in 0 upto count 'each'
+			offsets.push(0)
+		end 'each'
+		return first
+	end 'reserve'
+
+	function setOffset(mutates self, first Count, at Count, value Count)
+		table.setItemAt(offsets, at: try first + at otherwise panic("ast: a layout of more parts than memory"), value: value)
+	end 'setOffset'
+
+	function offsetAt(first Count, at Count) returns Count
+		return table.itemAt(offsets, at: try first + at otherwise panic("ast: a layout of more parts than memory"))
+	end 'offsetAt'
+end 'LayoutView'
+
+typealias LayoutViews = Array with LayoutView
+
+// PartReach is how far the parts laid out so far reach, each at the next multiple of its alignment.
+type PartReach
+	var filled as Count
+	var alignment as Count
+	var pointers as HeldPointers
+
+	static function from(start Count) returns PartReach
+		return PartReach{filled: start, alignment: scalarAlignment(start), pointers: HeldPointers.none}
+	end 'from'
+
+	// place adds a part of the room taken and gives where it lies.
+	function place(mutates self, taken Room) returns Count
+		let at = table.alignUp(filled, alignment: taken.alignment)
+		filled = try at + taken.bytes otherwise panic("ast: a layout past memory")
+		if taken.alignment > alignment then alignment = taken.alignment
+		pointers = pointers.with(taken.pointers)
+		return at
+	end 'place'
+
+	// room is the parts together, padded to their alignment, so that one value after another keeps it. No parts take a word.
+	function room() returns Room
+		if filled == 0 then return Room.wordOf(wordBytes, pointers: HeldPointers.none)
+		return Room.make(table.alignUp(filled, alignment: alignment), alignment: alignment, pointers: pointers)
+	end 'room'
+end 'PartReach'
+
+// scalarAlignment is what a scalar of bytes is aligned to: its size, up to a word.
+function scalarAlignment(bytes Count) returns Count
+	if bytes == 0 then return 1
+	return bytes if bytes < wordBytes else wordBytes
+end 'scalarAlignment'
+
+// partOffset is where the field at index lies in layout, a record's or a tuple's contents, and past the last field where the
+// fields end, before any padding. The slot is the one that layout was asked of.
+export function partOffset(tt TypeSlot, layout StorageLayout, index Count) returns Count
+	return tt.layoutView(layout.view).offsetAt(layout.first, at: index)
+end 'partOffset'
+
+// payloadOffsetIn is where the payload at index of the case caseIndex lies in layout, a union's contents, and past the last
+// payload where the payloads end, before any padding.
+export function payloadOffsetIn(tt TypeSlot, layout StorageLayout, caseIndex Count, index Count) returns Count
+	let view = tt.layoutView(layout.view)
+	let payloads = view.offsetAt(layout.first, at: caseIndex)
+	return view.offsetAt(payloads, at: index)
+end 'payloadOffsetIn'
+
+// caseBytesIn is the bytes of a box of the case caseIndex alone, of payloads payloads, in layout, a union's contents.
+export function caseBytesIn(tt TypeSlot, layout StorageLayout, caseIndex Count, payloads Count) returns Count
+	return payloadOffsetIn(tt, layout: layout, caseIndex: caseIndex, index: table.successor(payloads))
+end 'caseBytesIn'
+
+// storageLayout is the layout, for purpose on target, of a value of the type t where its holder keeps it as holding. The type is
+// concrete: an instance's arguments are bound. inPlace asks for the contents of t, which its box holds too; they are walked once
+// for a type, a target and a purpose while a task holds the slot. Any other way is one word, a String or a byte, laid out as it is asked.
+export function storageLayout(mutates tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns StorageLayout
+	if holding == HoldingKind.inPlace then return contentsLayout(tt, reads: reads, t: t, target: target, purpose: purpose)
+	return match purpose 'purpose'
+		language or
+		proposedLanguage gives measuredLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
+		current or
+		proposed gives heldLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
+	end 'purpose'
+end 'storageLayout'
+
+// storageStride is the bytes from one value to the next in a run of them, as an array's buffer holds its elements. It lays out no
+// more than that takes: of the current layout, nothing but the contents of a value held in place.
+export function storageStride(mutates tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns Count
+	let room = heldRoom(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
+	return table.alignUp(room.bytes, alignment: room.alignment)
+end 'storageStride'
+
+// measuredKind is the way that a language measure takes a value of the type t: a record or a tuple by its fields, however it
+// is held.
+function measuredKind(tt TypeSlot, reads TypeTable, t TypeID) returns HoldingKind
+	return HoldingKind.inPlace if typeKind(tt, reads: reads, t: t) == TypeKind.record else formKind(tt, reads: reads, t: t)
+end 'measuredKind'
+
+// measuredLayout is storageLayout for a language measure of a value that is not taken by its parts.
+function measuredLayout(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns StorageLayout
+	return match holding 'holding'
+		word or
+		packed gives measuredScalar(tt, reads: reads, t: t, target: target, purpose: purpose)
+		text or
+		tagged gives opaqueWord()
+		box or
+		address gives StorageLayout.held(StorageKind.reference, room: Room.wordOf(wordBytes, pointers: heldPointers(holding)), niche: Niche.nicheNone)
+		inPlace gives panic("ast: the measure of a value's parts asked as one of its place")
+	end 'holding'
+end 'measuredLayout'
+
+function opaqueWord() returns StorageLayout
+	return StorageLayout.held(StorageKind.opaque, room: Room.wordOf(wordBytes, pointers: HeldPointers.none), niche: Niche.nicheNone)
+end 'opaqueWord'
+
+function measuredScalar(tt TypeSlot, reads TypeTable, t TypeID, target Target, purpose LayoutPurpose) returns StorageLayout
+	if typeKind(tt, reads: reads, t: t) == TypeKind.unionTy then return opaqueWord()
+	if purpose == LayoutPurpose.proposedLanguage then return narrowScalar(tt, reads: reads, t: t, target: target)
+	return scalarIn(byteSize(tt, reads: reads, t: t), tt: tt, reads: reads, t: t, target: target, spare: Spare.none())
+end 'measuredScalar'
+
+// heldPointers is what the word that a value is held as is to its holder.
+function heldPointers(holding HoldingKind) returns HeldPointers
+	return match holding 'holding'
+		word or
+		packed gives HeldPointers.none
+		address gives HeldPointers.lent
+		box or
+		text or
+		tagged gives HeldPointers.owned
+		inPlace gives panic("ast: the addresses of a value held in place are its parts'")
+	end 'holding'
+end 'heldPointers'
+
+// currentRoom is the room of a value held as holding in the emitted code, which the way alone decides.
+function currentRoom(holding HoldingKind) returns Room
+	return match holding 'holding'
+		packed gives Room.make(packedElementBytes, alignment: packedElementBytes, pointers: heldPointers(holding))
+		text gives Room.wordOf(stringValueBytes, pointers: heldPointers(holding))
+		word or
+		box or
+		address or
+		tagged gives Room.wordOf(wordBytes, pointers: heldPointers(holding))
+		inPlace gives panic("ast: the room of a value held in place is its contents'")
+	end 'holding'
+end 'currentRoom'
+
+// heldLayout is storageLayout for a way of keeping a value that is not in place, in the current or the proposed layout.
+function heldLayout(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns StorageLayout
+	let isCurrent = purpose == LayoutPurpose.current
+	return match holding 'holding'
+		word or
+		packed gives currentScalar(tt, reads: reads, t: t, bytes: currentRoom(holding).bytes, target: target) if isCurrent else proposedWord(tt, reads: reads, t: t, target: target)
+		text gives StorageLayout.held(StorageKind.text, room: currentRoom(holding), niche: Niche.nicheString)
+		box or
+		address gives StorageLayout.held(StorageKind.reference, room: wordRoom(holding, target: target, purpose: purpose), niche: Niche.nicheNull)
+		tagged gives StorageLayout.held(StorageKind.tagged, room: wordRoom(holding, target: target, purpose: purpose), niche: Niche.nicheNull)
+		inPlace gives panic("ast: the contents of a value asked as its word")
+	end 'holding'
+end 'heldLayout'
+
+// wordRoom is the room of a word that holds an address.
+function wordRoom(holding HoldingKind, target Target, purpose LayoutPurpose) returns Room
+	if purpose == LayoutPurpose.current then return currentRoom(holding)
+	let bytes = target.pointerBytes()
+	return Room.make(bytes, alignment: bytes, pointers: heldPointers(holding))
+end 'wordRoom'
+
+// currentScalar is a scalar in bytes of the emitted code, a word or an element's byte. The byte's patterns stand for nothing.
+function currentScalar(tt TypeSlot, reads TypeTable, t TypeID, bytes Count, target Target) returns StorageLayout
+	let ty = carriedOr(tt, reads: reads, t: t)
+	let spare = wholeSpare(tt, reads: reads, t: ty) if bytes == wordBytes else Spare.none()
+	return scalarIn(bytes, tt: tt, reads: reads, t: ty, target: target, spare: spare)
+end 'currentScalar'
+
+// scalarIn is a scalar of the type t in bytes, whatever the least that hold it.
+function scalarIn(bytes Count, tt TypeSlot, reads TypeTable, t TypeID, target Target, spare Spare) returns StorageLayout
+	let kind = scalarKind(tt, reads: reads, t: t)
+	let signed = kind == StorageKind.real or (kind == StorageKind.integer and typeEntry(tt, reads: reads, t: t).boundsOn(target.system).lo.isNeg())
+	return StorageLayout.scalar(kind, signed: signed, bytes: bytes, spare: spare)
+end 'scalarIn'
+
+// wholeSpare is the spare pattern of a scalar held in a word (scalarNiche).
+function wholeSpare(tt TypeSlot, reads TypeTable, t TypeID) returns Spare
+	let niche = scalarNiche(tt, reads: reads, t: t)
+	return match niche 'niche'
+		nicheBelow gives Spare.make(niche, word: typeEntry(tt, reads: reads, t: t).minVal.sub(I128.one()).toSigned())
+		nicheEnum gives ordinalSpare(typeEntry(tt, reads: reads, t: t).cases.count())
+		nicheBool gives Spare.make(niche, word: boolSpareWord)
+		nicheNone gives Spare.none()
+		nicheNull or
+		nicheString gives panic("ast: the niche of a scalar is never an address's or a String's")
+	end 'niche'
+end 'wholeSpare'
+
+function ordinalSpare(cases Count) returns Spare
+	return Spare.make(Niche.nicheEnum, word: try cases as FullRangeInt otherwise panic("ast: more cases than a word counts"))
+end 'ordinalSpare'
+
+// boolSpareWord is the word past false and true.
+let boolSpareWord = 2 as FullRangeInt
+
+// carriedOr is the type of the payload that the union t is held as, a scalar with a niche (UnionForm.unionNiche), and t for any
+// other type.
+function carriedOr(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
+	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy or unionForm(tt, reads: reads, t: t) != UnionForm.unionNiche then return t
+	return carriedPayload(tt, reads: reads, t: t)
+end 'carriedOr'
+
+// proposedWord is a value held as a word of nothing to drop in the proposed layout. A union held as its payload is the payload
+// where the payload's bytes have a spare pattern, and otherwise the index of its case and then the payload.
+function proposedWord(tt TypeSlot, reads TypeTable, t TypeID, target Target) returns StorageLayout
+	let ty = carriedOr(tt, reads: reads, t: t)
+	let narrow = narrowScalar(tt, reads: reads, t: ty, target: target)
+	if ty == t or narrow.niche != Niche.nicheNone then return narrow
+	let index = ordinalStorage(nicheCases)
+	var reach = PartReach.from(index.bytes)
+	_ = reach.place(narrow.room())
+	return StorageLayout.parted(StorageKind.cases, room: reach.room(), indexBytes: index.bytes, view: 0, first: 0)
+end 'proposedWord'
+
+// narrowScalar is a scalar of the type t, or a union that is its case index alone, in the least bytes that hold its values.
+function narrowScalar(tt TypeSlot, reads TypeTable, t TypeID, target Target) returns StorageLayout
+	let kind = scalarKind(tt, reads: reads, t: t)
+	return match kind 'kind'
+		boolean gives StorageLayout.scalar(kind, signed: false, bytes: 1, spare: Spare.make(Niche.nicheBool, word: boolSpareWord))
+		integer or
+		pattern gives boundedStorage(kind, bounds: typeEntry(tt, reads: reads, t: t).boundsOn(target.system))
+		ordinal gives ordinalStorage(typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).cases.count())
+		real gives StorageLayout.scalar(kind, signed: true, bytes: wordBytes, spare: Spare.none())
+		handle gives StorageLayout.scalar(kind, signed: false, bytes: wordBytes, spare: Spare.none())
+		vector gives StorageLayout.scalar(kind, signed: false, bytes: byteSize(tt, reads: reads, t: t), spare: Spare.none())
+		reference or
+		tagged or
+		text or
+		parts or
+		cases or
+		opaque gives panic("ast: a scalar of {typeName(tt, reads: reads, t: t)} is laid out as {kind.name}")
+	end 'kind'
+end 'narrowScalar'
+
+// scalarKind is what a scalar of the type t is, or a union that is its case index alone.
+function scalarKind(tt TypeSlot, reads TypeTable, t TypeID) returns StorageKind
+	return match typeKind(tt, reads: reads, t: t) 'kind'
+		primBool gives StorageKind.boolean
+		intRange or
+		constInt gives StorageKind.integer if typeEntry(tt, reads: reads, t: t).bitsWidth == 0 else StorageKind.pattern
+		enumTy or
+		unionTy gives StorageKind.ordinal
+		floatRange or
+		constFloat gives StorageKind.real
+		builtinSlotKey or
+		builtinLogSink or
+		builtinService or
+		builtinOwner gives StorageKind.handle
+		builtinVector128 or
+		builtinVector256 gives StorageKind.vector
+		invalid or
+		primVoid or
+		primNever or
+		primString or
+		primCharacter or
+		primCString or
+		record or
+		builtinArray or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		funcTy or
+		typeParam or
+		interfaceTy gives panic("ast: {typeName(tt, reads: reads, t: t)} is no scalar with a layout of its own")
+	end 'kind'
+end 'scalarKind'
+
+// boundedStorage is a whole number between bounds in the first of 1, 2, 4 and 8 bytes that holds both, unsigned where none is
+// below 0.
+function boundedStorage(kind StorageKind, bounds IntBounds) returns StorageLayout
+	let signed = bounds.lo.isNeg()
+	var bytes = 1 as Count
+	while bytes < wordBytes and not storageHolds(bytes, signed: signed, bounds: bounds) 'wider'
+		bytes = bytes * 2
+	end 'wider'
+	if not storageHolds(bytes, signed: signed, bounds: bounds) then panic("ast: no word holds both {bounds.lo.toString()} and {bounds.hi.toString()}")
+	return StorageLayout.scalar(kind, signed: signed, bytes: bytes, spare: spareBelow(bounds, stored: storageBounds(bytes, signed: signed), bytes: bytes))
+end 'boundedStorage'
+
+function storageHolds(bytes Count, signed bool, bounds IntBounds) returns bool
+	let stored = storageBounds(bytes, signed: signed)
+	return bounds.lo.ge(stored.lo) and bounds.hi.le(stored.hi)
+end 'storageHolds'
+
+// storageBounds are the least and the greatest whole number that bytes hold.
+function storageBounds(bytes Count, signed bool) returns IntBounds
+	let unusedBits = try (wordBytes - bytes) * bitsPerByte otherwise panic("ast: a scalar wider than a word")
+	if not signed then return IntBounds.make(I128.zero(), hi: I128.fromCount(u64MaxCount shr unusedBits))
+	let greatest = I128.fromCount(i64MaxCount shr unusedBits)
+	return IntBounds.make(greatest.neg().sub(I128.one()), hi: greatest)
+end 'storageBounds'
+
+let bitsPerByte = 8 as Count
+
+// spareBelow is the pattern below the least of bounds, where the storage stored of bytes bytes has one more than they take: of
+// a least value that is the storage's own, its greatest, which the pattern below wraps to. At a word's width an immediate of a
+// compare has to reach it, as it reaches any narrower one.
+function spareBelow(bounds IntBounds, stored IntBounds, bytes Count) returns Spare
+	if bounds.same(stored) then return Spare.none()
+	let least = bounds.lo.eq(stored.lo)
+	let value = stored.hi.clone() if least else bounds.lo.sub(I128.one())
+	let word = value.toSigned() if value.fitsI64() else u64BitsToSigned(value.lo)
+	if bytes == wordBytes and (word < leastImmediate or word > greatestImmediate) then return Spare.none()
+	return Spare.make(Niche.nicheBelow, word: word)
+end 'spareBelow'
+
+// ordinalStorage is the place of a case among cases, with the place past the last for its spare pattern where the bytes hold it.
+function ordinalStorage(cases Count) returns StorageLayout
+	let last = table.predecessor(cases) if cases > 0 else 0
+	let stored = boundedStorage(StorageKind.ordinal, bounds: IntBounds.make(I128.zero(), hi: I128.fromCount(last)))
+	let spare = ordinalSpare(cases) if storageHolds(stored.bytes, signed: false, bounds: IntBounds.make(I128.zero(), hi: I128.fromCount(cases))) else Spare.none()
+	return StorageLayout.scalar(StorageKind.ordinal, signed: false, bytes: stored.bytes, spare: spare)
+end 'ordinalStorage'
+
+// viewOf is the place of the view of target and purpose among the slot's, a new one where the task has asked for neither yet.
+function viewOf(mutates tt TypeSlot, target Target, purpose LayoutPurpose) returns Count
+	tt.requireScratch("layouts")
+	for (i, view) in tt.layouts.enumerated() 'views'
+		if view.purpose == purpose and view.arch == target.arch and view.system == target.system then return i as Count
+	end 'views'
+	let made = tt.layouts.count()
+	tt.layouts.push(LayoutView.make(target, purpose: purpose))
+	return made
+end 'viewOf'
+
+// contentsLayout is the layout of the contents of a value of the type t, which the slot keeps.
+function contentsLayout(mutates tt TypeSlot, reads TypeTable, t TypeID, target Target, purpose LayoutPurpose) returns StorageLayout
+	let view = viewOf(tt, target: target, purpose: purpose)
+	let key = t as Count
+	var slot as Count
+	if tt.layoutView(view).places.find(key, slot: slot) 'known'
+		return table.itemAt(tt.layoutView(view).rows, at: tt.layoutView(view).places.valueAt(slot)).clone()
+	end 'known'
+	let made = contentsWalk(tt, reads: reads, t: t, target: target, purpose: purpose, view: view)
+	let row = tt.layoutView(view).rows.count()
+	tt.layoutView(view).rows.push(made.clone())
+	tt.layoutView(view).places.insert(key, value: row)
+	return made
+end 'contentsLayout'
+
+function contentsWalk(mutates tt TypeSlot, reads TypeTable, t TypeID, target Target, purpose LayoutPurpose, view Count) returns StorageLayout
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.record then return recordLayout(tt, reads: reads, owner: t, target: target, purpose: purpose, view: view)
+	return match purpose 'purpose'
+		language or
+		proposedLanguage gives opaqueWord()
+		current or
+		proposed gives boxContents(tt, reads: reads, t: t, kind: kind, target: target, purpose: purpose, view: view)
+	end 'purpose'
+end 'contentsWalk'
+
+// boxContents is the contents of a value of the type t that is no record. The parts of a box of the runtime's lie where the
+// ABI table says, on every target: an address there has a word's room, whatever the target's takes of it.
+function boxContents(mutates tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, target Target, purpose LayoutPurpose, view Count) returns StorageLayout
+	return match kind 'kind'
+		unionTy gives casesLayout(tt, reads: reads, owner: t, target: target, purpose: purpose, view: view)
+		builtinView gives fixedParts(tt, view: view, offsets: LayoutOffsets from [0, wordBytes, 2 * wordBytes], bytes: 3 * wordBytes, pointers: HeldPointers.lent)
+		builtinArray gives fixedParts(tt, view: view, offsets: LayoutOffsets from [arrayLengthOffset, arrayCapacityOffset, arrayDataOffset], bytes: arrayHeaderBytes, pointers: HeldPointers.owned)
+		interfaceTy gives fixedParts(tt, view: view, offsets: LayoutOffsets from [0, ifaceValueOffset], bytes: ifaceBoxBytes, pointers: HeldPointers.owned)
+		builtinFrozen gives fixedParts(tt, view: view, offsets: LayoutOffsets from [0, frozenValueOffset], bytes: frozenBoxBytes, pointers: HeldPointers.owned)
+		invalid or
+		record or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		intRange or
+		constInt or
+		floatRange or
+		constFloat or
+		enumTy or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinCursor or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner or
+		funcTy or
+		typeParam gives panic("ast: {typeName(tt, reads: reads, t: t)} has no contents that its type lays out")
+	end 'kind'
+end 'boxContents'
+
+function fixedParts(mutates tt TypeSlot, view Count, offsets LayoutOffsets, bytes Count, pointers HeldPointers) returns StorageLayout
+	let first = tt.layoutView(view).reserve(table.successor(offsets.count()))
+	for (i, offset) in offsets.enumerated() 'parts'
+		tt.layoutView(view).setOffset(first, at: i as Count, value: offset)
+	end 'parts'
+	tt.layoutView(view).setOffset(first, at: offsets.count(), value: bytes)
+	return StorageLayout.parted(StorageKind.parts, room: Room.wordOf(bytes, pointers: pointers), indexBytes: 0, view: view, first: first)
+end 'fixedParts'
+
+// recordLayout is the contents of the record or the tuple owner: its foreignWords, and then its fields in their order.
+function recordLayout(mutates tt TypeSlot, reads TypeTable, owner TypeID, target Target, purpose LayoutPurpose, view Count) returns StorageLayout
+	let count = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).fields.count()
+	let first = tt.layoutView(view).reserve(table.successor(count))
+	var reach = PartReach.from(leadingBytes(tt, reads: reads, owner: owner, purpose: purpose))
+	for i in 0 upto count 'fields'
+		let taken = fieldRoom(tt, reads: reads, owner: owner, index: i, target: target, purpose: purpose)
+		let at = reach.place(taken)
+		tt.layoutView(view).setOffset(first, at: i, value: at)
+	end 'fields'
+	tt.layoutView(view).setOffset(first, at: count, value: reach.filled)
+	return StorageLayout.parted(StorageKind.parts, room: reach.room(), indexBytes: 0, view: view, first: first)
+end 'recordLayout'
+
+// leadingBytes is the bytes of a record before its first field, which no measure of the language counts.
+function leadingBytes(tt TypeSlot, reads TypeTable, owner TypeID, purpose LayoutPurpose) returns Count
+	return match purpose 'purpose'
+		language or
+		proposedLanguage gives 0
+		current or
+		proposed gives try foreignWords(tt, reads: reads, owner: owner) * wordBytes otherwise panic("ast: a layout past memory")
+	end 'purpose'
+end 'leadingBytes'
+
+// fieldRoom is the room of the field at index of the record owner.
+function fieldRoom(mutates tt TypeSlot, reads TypeTable, owner TypeID, index Count, target Target, purpose LayoutPurpose) returns Room
+	return match purpose 'purpose'
+		language gives Room.wordOf(wordBytes, pointers: HeldPointers.none)
+		proposedLanguage gives measuredField(tt, reads: reads, owner: owner, index: index, target: target)
+		current or
+		proposed gives physicalField(tt, reads: reads, owner: owner, index: index, target: target, purpose: purpose)
+	end 'purpose'
+end 'fieldRoom'
+
+function physicalField(mutates tt TypeSlot, reads TypeTable, owner TypeID, index Count, target Target, purpose LayoutPurpose) returns Room
+	let field = fieldTypeIn(tt, reads: reads, owner: owner, index: index)
+	return heldRoom(tt, reads: reads, t: field, holding: fieldKind(tt, reads: reads, t: field, owner: owner, index: index), target: target, purpose: purpose)
+end 'physicalField'
+
+// measuredField is the room of a field in the narrow measure: a record's own fields, whatever the box it is held in, but for a
+// record that leads back to its owner through fields alone, whose fields would never end.
+function measuredField(mutates tt TypeSlot, reads TypeTable, owner TypeID, index Count, target Target) returns Room
+	let field = fieldType(tt, reads: reads, owner: owner, index: index)
+	var holding = measuredKind(tt, reads: reads, t: field)
+	if holding == HoldingKind.inPlace 'record'
+		var cycles = TypeCycles.new(PartWalk.measuring)
+		if cycles.leadsBack(tt, reads: reads, holder: owner, part: field) then holding = HoldingKind.box
+	end 'record'
+	return storageLayout(tt, reads: reads, t: field, holding: holding, target: target, purpose: LayoutPurpose.proposedLanguage).room()
+end 'measuredField'
+
+// heldRoom is the room of a value of the type t held as holding among the parts of a box, in the current or the proposed
+// layout. The current one of a value that is not held in place needs no layout of it.
+function heldRoom(mutates tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns Room
+	if purpose == LayoutPurpose.current and holding != HoldingKind.inPlace then return currentRoom(holding)
+	return storageLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose).room()
+end 'heldRoom'
+
+// casesLayout is the contents of the box of the union owner: the index of its case, a word, and then the payloads of the case in
+// their order, whose alignment is never above the index's own, so that every case's start where the index ends.
+function casesLayout(mutates tt TypeSlot, reads TypeTable, owner TypeID, target Target, purpose LayoutPurpose, view Count) returns StorageLayout
+	let origin = originOf(tt, reads: reads, t: owner)
+	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
+	let first = tt.layoutView(view).reserve(cases)
+	var most = 0 as Count
+	var pointers = HeldPointers.none
+	for c in 0 upto cases 'cases'
+		let count = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
+		let start = tt.layoutView(view).reserve(count + 2)
+		tt.layoutView(view).setOffset(first, at: c, value: start)
+		var reach = PartReach.from(caseIndexBytes)
+		for i in 0 upto count 'payloads'
+			let declared = typeEntry(tt, reads: reads, t: origin).caseAt(c).payloadAt(i).ty
+			let payload = boundType(tt, reads: reads, owner: owner, declared: declared)
+			let holding = memberKind(tt, reads: reads, t: payload, owner: owner, declared: declared)
+			let taken = heldRoom(tt, reads: reads, t: payload, holding: holding, target: target, purpose: purpose)
+			let at = reach.place(taken)
+			tt.layoutView(view).setOffset(start, at: i, value: at)
+		end 'payloads'
+		let bytes = caseBytes(reach, purpose: purpose)
+		tt.layoutView(view).setOffset(start, at: count, value: reach.filled)
+		tt.layoutView(view).setOffset(start, at: table.successor(count), value: bytes)
+		if bytes > most then most = bytes
+		pointers = pointers.with(reach.pointers)
+	end 'cases'
+	return StorageLayout.parted(StorageKind.cases, room: Room.wordOf(most, pointers: pointers), indexBytes: caseIndexBytes, view: view, first: first)
+end 'casesLayout'
+
+let caseIndexBytes = wordBytes
+
+// caseBytes is the bytes of a box of one case. The emitted code gives a case without a payload the room of one word (boxWords).
+function caseBytes(reach PartReach, purpose LayoutPurpose) returns Count
+	if purpose == LayoutPurpose.current and reach.filled == caseIndexBytes then return 2 * wordBytes
+	return reach.room().bytes
+end 'caseBytes'
+
+// CaptureLayout is where the box of a closure holds what it captured, in the order of its body's captures, and its bytes.
+export type CaptureLayout
+	export var offsets as LayoutOffsets
+	export var bytes as Count
+
+	static function make(consumes offsets LayoutOffsets, bytes Count) returns CaptureLayout
+		return CaptureLayout{offsets: offsets, bytes: bytes}
+	end 'make'
+end 'CaptureLayout'
+
+// HeldPart is a value of the type ty that a holder keeps as holding.
+export type HeldPart
+	export let ty as TypeID
+	export let holding as HoldingKind
+
+	export static function make(ty TypeID, holding HoldingKind) returns HeldPart
+		return HeldPart{ty: ty, holding: holding}
+	end 'make'
+end 'HeldPart'
+
+export typealias HeldPartList = Array with HeldPart
+
+// captureLayout is the box of a closure of captures, for the current or the proposed layout: closureCaptureBytes to each in the
+// current one, and in the proposed one each in its own room after the box's count and its two references to code.
+export function captureLayout(mutates tt TypeSlot, reads TypeTable, captures HeldPartList, target Target, purpose LayoutPurpose) returns CaptureLayout
+	var offsets = LayoutOffsets.create(0)
+	if purpose == LayoutPurpose.current 'slots'
+		var past = closureCapturesOffset
+		for _ in captures 'each'
+			offsets.push(past)
+			past = try past + closureCaptureBytes otherwise panic("ast: a layout past memory")
+		end 'each'
+		return CaptureLayout.make(offsets, bytes: past)
+	end 'slots'
+	if purpose != LayoutPurpose.proposed then panic("ast: a closure is a word of the language, whatever it captured")
+	var reach = PartReach.from(wordBytes)
+	let code = Room.make(target.pointerBytes(), alignment: target.pointerBytes(), pointers: HeldPointers.none)
+	_ = reach.place(code)
+	_ = reach.place(code)
+	for capture in captures 'captures'
+		let taken = heldRoom(tt, reads: reads, t: capture.ty, holding: capture.holding, target: target, purpose: purpose)
+		offsets.push(reach.place(taken))
+	end 'captures'
+	return CaptureLayout.make(offsets, bytes: reach.room().bytes)
+end 'captureLayout'

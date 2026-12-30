@@ -1,0 +1,223 @@
+// The current layout of ast.storageLayout and the layout table (layouts.maxon) are two readings of what the emitted code keeps,
+// and these tests hold them to one answer until every caller of the table asks the owner.
+
+function currentLayout(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns ast.StorageLayout
+	return ast.storageLayout(ms.types, reads: p.types, t: t, holding: holding, target: ast.Target.host(), purpose: ast.LayoutPurpose.current)
+end 'currentLayout'
+
+function expectSame(owner Count, table Count, label String)
+	if owner != table then panic("{label}: the owner says {owner}, the table {table}")
+end 'expectSame'
+
+function drops(layout ast.StorageLayout) returns bool
+	return layout.pointers == ast.HeldPointers.owned
+end 'drops'
+
+// expectWay holds the bytes of a value of the type t that holder keeps to the owner.
+function expectWay(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, holder ast.Holder, name String)
+	let held = holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: holder)
+	let kind = ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: holder)
+	expectSame(currentLayout(ms, p: p, t: t, holding: kind).bytes, table: holdingBytes(held), label: "the bytes of {name} held as {kind.name}")
+	let stride = ast.storageStride(ms.types, reads: p.types, t: t, holding: kind, target: ast.Target.host(), purpose: ast.LayoutPurpose.current)
+	expectSame(stride, table: holdingBytes(held), label: "the stride of {name} held as {kind.name}")
+end 'expectWay'
+
+// expectHeld holds what is asked of a value of the type t, in each holder but a field, to the owner.
+function expectHeld(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
+	for holder in [ast.Holder.inVariable, ast.Holder.inElement, ast.Holder.inPayload, ast.Holder.inCapture] 'holders'
+		expectWay(ms, p: p, t: t, holder: holder, name: name)
+	end 'holders'
+	let form = currentLayout(ms, p: p, t: t, holding: ast.formKind(ms.types, reads: p.types, t: t))
+	expectSame(form.bytes, table: wordOffset(valueWords(ms.types, reads: p.types, t: t)), label: "the words of {name}")
+	if drops(form) != holderDrops(ms.types, reads: p.types, t: t) then panic("{name}: the owner and the table differ on whether a holder drops it")
+	let element = currentLayout(ms, p: p, t: t, holding: ast.elementKind(ms.types, reads: p.types, b: p.builtins, t: t))
+	expectSame(0 as Count if drops(element) else element.bytes, table: plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: t), label: "the bytes that copy an element {name}")
+	let isBoxed = element.kind == ast.StorageKind.reference
+	if isBoxed != elementIsBoxed(ms.types, reads: p.types, b: p.builtins, t: t) then panic("{name}: the owner and the table differ on whether an array boxes it")
+	let array = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: t)
+	let stride = bufferStride(p, ms: ms, box: ArrayBox.make(diag.Site.make(p.rootModule, offset: 0), ty: array))
+	expectSame(element.bytes, table: try stride as Count otherwise panic("a stride below 0"), label: "the stride of an array of {name}")
+end 'expectHeld'
+
+// expectSpare holds the word that stands for the empty case of a union held as its payload, where it is one word.
+function expectSpare(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
+	if not ast.heldAsPayload(ms.types, reads: p.types, t: t) or ast.heldAsString(ms.types, reads: p.types, t: t) then return
+	let layout = currentLayout(ms, p: p, t: t, holding: ast.formKind(ms.types, reads: p.types, t: t))
+	let word = try layout.spareWord() otherwise panic("{name}: a union held as its payload with no spare pattern")
+	let marker = emptyMarker(ms.types, reads: p.types, t: t)
+	if word as Word != marker then panic("{name}: the owner's spare pattern is {word}, the table's {marker}")
+end 'expectSpare'
+
+function expectFields(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
+	let layout = currentLayout(ms, p: p, t: t, holding: ast.HoldingKind.inPlace)
+	let count = fieldsOf(ms.types, reads: p.types, owner: t)
+	for i in 0 to count 'fields'
+		expectSame(ast.partOffset(ms.types, layout: layout, index: i), table: recordFieldOffset(ms.types, reads: p.types, owner: t, index: i), label: "field {i} of {name}")
+	end 'fields'
+	expectSame(layout.bytes, table: recordBoxBytes(ms.types, reads: p.types, owner: t), label: "the box of {name}")
+	for i in 0 upto count 'ways'
+		let field = ast.fieldType(ms.types, reads: p.types, owner: t, index: i)
+		expectWay(ms, p: p, t: field, holder: ast.Holder.inField(t, index: i), name: "field {i} of {name}")
+	end 'ways'
+	var offsets = ast.PartPlaces.create(0)
+	var types = ast.TypeIDList.create(0)
+	if recordDrops(ms.types, reads: p.types, b: p.builtins, t: t, offsets: offsets, types: types) 'drops'
+		if (offsets.count() > 0) != drops(layout) then panic("{name}: the owner and the table differ on whether its box holds what it drops")
+	end 'drops'
+end 'expectFields'
+
+function expectPayloads(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
+	let layout = currentLayout(ms, p: p, t: t, holding: ast.HoldingKind.inPlace)
+	var largest = 0 as Count
+	for c in 0 upto casesOf(ms.types, reads: p.types, owner: t) 'cases'
+		let payloads = payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: c)
+		for i in 0 to payloads 'payloads'
+			expectSame(ast.payloadOffsetIn(ms.types, layout: layout, caseIndex: c, index: i), table: payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: c, index: i), label: "payload {i} of case {c} of {name}")
+		end 'payloads'
+		let bytes = caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: c)
+		expectSame(ast.caseBytesIn(ms.types, layout: layout, caseIndex: c, payloads: payloads), table: bytes, label: "the box of case {c} of {name}")
+		if bytes > largest then largest = bytes
+	end 'cases'
+	expectSame(layout.bytes, table: largest, label: "the largest box of {name}")
+end 'expectPayloads'
+
+// expectAgreed holds everything that the table says of t to the owner.
+function expectAgreed(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID)
+	let name = ast.typeName(ms.types, reads: p.types, t: t)
+	expectHeld(ms, p: p, t: t, name: name)
+	expectSpare(ms, p: p, t: t, name: name)
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.record then expectFields(ms, p: p, t: t, name: name)
+	if kind == ast.TypeKind.unionTy then expectPayloads(ms, p: p, t: t, name: name)
+end 'expectAgreed'
+
+function rangeOf(mutates ms ast.ModuleState, p ast.Project, low FullRangeInt, high FullRangeInt) returns ast.TypeID
+	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(ast.I128.fromInt(low), hi: ast.I128.fromInt(high)), inferred: false)
+end 'rangeOf'
+
+// unionHolding is a union with a case for each of payloads, noType for one that carries nothing.
+function unionHolding(mutates ms ast.ModuleState, consumes name String, payloads ast.TypeIDList) returns ast.TypeID
+	let t = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.unionTy, name: name))
+	for (i, payload) in payloads.enumerated() 'cases'
+		var fields = ast.CaseFieldList.create(0)
+		if payload != ast.noType then fields.push(ast.CaseFieldInfo.make("v", ty: payload))
+		ms.types.openEntry(t).addPlacedCase("c{i}", payload: fields)
+	end 'cases'
+	return t
+end 'unionHolding'
+
+// representatives is a type of each way that a value is held.
+function representatives(mutates ms ast.ModuleState, p ast.Project) returns ast.TypeIDList
+	let count = p.builtins.countTy
+	let byte = rangeOf(ms, p: p, low: 0, high: 255)
+	let signed = rangeOf(ms, p: p, low: -7, high: 7)
+	let text = p.builtins.stringTy
+	let none = ast.noType
+	let array = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: count)
+	let view = ast.instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayViewOrigin, args: ast.oneType(count))
+	let words = recordHolding(ms, name: "Words", held: ast.TypeIDList from [byte, p.builtins.boolTy, count])
+	let owning = recordHolding(ms, name: "Owning", held: ast.TypeIDList from [array, words, text, byte])
+	let suit = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.enumTy, name: "Suit"))
+	for c in 0 upto 4 'suits'
+		ms.types.openEntry(suit).addPlacedCase("s{c}", payload: ast.CaseFieldList.create(0))
+	end 'suits'
+	var types = ast.TypeIDList from [p.builtins.boolTy, byte, count, text, array, view, words, owning, suit, signed]
+	types.push(rangeOf(ms, p: p, low: 1, high: 254))
+	types.push(p.builtins.word16Ty)
+	types.push(p.builtins.fullRangeIntTy)
+	types.push(p.builtins.fullRangeFloatTy)
+	types.push(p.builtins.exitCodeTy)
+	types.push(p.builtins.characterTy)
+	types.push(p.builtins.stringCursorTy)
+	types.push(ast.instantiateType(ms.types, reads: p.types, origin: p.builtins.frozenOrigin, args: ast.oneType(array)))
+	types.push(recordHolding(ms, name: "Empty", held: ast.TypeIDList.create(0)))
+	types.push(recordHolding(ms, name: "Viewing", held: ast.TypeIDList from [byte, view, byte]))
+	types.push(recordHolding(ms, name: "Nesting", held: ast.TypeIDList from [words, byte, words]))
+	types.push(ast.tupleType(ms.types, reads: p.types, elems: ast.TypeIDList from [count, byte, p.builtins.boolTy]))
+	types.push(ast.tupleType(ms.types, reads: p.types, elems: ast.TypeIDList from [words, text, view]))
+	for (i, payload) in [byte, p.builtins.boolTy, suit, signed, p.builtins.word64Ty, words, text].enumerated() 'maybe'
+		types.push(unionHolding(ms, name: "Maybe{i}", payloads: ast.TypeIDList from [payload, none]))
+		types.push(unionHolding(ms, name: "Perhaps{i}", payloads: ast.TypeIDList from [none, payload]))
+	end 'maybe'
+	types.push(unionHolding(ms, name: "Cases", payloads: ast.TypeIDList from [none, none, none]))
+	types.push(unionHolding(ms, name: "Either", payloads: ast.TypeIDList from [array, owning, none]))
+	types.push(unionHolding(ms, name: "Several", payloads: ast.TypeIDList from [text, byte, none, view, words]))
+	return types
+end 'representatives'
+
+test 'the current layout is the one the layout table gives'
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	var ms = ast.lendProject(p)
+	let types = representatives(ms, p: p)
+	for t in types 'types'
+		expectAgreed(ms, p: p, t: t)
+	end 'types'
+	// A generic member is a box or its argument, whichever its declaration names.
+	let crate = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.record, name: "Crate"))
+	let param = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: "T"))
+	ast.addTypeParam(ms.types, owner: crate, param: param)
+	let maybe = unionHolding(ms, name: "MaybeParam", payloads: ast.TypeIDList from [param, ast.noType])
+	ms.types.openEntry(crate).addField("own", ty: param, isVar: true, exported: true)
+	ms.types.openEntry(crate).addField("maybe", ty: maybe, isVar: true, exported: true)
+	ms.types.openEntry(crate).addField("last", ty: p.builtins.countTy, isVar: true, exported: true)
+	for argument in types 'arguments'
+		let instance = ast.instantiateType(ms.types, reads: p.types, origin: crate, args: ast.oneType(argument))
+		expectAgreed(ms, p: p, t: instance)
+	end 'arguments'
+	ast.giveBack(p, ms: ms)
+end 'the current layout is the one the layout table gives'
+
+test 'the current layout of random records and unions is the one the layout table gives'
+	var seed = 1 as Count
+	for at in 0 upto 60 'graphs'
+		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+		var ms = ast.lendProject(p)
+		var pool = representatives(ms, p: p)
+		for i in 0 upto 12 'types'
+			var held = ast.TypeIDList.create(0)
+			for _ in 0 upto 5 'members'
+				seed = (try seed * 1103515245 + 12345 otherwise panic("storage: a draw past a Count")) mod 2147483648
+				let draw = seed / 65536
+				let pick = try draw mod pool.count() otherwise panic("storage: an empty pool")
+				if draw mod 5 > 0 then held.push(try pool.get(pick) otherwise panic("storage: a draw past the pool"))
+			end 'members'
+			let made = recordHolding(ms, name: "Record{at}x{i}", held: held) if i mod 2 == 0 else unionHolding(ms, name: "Union{at}x{i}", payloads: held)
+			expectAgreed(ms, p: p, t: made)
+			pool.push(made)
+		end 'types'
+		ast.giveBack(p, ms: ms)
+	end 'graphs'
+end 'the current layout of random records and unions is the one the layout table gives'
+
+typealias ForeignRow = (ast.ForeignKind, Count)
+
+typealias ForeignRows = Array with ForeignRow
+
+test 'a record that belongs to a library of C starts after the words of its worker'
+	for (kind, words) in ForeignRows from [(ast.ForeignKind.library, 1), (ast.ForeignKind.pointer, 2), (ast.ForeignKind.block, 0)] 'kinds'
+		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+		var ms = ast.lendProject(p)
+		let record = recordHolding(ms, name: "Foreign", held: ast.TypeIDList from [p.builtins.countTy, p.builtins.stringTy])
+		ms.types.openEntry(record).foreignKind = kind
+		expectFields(ms, p: p, t: record, name: "a foreign record")
+		let layout = currentLayout(ms, p: p, t: record, holding: ast.HoldingKind.inPlace)
+		expectSame(ast.partOffset(ms.types, layout: layout, index: 0), table: wordOffset(words), label: "the first field of a foreign record")
+		ast.giveBack(p, ms: ms)
+	end 'kinds'
+end 'a record that belongs to a library of C starts after the words of its worker'
+
+test 'the current captures are the slots that a closure keeps'
+	var p = irProject()
+	var ms = ast.lendProject(p)
+	let flag = ast.HeldPart.make(p.builtins.boolTy, holding: ast.HoldingKind.word)
+	let text = ast.HeldPart.make(p.builtins.stringTy, holding: ast.HoldingKind.text)
+	let place = ast.HeldPart.make(p.builtins.countTy, holding: ast.HoldingKind.address)
+	let laid = ast.captureLayout(ms.types, reads: p.types, captures: ast.HeldPartList from [flag, text, place], target: ast.Target.host(), purpose: ast.LayoutPurpose.current)
+	for (i, offset) in laid.offsets.enumerated() 'captures'
+		var loc = ast.LocalEntry.make("c", ty: p.builtins.countTy, isVar: false, isParam: false, conv: ast.Convention.convLet, definedAt: 0 as ast.NodeID)
+		loc.paramIndex = i as Count
+		expectSame(offset, table: captureOffset(loc), label: "capture {i}")
+	end 'captures'
+	expectSame(laid.bytes, table: wordOffset(closureBoxWords(laid.offsets.count())), label: "the box of a closure")
+	ast.giveBack(p, ms: ms)
+end 'the current captures are the slots that a closure keeps'

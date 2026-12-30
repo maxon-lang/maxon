@@ -68,6 +68,72 @@ export union Holding
 	heldTagged
 end 'Holding'
 
+// HoldingKind is a Holding without its words, which the type gives (storageLayout): text a String's two words, address that of
+// words kept somewhere else, and inPlace the words of a value among the holder's own.
+export enum HoldingKind
+	word
+	text
+	box
+	address
+	inPlace
+	packed
+	tagged
+end 'HoldingKind'
+
+// holdingKind is how the holder keeps a value of the type t, an instance's types as it is bound: the one place that builds the
+// answer from the predicates of the forms (heldInPlace, packsByte).
+export function holdingKind(tt TypeSlot, reads TypeTable, b Builtins, t TypeID, holder Holder) returns HoldingKind
+	return match holder 'holder'
+		inVariable gives HoldingKind.address if heldInPlace(tt, reads: reads, t: t) else formKind(tt, reads: reads, t: t)
+		inField(owner, index) gives fieldKind(tt, reads: reads, t: t, owner: owner, index: index)
+		inElement gives elementKind(tt, reads: reads, b: b, t: t)
+		inPayload gives formKind(tt, reads: reads, t: t)
+		inCapture gives formKind(tt, reads: reads, t: t)
+	end 'holder'
+end 'holdingKind'
+
+// formKind is how a holder with no way of its own keeps a value: in the form of its type, and one held in place, which such
+// a holder has no room for, as the address of a box of its words (heldInPlace), though the form of a view is a word of
+// nothing to drop. A variable, a field and an element of a view are settled before it is asked.
+export function formKind(tt TypeSlot, reads TypeTable, t TypeID) returns HoldingKind
+	return match valueForm(tt, reads: reads, t: t) 'form'
+		formScalar gives HoldingKind.box if heldInPlace(tt, reads: reads, t: t) else HoldingKind.word
+		formManaged gives HoldingKind.box
+		formString gives HoldingKind.text
+		formTagged gives HoldingKind.tagged
+	end 'form'
+end 'formKind'
+
+// fieldKind is how the record owner keeps its field at index, of the type t: among the record's own words where the field is
+// one it keeps that way (inlinedRecord), and otherwise in its form.
+export function fieldKind(tt TypeSlot, reads TypeTable, t TypeID, owner TypeID, index Count) returns HoldingKind
+	// A view of an array keeps its words among the record's or the tuple's own, which then borrows what the view does, as a
+	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
+	if typeKind(tt, reads: reads, t: t) == TypeKind.builtinView or isInlinedField(tt, reads: reads, owner: owner, index: index) then return HoldingKind.inPlace
+	if isTupleType(tt, reads: reads, t: owner) then return formKind(tt, reads: reads, t: t)
+	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
+	return memberKind(tt, reads: reads, t: t, owner: owner, declared: declared)
+end 'fieldKind'
+
+// memberKind is how a member of the record or the union owner, declared as declared, keeps its value of the type t: in its
+// form. The layout of owner asks it with t as far as boundType binds it, and the code that reads and writes the member with t
+// whole, so a String's two words are told by owner and declared alone (memberHeldAsString), and the two answers agree on
+// every member's room.
+export function memberKind(tt TypeSlot, reads TypeTable, t TypeID, owner TypeID, declared TypeID) returns HoldingKind
+	if memberHeldAsString(tt, reads: reads, owner: owner, declared: declared) then return HoldingKind.text
+	return formKind(tt, reads: reads, t: t)
+end 'memberKind'
+
+// elementKind is how an array's buffer keeps an element of the type t.
+export function elementKind(tt TypeSlot, reads TypeTable, b Builtins, t TypeID) returns HoldingKind
+	if heldInPlace(tt, reads: reads, t: t) then return HoldingKind.inPlace
+	// A layout is how the target compiled for keeps a value: no diagnostic depends on it, and a program that reads an element's
+	// size does so through lowerArrayElementSize, which records the read.
+	var unrecorded = TargetReads.none()
+	if packsByte(tt, reads: reads, b: b, elem: t, targetReads: unrecorded) then return HoldingKind.packed
+	return formKind(tt, reads: reads, t: t)
+end 'elementKind'
+
 // mostTaggedCases is how many cases a union held as a tagged word has at most: every key, 1 up, fits taggedKeyMask, the
 // bits below the alignment of a box (taggedPayload), and a word of 0 is an empty place, never a key.
 let mostTaggedCases = taggedKeyMask
@@ -196,9 +262,9 @@ end 'selfBoxMayMove'
 // for a parameter, an element's room in an array's buffer, or the words of a part. A local holds it in a frame area of its
 // own, a result is written to an area the caller passes, a record holds its words among its own, and any other holder (a
 // payload, a capture, the contents of an interface value, a frozen value or a service) holds it as a managed word, the
-// address of a box of its words, which the holder owns. Only the layout table's holding, resultInPlace, arrayInData and
-// the checker, which is below that table, ask it: every other question of the way a value is held matches on what holding
-// answers.
+// address of a box of its words, which the holder owns. Only the kinds of holding (holdingKind), resultInPlace,
+// arrayInData and the checker ask it: every other question of the way a value is held matches on what ir.holding or
+// holdingKind answers.
 export function heldInPlace(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	// Only a record has parts to walk, so no other type pays for the walk's list.
 	let kind = typeKind(tt, reads: reads, t: t)
@@ -378,8 +444,21 @@ function isInlinedField(tt TypeSlot, reads TypeTable, owner TypeID, index Count)
 	return typeKind(tt, reads: reads, t: field) == TypeKind.record and heldInPlace(tt, reads: reads, t: field)
 end 'isInlinedField'
 
+// foreignWords is how many words a box of the record owner holds that no field of it is: of a foreign type the word of its
+// worker (rt.foreign.open), and of a foreign pointer the number of its worker and then C's address.
+export function foreignWords(tt TypeSlot, reads TypeTable, owner TypeID) returns Count
+	return match typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).foreignKind 'kind'
+		ordinary or
+		kept or
+		block or
+		maybeNull gives 0
+		library gives 1
+		pointer gives 2
+	end 'kind'
+end 'foreignWords'
+
 // fieldTypeIn is the type of the field at index of the record owner, bound as owner binds it.
-function fieldTypeIn(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns TypeID
+export function fieldTypeIn(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns TypeID
 	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
 	return boundType(tt, reads: reads, owner: owner, declared: declared)
 end 'fieldTypeIn'
@@ -399,7 +478,7 @@ end 'arrayStride'
 // owner: a String, or a union whose one payload is one there, as when a type parameter binds to String. Every other form
 // takes one word whatever the instance binds, so this is all that a member's room asks past boundType. A union within a union
 // is never held so (nicheOf), and needs no deeper look.
-export function memberHeldAsString(tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns bool
+function memberHeldAsString(tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns bool
 	let member = boundType(tt, reads: reads, owner: owner, declared: declared)
 	if typeKind(tt, reads: reads, t: member) != TypeKind.unionTy then return heldAsString(tt, reads: reads, t: member)
 	let carried = carriedPayload(tt, reads: reads, t: member)

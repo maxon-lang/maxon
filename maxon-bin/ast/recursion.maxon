@@ -10,10 +10,12 @@
 // as ast.memberType does.
 
 // PartWalk is what is done with the parts: a drop goes on into what a frozen value holds, and a copy does not, since the
-// copy of a frozen value counts an owner.
+// copy of a frozen value counts an owner. The measure of a record (LayoutPurpose.proposedLanguage) goes into the records and
+// tuples that are its fields alone.
 export enum PartWalk
 	dropping
 	copying
+	measuring
 end 'PartWalk'
 
 export typealias PartPlaces = Array with Count
@@ -58,8 +60,7 @@ export type TypeCycles
 			at = table.predecessor(at)
 			let part = table.itemAt(parts, at: at)
 			if not followsParts(typeKind(tt, reads: reads, t: part), walk: walk) then continue 'parts'
-			let from = self.cycleOf(tt, reads: reads, t: part)
-			if from == self.cycleOf(tt, reads: reads, t: holder) then back = at
+			if self.leadsBack(tt, reads: reads, holder: holder, part: part) then back = at
 		end 'parts'
 		var places = PartPlaces.create(0)
 		for i in 0 upto parts.count() 'kept'
@@ -69,6 +70,11 @@ export type TypeCycles
 		places.push(back)
 		return PartOrder.make(places, endsBack: true)
 	end 'partOrder'
+
+	// leadsBack is whether the part of the type holder of the type part leads back to it.
+	function leadsBack(mutates self, tt TypeSlot, reads TypeTable, holder TypeID, part TypeID) returns bool
+		return self.cycleOf(tt, reads: reads, t: part) == self.cycleOf(tt, reads: reads, t: holder)
+	end 'leadsBack'
 
 	// isOnCycle is whether a part of the type t leads back to it.
 	export function isOnCycle(mutates self, tt TypeSlot, reads TypeTable, t TypeID) returns bool
@@ -89,8 +95,8 @@ end 'TypeCycles'
 // followsParts is whether the walk goes into the parts of a type of the kind.
 function followsParts(kind TypeKind, walk PartWalk) returns bool
 	return match kind 'kind'
-		record or
-		unionTy gives true
+		record gives true
+		unionTy gives walk != PartWalk.measuring
 		builtinFrozen gives walk == PartWalk.dropping
 		invalid or
 		primBool or

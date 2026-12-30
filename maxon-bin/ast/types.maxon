@@ -1580,6 +1580,9 @@ export type TypeSlot implements SealedSlot
 	// its declaration. Every task starts with none (beginTypeSegment): a type it asked of is one no write changes while it runs.
 	export var recordWords as LayoutWordsByType
 	export var caseWords as LayoutWordsByType
+	// layouts are the layouts of the contents of the types that the task asked storageLayout of, a view for each target and
+	// purpose it asked for. Every task starts with none, as of recordWords.
+	var layouts as LayoutViews
 	// carriesFunctionCache and holdsBorrowCache memoize carriesFunction and holdsBorrow per TypeID within this task's slot.
 	var carriesFunctionCache as table.IntMap with bool
 	var holdsBorrowCache as table.IntMap with bool
@@ -1590,13 +1593,13 @@ export type TypeSlot implements SealedSlot
 		var lists = TypeEntryLists.create(0)
 		lists.push(TypeEntryList.create(0))
 		lists.push(TypeEntryList.create(0))
-		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'make'
 
 	// none is the slot of no module: what the project's table holds in place of a slot that a task holds, and what work that
 	// makes no type holds, which reads every slot in the project's table.
 	export static function none() returns TypeSlot
-		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'none'
 
 	function clearScratch(mutates self)
@@ -1606,6 +1609,7 @@ export type TypeSlot implements SealedSlot
 		shells = ShellList.create(0)
 		recordWords = LayoutWordsByType.new()
 		caseWords = LayoutWordsByType.new()
+		layouts = LayoutViews.create(0)
 		carriesFunctionCache = table.IntMap.new()
 		holdsBorrowCache = table.IntMap.new()
 		scratchCleared = true
@@ -1640,7 +1644,7 @@ export type TypeSlot implements SealedSlot
 	// what it makes and measures is its own.
 	function beside() returns TypeSlot
 		requireScratch("shapeIndex")
-		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'beside'
 
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
@@ -1713,6 +1717,10 @@ export type TypeSlot implements SealedSlot
 	function listAt(at Count) returns borrowed TypeEntryList
 		return try lists.get(at) otherwise panic("TypeSlot.lists: an index past the end")
 	end 'listAt'
+
+	function layoutView(at Count) returns borrowed LayoutView
+		return try layouts.get(at) otherwise panic("TypeSlot.layouts: an index past the end")
+	end 'layoutView'
 
 	function readAt(at Count) returns borrowed Count
 		requireScratch("reads")
@@ -2275,6 +2283,7 @@ function beginTypeSegment(mutates held TypeSlot, segment Count, reads TypeTable,
 	held.phase = segment
 	held.recordWords = LayoutWordsByType.new()
 	held.caseWords = LayoutWordsByType.new()
+	held.layouts = LayoutViews.create(0)
 	held.carriesFunctionCache = table.IntMap.new()
 	held.holdsBorrowCache = table.IntMap.new()
 	held.seal(segmentList(segment, kind: nominalTypes))
