@@ -143,6 +143,9 @@ end 'builtName'
 // ignoreMarkerName is the name of the file that keeps a directory, and what is below it, out of the program that discovers it.
 export let ignoreMarkerName = ".maxonignore"
 
+// mainFileName is the name of the file that starts a program, matched in any letter case where a walk looks for one.
+export let mainFileName = "main.maxon"
+
 // runtimeDirName is the directory of the runtime's source (docs/COMPILER.md, "The runtime").
 export let runtimeDirName = "runtime"
 
@@ -1391,24 +1394,37 @@ end 'ListedDirectory'
 
 export typealias ListedDirectories = Array with ListedDirectory
 
+// ProgramDirectories is whether a walk goes into a marked directory that is a program (isProgramDirectory), as a command that
+// reads files does and one that compiles does not.
+export enum ProgramDirectories
+	left
+	read
+end 'ProgramDirectories'
+
 // listedUnder are the directories at and under dir in the order discovery walks them, each as listed on disk: a directory, then
 // each directory below it that may be a module, by name, and none below one the walk does not go into, given being the path at
 // or below dir that the command was given (DirectoryListing.isWalked).
 // A directory that cannot be listed, dir among them when it is no directory on disk, or a place reached a second time, is refused
 // in errs, and nothing below it is listed. It reads through walk, and claims each place among claims of its own, since a load
 // reads what it lists through the same walk and claims each place then (testFileProject).
-export function listedUnder(dir String, given String, mutates walk Walk, mutates errs diag.ErrorList) returns ListedDirectories
+export function listedUnder(dir String, given String, mutates walk Walk, mutates errs diag.ErrorList, programs ProgramDirectories = ProgramDirectories.left) returns ListedDirectories
 	var found = ListedDirectories.create(0)
 	var claims = Claims.new()
-	addListedUnder(Reach.rootOf(dir, walk: walk), above: ListedUnder.root, given: given, walk: walk, claims: claims, found: found, errs: errs)
+	addListedUnder(Reach.rootOf(dir, walk: walk), above: ListedUnder.root, given: given, programs: programs, walk: walk, claims: claims, found: found, errs: errs)
 	return found
 end 'listedUnder'
 
-function addListedUnder(reach Reach, consumes above ListedUnder, given String, mutates walk Walk, mutates claims Claims, mutates found ListedDirectories, mutates errs diag.ErrorList)
+function addListedUnder(reach Reach, consumes above ListedUnder, given String, programs ProgramDirectories, mutates walk Walk, mutates claims Claims, mutates found ListedDirectories, mutates errs diag.ErrorList)
 	walk.reached(reach.dir, identity: reach.identity)
 	let reached = DirectoryReached.listed if above.isUnder() else DirectoryReached.given
 	let listing = try listingOrRefused(DirectoryListing.of(reach.dir, walk: walk), reached: reached, errs: errs) otherwise return
-	let walked = listing.isWalked(walk.places.liesBelow(given, dir: reach.dir))
+	var walked = listing.isWalked(walk.places.liesBelow(given, dir: reach.dir))
+	// A program's own marked directories are no programs of it, so none below a program directory is read.
+	var programsBelow = programs
+	if not walked and programs == ProgramDirectories.read and isProgramDirectory(listing, walk: walk) 'program'
+		walked = true
+		programsBelow = ProgramDirectories.left
+	end 'program'
 	if walked and not reach.claimed(reach.dir, claims: claims, errs: errs) then return
 	let below = listing.dirs.clone()
 	let children = childReaches(reach, names: below, listing: listing)
@@ -1416,7 +1432,7 @@ function addListedUnder(reach Reach, consumes above ListedUnder, given String, m
 	found.push(ListedDirectory.make(reach.dir.clone(), listing: listing, walked: walked, above: above))
 	if not walked then return
 	for child in children 'below'
-		addListedUnder(child, above: ListedUnder.under(here), given: given, walk: walk, claims: claims, found: found, errs: errs)
+		addListedUnder(child, above: ListedUnder.under(here), given: given, programs: programsBelow, walk: walk, claims: claims, found: found, errs: errs)
 	end 'below'
 end 'addListedUnder'
 
@@ -2801,9 +2817,11 @@ export function testFilesUnder(dir String, includesManual bool, mutates walk Wal
 	return found
 end 'testFilesUnder'
 
+// maxonTextUnder are the files at and under dir that a command which reads files takes, those of each program directory among
+// them.
 export function maxonTextUnder(dir String, endings StringArray, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
 	var found = ast.StringList.create(0)
-	for listed in listedUnder(dir, given: dir, walk: walk, errs: errs) 'listed'
+	for listed in listedUnder(dir, given: dir, walk: walk, errs: errs, programs: ProgramDirectories.read) 'listed'
 		if not listed.walked then continue 'listed'
 		addMaxonText(listed.listing.files, endings: endings, found: found)
 		addMaxonText(listed.listing.tests, endings: endings, found: found)

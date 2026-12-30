@@ -1,8 +1,8 @@
 // The runs of `layout` and `single-line ifs` over the changed files of a focused gate. Naming the files on the command line would not
 // check what a run over the whole tree checks: a named file is read though an ignore marker or a left-out directory hides it from the
 // walk, and `fmt` fails a named file that does not parse, where the walk skips it, as it must a program of the corpus that is refused
-// on purpose. So the files, with the ignore markers above them, are copied to a scratch tree at their own paths, and the command walks
-// that tree as it walks the repository.
+// on purpose. So the files are copied to a scratch tree at their own paths, with what the walk judges a marked directory above them
+// by, and the command walks that tree as it walks the repository.
 
 // CheckedFiles are the files whose layout, single-line ifs and lint as support files a run checks: every file of the trees, or the ones a focused gate's
 // change touched, each a path from the repository's root with slashes.
@@ -18,9 +18,10 @@ export union CheckedFiles
 	end 'holds'
 end 'CheckedFiles'
 
-// ignoreMarkersAbove are the ignore markers of the directories that hold the paths, below the repository's root, each once.
-function ignoreMarkersAbove(root String, paths StringArray) returns StringArray throws sys.Failure
-	var markers = StringArray.create(0)
+// markedFilesAbove are the files of the marked directories that hold the paths, below the repository's root, by which a walk judges
+// each, each once: the ignore marker, and the main file that makes such a directory a program's.
+function markedFilesAbove(root String, paths StringArray) returns StringArray throws sys.Failure
+	var found = StringArray.create(0)
 	for path in paths 'paths'
 		var parts = path.split("/")
 		_ = try parts.pop() otherwise panic("gate: a split path has a part")
@@ -28,11 +29,15 @@ function ignoreMarkersAbove(root String, paths StringArray) returns StringArray 
 		for part in parts 'directories'
 			dir = "{dir}{part}/"
 			let marker = "{dir}{ignoreMarker}"
-			if not markers.contains(marker) and File.exists(try sys.pathOf(sys.inRoot(root, path: marker))) then markers.push(marker.clone())
+			if found.contains(marker) or not File.exists(try sys.pathOf(sys.inRoot(root, path: marker))) then continue 'directories'
+			found.push(marker.clone())
+			for name in try sys.sortedNames(sys.inRoot(root, path: dir)) 'entries'
+				if name.toLower() == projectEntry then found.push("{dir}{name}")
+			end 'entries'
 		end 'directories'
 	end 'paths'
-	return markers
-end 'ignoreMarkersAbove'
+	return found
+end 'markedFilesAbove'
 
 type CopiedCheck implements sys.DirectoryWork
 	var repository as String
@@ -45,9 +50,9 @@ type CopiedCheck implements sys.DirectoryWork
 
 	function runIn(mutates self, root String) throws sys.Failure
 		var copied = paths.clone()
-		for marker in try ignoreMarkersAbove(repository, paths: paths) 'markers'
-			if not copied.contains(marker) then copied.push(marker.clone())
-		end 'markers'
+		for marked in try markedFilesAbove(repository, paths: paths) 'marked'
+			if not copied.contains(marked) then copied.push(marked.clone())
+		end 'marked'
 		try sys.copyFiles(repository, to: root, paths: copied)
 		let out = try compilers.ran(repository, env: env, name: compiler, args: args, directory: compilers.Working.inDirectory(root.clone()))
 		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}{advice}")

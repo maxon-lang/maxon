@@ -27,3 +27,58 @@ test 'a marked fixture reports a repeated place only when selected or declaring 
 	requireOneError(selected, code: "E1907", at: "c")
 	requireOneError(included, code: "E1907", at: "c")
 end 'a marked fixture reports a repeated place only when selected or declaring main'
+
+// plantedPrograms is a root with shared modules, the program 'dev' with a module of its own and a marked program in it, a
+// program whose 'main' is written for a target that no test runs on, a marked directory with no 'main', and a marked directory
+// of examples, which declares a 'main' and has no main file.
+function plantedPrograms(name String) returns FilePath
+	let base = linkScratch(name)
+	let main = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+	let library = "export function value() returns Count\n\treturn 1\nend 'value'\n"
+	for dir in ["shared", "dev", "dev/inner", "dev/nested", "examples", "fixture", "ported"] 'directories'
+		table.madeDirectory(belowDir(base, relative: dir))
+	end 'directories'
+	for marked in ["dev", "dev/nested", "examples", "fixture", "ported"] 'markers'
+		writtenFile(belowDir(base, relative: marked).join(ignoreMarkerName), text: "")
+	end 'markers'
+	for file in ["Main.maxon", "dev/Main.maxon", "dev/nested/Main.maxon", "examples/Hello.maxon"] 'mains'
+		writtenFile(belowDir(base, relative: file), text: main)
+	end 'mains'
+	for file in ["shared/Shared.maxon", "dev/inner/Inner.maxon", "fixture/Fixture.maxon"] 'libraries'
+		writtenFile(belowDir(base, relative: file), text: library)
+	end 'libraries'
+	writtenFile(belowDir(base, relative: "ported/Main.maxon"), text: "#if os(Wasi)\n\tfunction main() returns ExitCode\n\t\treturn 0\n\tend 'main'\n#endif\n")
+	return base
+end 'plantedPrograms'
+
+// namesBelow are the paths below base, written with "/", sorted.
+function namesBelow(base FilePath, paths ast.StringList) returns String
+	var places = Places.new()
+	var names = ast.StringList.create(0)
+	for path in paths 'paths'
+		let relative = try places.placeBelow(path, dir: base.path) otherwise panic("{path} is not below {base.path}")
+		names.push(FilePath.toSlash(relative))
+	end 'paths'
+	names.sort()
+	return names.joined(separator: " ")
+end 'namesBelow'
+
+test 'a walk that reads files takes each program directory and no other marked one'
+	let base = plantedPrograms("program-walk")
+	var walk = Walk.new()
+	var errs = diag.ErrorList.create(0)
+	let walked = maxonTextUnder(base.path, endings: [sourceExtension], walk: walk, errs: errs)
+	var entry = ast.ProgramEntry.main()
+	entry.program = ast.ProgramChoice.marked("dev")
+	let selected = discoveredOnDisk(base, errs: errs, entry: entry)
+	var sources = ast.StringList.create(0)
+	for m in 0 upto selected.moduleCount() 'modules'
+		sources.append(selected.moduleAt(m).filePaths.clone())
+	end 'modules'
+	let listed = namesBelow(base, paths: walked)
+	let compiled = namesBelow(base, paths: sources)
+	_ = Directory.removeTree(base)
+	if not errs.isEmpty() then panic("{errs.get(0).format()}")
+	if listed != "Main.maxon dev/Main.maxon dev/inner/Inner.maxon ported/Main.maxon shared/Shared.maxon" then panic("the walk listed: {listed}")
+	if compiled != "Main.maxon dev/Main.maxon dev/inner/Inner.maxon shared/Shared.maxon" then panic("--program=dev compiles: {compiled}")
+end 'a walk that reads files takes each program directory and no other marked one'

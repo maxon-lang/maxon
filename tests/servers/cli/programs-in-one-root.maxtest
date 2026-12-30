@@ -151,3 +151,44 @@ test 'a delegation cannot select a program'
 	try expectProgramRefusal(staged, words: ["build", "tools"], reason: "a delegated build cannot set program")
 	staged.discard()
 end 'a delegation cannot select a program'
+
+test 'every command that compiles a program takes the program flag'
+	var files = programFiles()
+	files.push(harness.TreeFile.make("maxon.maxtasks", content: SingleProgramTarget))
+	files.push(harness.TreeFile.make("spec.md", content: "# A spec file of no test\n"))
+	let staged = harness.CommandCase.stagedIn("cli-program-taken", files: files)
+	try expectPrinted(staged, words: ["interp", "src", DevelopmentFlag], printed: "dev")
+	for command in [["fix", "--check", "src"], ["interp", "src"], ["qualify", "src"], ["rename", "Array.push=append", "src"], ["safeffi", "check", "src"]] 'commands'
+		var words = command.clone()
+		words.push("--program=absent")
+		try expectProgramRefusal(staged, words: words, reason: "program 'absent': no such directory under '")
+	end 'commands'
+	try expectProgramRefusal(staged, words: ["--program=absent", "run", "ship"], reason: "program 'absent': no such directory under '")
+	try expectProgramRefusal(staged, words: ["fix", "spec.md", DevelopmentFlag], reason: "--program=dev selects a program of a source root, and `spec.md` is a spec file")
+	try expectProgramRefusal(staged, words: ["safeffi", "generate", "library.h", DevelopmentFlag], reason: "--program=dev: only `safeffi check` takes it")
+	staged.discard()
+end 'every command that compiles a program takes the program flag'
+
+test 'interp of a program file of a described root runs that program'
+	let staged = stagedPrograms("interp-file", project: SingleProgramTarget)
+	try expectPrinted(staged, words: ["interp", "src/dev/Main.maxon"], printed: "dev")
+	staged.discard()
+end 'interp of a program file of a described root runs that program'
+
+test 'rewrite --services of a program file of a described root reads that program'
+	let spawning = "type Counter\n\tvar n as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\nend 'Counter'\n\nfunction main() returns ExitCode\n\tlet counter = spawn Counter.create()\n\treturn 0\nend 'main'\n"
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: SingleProgramTarget), harness.TreeFile.make("src/Main.maxon", content: harness.WellFormedMainSource), harness.TreeFile.make("src/dev/.maxonignore", content: ""), harness.TreeFile.make("src/dev/Main.maxon", content: spawning)]
+	let staged = harness.CommandCase.stagedIn("cli-program-file-services", files: files)
+	_ = try expectProgramSuccess(staged, words: ["rewrite", "--services", "src/dev/Main.maxon"])
+	let written = try File.readText(staged.tree.join("src/dev/Main.maxon")) otherwise panic("the program is gone")
+	try Expect.isTrue(written.startsWith("service Counter has stopPolicy Drain\n"), message: "rewrite --services read another program: {written}")
+	staged.discard()
+end 'rewrite --services of a program file of a described root reads that program'
+
+test 'a build of a task that states no output is named after the file of tasks'
+	var files = programFiles()
+	files.push(harness.TreeFile.make("maxon.maxtasks", content: SingleProgramTarget))
+	let staged = harness.CommandCase.stagedIn("cli-program-task-output", files: files)
+	try expectProgramPair(staged, ordinaryBuild: ["run", "ship"], programBuild: ["--program=dev", "run", "ship"], shipped: ".maxon/maxon", developer: ".maxon/maxon-dev", mode: "dev")
+	staged.discard()
+end 'a build of a task that states no output is named after the file of tasks'

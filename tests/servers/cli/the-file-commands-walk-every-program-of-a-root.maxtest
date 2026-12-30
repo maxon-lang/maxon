@@ -1,0 +1,32 @@
+let WalkedMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let WalkedPoll = "function poll(limit Count) returns Count\n\tvar turn = 0 as Count\n\twhile turn < limit 'spin'\n\t\tsleep(1)\n\t\tturn = turn  +  1\n\tend 'spin'\n\tif turn > 10 'big'\n\t\tturn = 10\n\tend 'big'\n\treturn turn\nend 'poll'\n"
+
+// A root with the program `dev`, which holds a module of its own, and a marked directory with no `main` both beside that
+// program and in it.
+function walkedProgramFiles() returns harness.TreeFileArray
+	return [harness.TreeFile.make("app/Main.maxon", content: WalkedMain), harness.TreeFile.make("app/dev/.maxonignore", content: ""), harness.TreeFile.make("app/dev/Main.maxon", content: "{WalkedMain}\n{WalkedPoll}"), harness.TreeFile.make("app/dev/inner/Inner.maxon", content: WalkedPoll), harness.TreeFile.make("app/dev/nested/.maxonignore", content: ""), harness.TreeFile.make("app/dev/nested/Nested.maxon", content: WalkedPoll), harness.TreeFile.make("app/fixture/.maxonignore", content: ""), harness.TreeFile.make("app/fixture/Fixture.maxon", content: WalkedPoll)]
+end 'walkedProgramFiles'
+
+function expectWalkedProgram(name String, words StringArray, exitCode Count, stdout String) throws TestFailure
+	let files = walkedProgramFiles()
+	let treeCase = harness.TreeCase.staged("cli-walk-program-{name}", files: files)
+	treeCase.expectRun(words, exitCode: exitCode, stdout: stdout, stderr: "", left: files, what: "maxon {harness.joined(words, separator: " ")}")
+	treeCase.discard()
+end 'expectWalkedProgram'
+
+test 'fmt of a root reads each program directory and no other marked one'
+	try expectWalkedProgram("fmt", words: ["fmt", "--check", "app"], exitCode: 1, stdout: "not formatted  app/dev/Main.maxon\nnot formatted  app/dev/inner/Inner.maxon\n2 files not formatted, 0 left alone because they do not parse\n")
+end 'fmt of a root reads each program directory and no other marked one'
+
+test 'waitscan of a root reads each program directory and no other marked one'
+	try expectWalkedProgram("waitscan", words: ["waitscan", "app"], exitCode: 0, stdout: "app/dev/Main.maxon:7  spin  in poll\napp/dev/inner/Inner.maxon:3  spin  in poll\n\n0 calls that sleep stand in no loop\n2 loops that wait or end on time in 3 files, 0 skipped\n")
+end 'waitscan of a root reads each program directory and no other marked one'
+
+test 'rewrite of a root reads each program directory and no other marked one'
+	try expectWalkedProgram("rewrite", words: ["rewrite", "--single-line-if", "--check", "app"], exitCode: 1, stdout: "block if  app/dev/Main.maxon:11\nblock if  app/dev/inner/Inner.maxon:7\n2 block ifs in 2 files would be written as single-line ifs; 0 files or Markdown blocks could not be parsed and are listed above\n")
+end 'rewrite of a root reads each program directory and no other marked one'
+
+test 'dupescan of a root reads each program directory and no other marked one'
+	try expectWalkedProgram("dupescan", words: ["dupescan", "--min-tokens=20", "app"], exitCode: 0, stdout: "\n1. 2 copies of 34 tokens, at least 100% alike\n   app/dev/Main.maxon:5-15  in poll\n   app/dev/inner/Inner.maxon:1-11  in poll\n\n1 group of duplicated code in 3 files, 0 skipped because they do not lex\n")
+end 'dupescan of a root reads each program directory and no other marked one'

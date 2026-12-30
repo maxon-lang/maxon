@@ -56,7 +56,12 @@ maxon --program=dev execute src
 maxon check src --program=dev
 maxon lint src --program=dev
 maxon test src --program=dev
+maxon qualify src --program=dev
 ```
+
+`build`, `check`, `execute`, `fix`, `interp`, `lint`, `qualify`, `rename`, `run`, `safeffi check` and `test` take
+`--program`, and compile the shared sources with that program. With `run` it selects the program of the build that the
+task describes. `fix` refuses it for a spec file.
 
 The first build skips `dev`. The second adds its modules and starts at its `main`. The default output gains
 `-dev` before the target extension, so on Windows the builds write `src/src.exe` and `src/src-dev.exe`.
@@ -66,9 +71,9 @@ Name one immediate child of the source directory, excluding dot names, `bin` and
 `.maxonignore` file and its subtree must declare a top-level `main`. Other marked directories, including nested
 ones, stay out of the build. If the only `main` is in a marked child, a plain build suggests the option to select it.
 
-`test` runs the selected directory’s tests with the shared sources. When a `.maxproj` target names `src` as its
-source root, `check`, `lint`, `test`, `fix` and the language server can infer the program from a path in a marked
-child of `src`. For example, `maxon check src/dev/Main.maxon` checks the tool with the shared modules.
+`test --program=dev` runs the tests below `src/dev`, compiled with the shared sources; a plain `test` runs the others.
+When a `.maxproj` target names `src` as its source root, `check`, `lint`, `test`, `fix`, `interp`, `rewrite --services`
+and the language server can infer the program from a path in a marked child of `src`. For example, `maxon check src/dev/Main.maxon` checks the tool with the shared modules.
 `lint --fix` and `fix` restrict their edits to the named file or directory.
 
 Without a target describing the root, `maxon check src/dev/Main.maxon` checks that file on its own. The working
@@ -78,6 +83,9 @@ with the shared modules. An explicitly named source file behind a nested ignore 
 When reading a directory, `lint`, `lint --fix`, `fix`, `qualify` and `rename` also visit each marked child that
 declares a top-level `main`. A call there counts as a use of a shared export. Renaming that export updates the call too.
 A marked fixture without a `main` stays out of these walks.
+
+`fmt`, `dupescan`, `waitscan` and the forms of `rewrite` that compile nothing take no `--program`: they read every
+program directory, as [Ignoring directories](#ignoring-directories) says.
 
 ### Building a directory
 
@@ -698,6 +706,11 @@ so `maxon test app/fixtures` runs the tests of `fixtures/` with its source where
 `maxon test app`. `maxon corpus`, `maxon fmt`, `maxon rewrite` (both its file and program walks), `maxon dupescan` and `maxon waitscan` walk a directory they are given by the same rule: they skip these
 directories below it, so the staged sources of a `.maxon/` products directory and a checkout kept under a dot directory are
 read by none of them, and they read a file or a directory they are given whatever its name.
+
+The commands that read files and compile nothing, `maxon fmt`, `maxon dupescan`, `maxon waitscan` and `maxon rewrite`
+with `--keyword=`, `--clauses` or `--single-line-if`, also go into a marked directory that is a program: one whose own
+`main.maxon` (in any letter case) declares a top-level `main`, for any target. A marked directory inside such a program,
+and a marked directory with no `main.maxon` of its own, stay out.
 
 ## The `.maxon/` directory
 

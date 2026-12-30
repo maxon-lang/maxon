@@ -932,8 +932,8 @@ landing and in every round of one: the compiler through C1, `single-line ifs` ov
 
 `layout` is `fmt --check .` and `single-line ifs` is `rewrite --single-line-if --check` of those of `maxon-bin`, `runtime` and `stdlib` that
 hold a changed file, each run in a scratch tree that holds only the changed files that are still there, at their own paths, with the
-`.maxonignore` files above them (`tools/gate/suites/changedfiles.maxon`). The walk is the whole-tree one, so each checks exactly the subset
-of the changed files that CI's run over the whole tree checks: a file below an ignore marker is left out, and a file that does not parse is
+`.maxonignore` files above them and the `main.maxon` beside each (`tools/gate/suites/changedfiles.maxon`). The walk is the whole-tree one, so each checks exactly the subset
+of the changed files that CI's run over the whole tree checks: a file below an ignore marker is left out unless the marked directory is a program, and a file that does not parse is
 skipped by `fmt`, where naming it on the command line would read the first and refuse the second.
 
 The paths are those changed since `--since` (the merge base with `origin/main` unless given) and in the working tree, or, on a tip that a
@@ -1898,7 +1898,8 @@ the library's would make a program that holds no test one that does.
   `.maxproj` file, whichever of the two projects is built; it is reported at the nested file with maxon's message. A directory
   that holds a `.maxonignore` file is left out of the ordinary walk, with everything below it, unless it is the root of the compile or on
   the way from the root to the path the command named, as `maxon test` of a directory or a file of tests below its root names
-  one (`DirectoryListing.isWalked`). The walk claims each place once, by its identity: its physical path, every symbolic link
+  one (`DirectoryListing.isWalked`). The walk of a command that reads files and compiles nothing goes into a marked program directory
+  too (`project.ProgramDirectories`, `project.isProgramDirectory`). The walk claims each place once, by its identity: its physical path, every symbolic link
   and junction along it followed (`project.Places`). A directory or file reached a second time, as a link to a sibling or to a
   directory above it reaches it, is `E1907` at the spelling that passed through the link, and nothing below it is walked; a
   link to a directory outside the project is a module under the link's name. The library's walk claims in the same claims, after

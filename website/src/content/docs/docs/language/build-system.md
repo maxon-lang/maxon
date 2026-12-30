@@ -32,7 +32,7 @@ A build compiles the `.maxon` files. Each other kind of file has its own reader:
 - **`.maxtasks`** — the task file; `maxon run` runs its tasks.
 - **`.maxtest`** — test files; [`maxon test`](/docs/language/testing/) compiles them with the project's `.maxon` sources.
 
-By default a directory walk skips **any directory containing a `.maxonignore` file**, with everything beneath
+By default a compile's directory walk skips **any directory containing a `.maxonignore` file**, with everything beneath
 it. A `.maxonignore` excludes a directory the walk *discovers*; naming a path explicitly on the command
 line — a file or a directory — compiles it whatever marker sits above it or on it. A file named
 `project.maxon` or `tasks.maxon` is ordinary source. See
