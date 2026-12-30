@@ -61,10 +61,11 @@ release's version as its heading when the release is cut.
 #### Arithmetic and types
 
 - A constant past `i64.max` that has no alias is shifted as the unsigned number it is: a `shr` of it fills with zeros and
-  cannot fail, so a `try` around one is refused (`E3944`), and a `shl` that loses a bit fails, as
-  `18446744073709551615 shl n` does for an `n` of 1. 0.7.0 shifted it as a signed word, whose `shl` gave
-  18446744073709551614 there.
-  Fix: remove a `try` the message names; to drop the high bits of a `shl`, make the constant a `bits(64)`.
+  cannot fail, so a `try` around one is refused (`E3944`), and a `shl` that loses a bit fails, as `u64.max shl n` does for an
+  `n` of 1. 0.7.0 shifted it as a signed word, whose `shl` gave 18446744073709551614 there. Written as a literal on the left
+  of a shift, such a number is refused (`E2011`), as beside every other operator.
+  Fix: remove a `try` the message names; to drop the high bits of a `shl`, make the constant a `bits(64)`; name a literal
+  (`u64.max`, a `let`) or cast it.
 
 - A local, a parameter, a field or a top-level binding named as a sized type is what `u16.max` and `u16.min` read,
   where 0.7.0 read the limit of the type and said nothing: with `let u16 = Limits.of(1)`, `u16.max` is that record's

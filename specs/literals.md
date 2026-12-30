@@ -241,6 +241,48 @@ end 'main'
 error E2011: specs/literals/error.unsigned-literal-with-no-alias.maxon:3:10: Integer literal '9223372036854775808' is above i64.max, so it needs an alias whose range admits it: write '9223372036854775808 as <alias>'
 ```
 
+<!-- test: error.unsigned-literal-with-no-alias-on-the-left-of-a-shift -->
+The count of a shift is no partner that gives the literal a type.
+```maxon
+typealias Wide = int(0 to u64.max)
+typealias Turn = int(0 to 63)
+
+function down(n Turn) returns Wide
+	return 18446744073709551615 shr n
+end 'down'
+
+function up(n Turn) returns Wide
+	return try 9223372036854775808 shl n otherwise 0
+end 'up'
+
+function main() returns ExitCode
+	print("{down(1)} {up(1)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2011: specs/literals/error.unsigned-literal-with-no-alias-on-the-left-of-a-shift.maxon:6:9: Integer literal '18446744073709551615' is above i64.max, so it needs an alias whose range admits it: write '18446744073709551615 as <alias>'
+error E2011: specs/literals/error.unsigned-literal-with-no-alias-on-the-left-of-a-shift.maxon:10:13: Integer literal '9223372036854775808' is above i64.max, so it needs an alias whose range admits it: write '9223372036854775808 as <alias>'
+```
+
+<!-- test: error.a-shift-of-a-constant-names-the-word-and-not-its-count-s-alias -->
+```maxon
+typealias Turn = int(0 to 63)
+
+function up(n Turn)
+	let k = 5 shl n
+	print("{k}\n")
+end 'up'
+
+function main() returns ExitCode
+	up(4)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/literals/error.a-shift-of-a-constant-names-the-word-and-not-its-count-s-alias.maxon:5:12: the result of 'shl' may be above the maximum of int(-9223372036854775808 to 9223372036854775807), 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
 <!-- test: a-constant-above-i64-max-bounds-a-for -->
 A constant folded above `i64.max` is no literal: it bounds a `for`, whose variable takes the range from one bound to the
 other, and the loop stops at the top of the word.
